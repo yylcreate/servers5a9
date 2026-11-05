@@ -245,7 +245,7 @@ internal sealed class PromotionConsumerValidation(ItemCatalog items, BoosterCata
                 return;
             }
             var booster = boosters.Get(id);
-            bool isBooster = booster.Available || new[] { "[booster]", "[booster selection]", "[cera package]" }
+            bool isBooster = booster.Available || new[] { "[booster]", "[booster selection]", "[cera package]", "[usable cera package]" }
                 .Any(type => template.StackableType.StartsWith(type, StringComparison.Ordinal));
             if (isBooster)
             {

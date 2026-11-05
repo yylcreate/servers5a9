@@ -94,6 +94,15 @@ internal static class BoosterTests
         var package = BoosterCatalog.Parse("[stackable type]\n`[usable cera package]` 0\n[/stackable type]\n[package data]\n1106 2 1112 1\n[/package data]");
         That(package.Available && package.PackageRewards.SequenceEqual(new BoosterReward[] { new(1106, 1, 2), new(1112, 1, 1) }),
             "fixed CERA packages expose every PVF package reward without dropping rows");
+        var legacyPackage = BoosterCatalog.Parse("[stackable type]\n`[cera package]` 0\n[/stackable type]\n[package data]\n1106 2 1112 1\n[/package data]");
+        That(legacyPackage.Available && legacyPackage.PackageRewards.SequenceEqual(package.PackageRewards),
+            "legacy CERA package roots use the same fixed package reward parser");
+        That(!BoosterCatalog.Parse("[stackable type]\n`[cera package]` 0\n[/stackable type]\n[package data]\n1106 1\n[/package data]\n" +
+            "[package data selection]\n1112 1\n[/package data selection]").Available,
+            "legacy CERA package selection blocks remain rejected until their 518 choices are closed");
+        That(!BoosterCatalog.Parse("[stackable type]\n`[usable cera package]` 0\n[/stackable type]\n[package data]\n1106 1\n[/package data]\n" +
+            "[package data selection]\n1112 1\n[/package data selection]").Available,
+            "usable CERA package selection blocks are rejected instead of being silently dropped");
         foreach (string body in new[] { "", "1106", "1106 0", "0 1", "1106 2147483648" })
             That(!BoosterCatalog.Parse("[stackable type]\n`[usable cera package]` 0\n[package data]\n" + body + "\n[/package data]").Available,
                 "固定礼包拒绝缺失、非法和超界奖励行");
@@ -129,6 +138,18 @@ internal static class BoosterTests
                 expiredReceipt is null && expiredSource.Inventory.Find(Bag(65))!.Core == expiredCore && expiredCore.Count == 1,
                 "忽略商城绝对期限也必须拒绝已过期源实例，保留源且不生成奖励规划 " + id);
         }
+        const int tigerPackage = 2681548;
+        var tigerDefinition = itemResources.Boosters.Get(tigerPackage);
+        var tigerTemplate = catalog.Get(tigerPackage);
+        var tigerRole = current with
+        {
+            Job = 0,
+            Inventory = new([new(1, Bag(65), InventoryRewardGrantService.Create(tigerTemplate, utcNow: now, shopExpiration: true))])
+        };
+        var tigerOpened = packageService.OpenCeraPackage(tigerRole, new(65, []), out var tigerReceipt, now);
+        That(!tigerDefinition.Available && tigerDefinition.PendingRule == "固定礼包选择段尚未支持" &&
+            !tigerOpened.Accepted && tigerReceipt is null && tigerRole.Inventory.Find(Bag(65)) is not null,
+            "虎年至尊礼包保留未闭合选择段，不能静默丢选项或错误消费源物品");
         var ordinarySource = current with { Inventory = new([new(1, Bag(65), Core(7542))]) };
         That(!packageService.OpenCeraPackage(ordinarySource, new(65, []), out _, now).Accepted, "商城开包命令不能消费普通随机盒");
         var avatarPackageService = new InventoryBoosterService(catalog, itemResources.Boosters, itemResources.GoldLimits,

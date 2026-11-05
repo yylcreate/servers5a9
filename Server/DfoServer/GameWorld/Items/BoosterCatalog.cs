@@ -198,7 +198,7 @@ internal sealed class BoosterCatalog(PvfArchive archive, IReadOnlyDictionary<int
     {
         if (ParseUsePlaces(text).PendingRule is { } placeError) return new([], placeError);
         string type = Regex.Match(PvfScript.Section(text, "stackable type"), @"`\[([^\]]+)\]`").Groups[1].Value;
-        if (type is not ("usable cera package" or "booster" or "cera booster" or "booster random" or "booster selection" or
+        if (type is not ("cera package" or "usable cera package" or "booster" or "cera booster" or "booster random" or "booster selection" or
             "upgradable legacy" or "legacy"))
             return new([], "其他开箱入口");
         // 固定商城礼包同样不能跳过资格、账本或实例属性字段。
@@ -373,8 +373,14 @@ internal sealed class BoosterCatalog(PvfArchive archive, IReadOnlyDictionary<int
                         ForbidsDestructionSouls = setsDisjointInstanceType }
                 : new([], "袖珍罐总权重为零");
         }
-        if (type == "usable cera package")
+        // 老商城固定礼包使用 [cera package]，较新的同类资源使用 [usable cera package]；两者都由
+        // CMD518 按同一 [package data] 清单消费，不能因类型名称不同而把已购买礼包标成不可用。
+        if (type is "cera package" or "usable cera package")
         {
+            // 旧资源还可能带 [package data selection]。其选择协议尚未闭合，不能把选择段静默丢弃后
+            // 当作全领礼包；保留拒绝，避免虎年至尊等礼包被错误发放成不完整内容。
+            if (Regex.IsMatch(text, @"\[package data selection\]", RegexOptions.IgnoreCase))
+                return new([], "固定礼包选择段尚未支持");
             var packageBlocks = Regex.Matches(text, @"\[package data\](.*?)\[/package data\]", RegexOptions.Singleline);
             if (packageBlocks.Count != 1)
                 return new([], "礼包内容缺失或重复");
