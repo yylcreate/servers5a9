@@ -223,14 +223,7 @@ internal static partial class CashShopTests
                     result.Plan?.OverflowItems.Any(item => item.Core.ItemId == row.ItemId) == true;
                 if (!result.Accepted || !placed)
                 {
-                    var failedTemplate = resources.Items.Get(row.ItemId);
-                    var bonus = resources.CashShop.Bonus(row.CommodityId).Select(item =>
-                    {
-                        var template = resources.Items.Get(item.ItemId);
-                        return $"{item.ItemId}x{item.Count}:premium={template.IsPremiumService},acq={template.HasAcquisitionEffect},create={template.Expiration.SupportsCreation},exp={template.Expiration.Resolve(now)}";
-                    });
-                    var packageDefinition = resources.Boosters.Get(row.ItemId);
-                    Console.WriteLine($"CASH_PACKAGE_PURCHASE_FAIL commodity={row.CommodityId} item={row.ItemId} accepted={result.Accepted} error={result.Error} reason={result.RejectReason} placed={placed} price={row.CeraPrice} kind={failedTemplate.Kind} premium={failedTemplate.IsPremiumService} acq={failedTemplate.HasAcquisitionEffect} create={failedTemplate.Expiration.SupportsCreation} exp={failedTemplate.Expiration.Resolve(now)} stack={failedTemplate.StackLimit} rewards={string.Join(';', packageDefinition.PackageRewards.Select(value => $"{value.ItemId}x{value.Count}"))} bonus={string.Join(';', bonus)}");
+                    Console.WriteLine($"CASH_PACKAGE_PURCHASE_FAIL commodity={row.CommodityId} item={row.ItemId} error={result.Error} reason={result.RejectReason} placed={placed}");
                 }
                 return result.Accepted && placed ? 0 : row.CommodityId;
             })

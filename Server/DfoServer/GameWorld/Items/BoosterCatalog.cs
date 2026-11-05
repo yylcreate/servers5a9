@@ -14,6 +14,7 @@ internal sealed record BoosterReward(int ItemId, long Weight, int Count)
     public int? AvatarPeriodDays { get; init; }
     public byte? AvatarAbility { get; init; }
 }
+internal sealed record BoosterPackageSelection(ImmutableArray<BoosterReward> Rewards);
 internal sealed record BoosterUsePlacesDefinition(bool Village = false, bool SeriaRoom = false, string? PendingRule = null)
 {
     public bool Dungeon { get; init; }
@@ -50,7 +51,7 @@ internal sealed record BoosterPool(int Draws, ImmutableArray<BoosterReward> Rewa
 }
 internal sealed record BoosterDefinition(ImmutableArray<BoosterPool> Pools, string? PendingRule = null,
     BoosterSelectionDefinition? Selection = null, ImmutableArray<BoosterReward> PackageRewards = default, bool Lottery = false,
-    bool NpcPocketPot = false)
+    bool NpcPocketPot = false, ImmutableArray<BoosterPackageSelection> PackageSelections = default)
 {
     public ImmutableArray<byte> FirstGrowTypes { get; init; } = [];
     public bool AllowsFirstGrowType(byte growType) => FirstGrowTypes.IsEmpty || FirstGrowTypes.Contains((byte)(growType & 15));
@@ -377,10 +378,6 @@ internal sealed class BoosterCatalog(PvfArchive archive, IReadOnlyDictionary<int
         // CMD518 按同一 [package data] 清单消费，不能因类型名称不同而把已购买礼包标成不可用。
         if (type is "cera package" or "usable cera package")
         {
-            // 旧资源还可能带 [package data selection]。其选择协议尚未闭合，不能把选择段静默丢弃后
-            // 当作全领礼包；保留拒绝，避免虎年至尊等礼包被错误发放成不完整内容。
-            if (Regex.IsMatch(text, @"\[package data selection\]", RegexOptions.IgnoreCase))
-                return new([], "固定礼包选择段尚未支持");
             var packageBlocks = Regex.Matches(text, @"\[package data\](.*?)\[/package data\]", RegexOptions.Singleline);
             if (packageBlocks.Count != 1)
                 return new([], "礼包内容缺失或重复");
@@ -394,7 +391,27 @@ internal sealed class BoosterCatalog(PvfArchive archive, IReadOnlyDictionary<int
                     return new([], "礼包内容物品或数量无效");
                 else
                     rewards.Add(new(id, 1, count));
-            return new([], null, null, rewards.ToImmutable());
+            var selectionBlocks = Regex.Matches(text, @"\[package data selection\](.*?)\[/package data selection\]",
+                RegexOptions.Singleline | RegexOptions.IgnoreCase);
+            if (selectionBlocks.Count != Regex.Matches(text, @"\[package data selection\]", RegexOptions.IgnoreCase).Count ||
+                selectionBlocks.Count != Regex.Matches(text, @"\[/package data selection\]", RegexOptions.IgnoreCase).Count)
+                return new([], "礼包选择段缺失或重复");
+            var selections = ImmutableArray.CreateBuilder<BoosterPackageSelection>(selectionBlocks.Count);
+            foreach (Match block in selectionBlocks)
+            {
+                string[] selectionTokens = block.Groups[1].Value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                if (selectionTokens.Length == 0 || selectionTokens.Length % 2 != 0)
+                    return new([], "礼包选择内容缺失或行宽无效");
+                var choices = ImmutableArray.CreateBuilder<BoosterReward>(selectionTokens.Length / 2);
+                for (int i = 0; i < selectionTokens.Length; i += 2)
+                    if (!int.TryParse(selectionTokens[i], out int id) || id <= 0 ||
+                        !int.TryParse(selectionTokens[i + 1], out int count) || count <= 0)
+                        return new([], "礼包选择物品或数量无效");
+                    else
+                        choices.Add(new(id, 1, count));
+                selections.Add(new(choices.ToImmutable()));
+            }
+            return new([], null, null, rewards.ToImmutable(), PackageSelections: selections.ToImmutable());
         }
         if (type == "booster selection")
             return BoosterSelectionDefinition.Parse(text) with
