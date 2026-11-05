@@ -512,6 +512,15 @@ internal sealed class PromotionConsumerValidation(ItemCatalog items, BoosterCata
             {
                 // 材料的用途可由队列稍后到达的真实付费/开罐消费者声明，不能依出队顺序判断未知。
                 materialLeaves.Add((id, source));
+                // The current PVF's 3330 invitation is consumed by the existing
+                // HellPartyEntryCost.Plan contract during abyss-party entry.
+                if (id == HarlemAbyssBonusDropPolicy.InvitationId)
+                {
+                    if (template.UseForbidden || !new ItemCore(template.Id, template.Kind, 1).IsStackable ||
+                        ItemSlotBoundService.List(template.Kind) != InventoryListType.Main)
+                        throw new InvalidDataException("hell_party_ticket_definition");
+                    materialInputs.Add(id);
+                }
                 return;
             }
             // 其它真实使用 owner 尚未连接；持有/发放成功不足以证明可使用。
