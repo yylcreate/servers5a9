@@ -15,7 +15,7 @@ internal sealed class PromotionConsumerValidation(ItemCatalog items, BoosterCata
     EnhancementCatalog enhancements, RecoveryConsumableCatalog consumables,
     AmplificationCatalog amplifications, AmplifyUpgradeCatalog amplifyUpgrades,
     SpringTreasureAvatarCatalog? springAvatars = null, SpringTreasureDropPolicy? springDrops = null,
-    CreatureEggCatalog? creatureEggs = null)
+    CreatureEggCatalog? creatureEggs = null, IReadOnlySet<int>? hellTicketIds = null)
 {
     public string? Validate(PromotionRules rules)
     {
@@ -512,9 +512,9 @@ internal sealed class PromotionConsumerValidation(ItemCatalog items, BoosterCata
             {
                 // 材料的用途可由队列稍后到达的真实付费/开罐消费者声明，不能依出队顺序判断未知。
                 materialLeaves.Add((id, source));
-                // The current PVF's 3330 invitation is consumed by the existing
-                // HellPartyEntryCost.Plan contract during abyss-party entry.
-                if (id == HarlemAbyssBonusDropPolicy.InvitationId)
+                // 调用方从同一城镇及副本目录登记具有正数费用和可达迷宫的候选。
+                // 仅有worldmap声明不代表实际收费消费者已连接。
+                if (hellTicketIds?.Contains(id) == true)
                 {
                     if (template.UseForbidden || !new ItemCore(template.Id, template.Kind, 1).IsStackable ||
                         ItemSlotBoundService.List(template.Kind) != InventoryListType.Main)
