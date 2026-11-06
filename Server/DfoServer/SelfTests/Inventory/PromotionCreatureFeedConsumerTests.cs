@@ -79,7 +79,9 @@ internal static class PromotionCreatureFeedConsumerTests
         {
             var unrelated = New(); unrelated.Template = unrelated.Template with { StackableType = type };
             Reject(unrelated, "consumer_not_connected:" + type, "其它宠物道具不借普通饲料owner放行");
-            That(unrelated.ScriptReads == 0, "非普通饲料类型不读取Feed定义或冷却组");
+            // 同族改名消费者已独立接通，会读取原脚本确认用途；不能再要求它完全不读源。
+            That(unrelated.ScriptReads == (type == "[creature] 1" ? 1 : 0),
+                "非普通饲料不借Feed放行，改名族仅按自身消费者读取同源脚本");
         }
     }
 

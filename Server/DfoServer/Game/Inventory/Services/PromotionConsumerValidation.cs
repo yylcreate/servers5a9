@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using DfoServer.Game.Currency;
 using DfoServer.Game.Dungeons;
 using DfoServer.Game.Inventory.Models;
@@ -15,7 +16,8 @@ internal sealed class PromotionConsumerValidation(ItemCatalog items, BoosterCata
     EnhancementCatalog enhancements, RecoveryConsumableCatalog consumables,
     AmplificationCatalog amplifications, AmplifyUpgradeCatalog amplifyUpgrades,
     SpringTreasureAvatarCatalog? springAvatars = null, SpringTreasureDropPolicy? springDrops = null,
-    CreatureEggCatalog? creatureEggs = null)
+    CreatureEggCatalog? creatureEggs = null, AvatarCompoundCatalog? avatarCompounds = null,
+    IReadOnlySet<int>? hellTicketIds = null)
 {
     public string? Validate(PromotionRules rules)
     {
@@ -25,6 +27,7 @@ internal sealed class PromotionConsumerValidation(ItemCatalog items, BoosterCata
         var freeEdges = new Dictionary<int, HashSet<int>>();
         var materialInputs = new HashSet<int>();
         var materialLeaves = new List<(int ItemId, string Source)>();
+        var validationNow = DateTimeOffset.UtcNow;
         bool springScope = rules.Scope == new PromotionScope("spring-2020", "replica-1", "v1", "default", "package");
         foreach (var product in rules.Products)
             Product(product.CommodityId, $"product:{product.CommodityId}", product.ItemId);
@@ -257,9 +260,57 @@ internal sealed class PromotionConsumerValidation(ItemCatalog items, BoosterCata
             return;
         }
 
+        ImmutableHashSet<byte> CompoundOutput(AvatarCompoundJobDefinition definition, string part,
+            AvatarCompoundCandidate candidate, bool target, string source)
+        {
+            var output = items.Get(candidate.ItemId);
+            if (output.Id != candidate.ItemId ||
+                !InventoryAvatarCompoundService.OutputTemplateMatches(checked((byte)(definition.Job - 1)), output, part) ||
+                target && output.Grade != definition.Grade && output.Grade != definition.UpperGrade)
+                throw new InvalidDataException($"avatar_compound_output_definition:{definition.Job}/{part}/{candidate.ItemId}");
+            var avatar = avatars.GetAvatar(candidate.ItemId);
+            if (avatar.PendingRule is not null || avatar.Abilities.IsEmpty)
+                throw new InvalidDataException($"avatar_compound_output_ability:{definition.Job}/{part}/{candidate.ItemId}");
+            InventoryRewardGrantService.ValidateCreationArguments(output);
+            int deadline = output.Expiration.Resolve(validationNow);
+            if (deadline > 0 && deadline <= validationNow.ToUnixTimeSeconds())
+                throw new InvalidDataException($"avatar_compound_output_expired:{definition.Job}/{part}/{candidate.ItemId}");
+            // 另消耗双源时装，不登记为从材料免费产生的边；后续用途仍沿原图完整展开。
+            Edge(new(candidate.ItemId, 1), $"{source}/avatar-compound:{definition.Job}/{part}", ItemKind.Avatar);
+            return avatar.Abilities;
+        }
+
         void Expand(int id, string source)
         {
             var template = items.Get(id);
+            if (template.AvatarGiftType is { } giftType)
+            {
+                if (template.Kind != ItemKind.Consumable || template.UseForbidden)
+                    throw new InvalidDataException("avatar_gift_source");
+                bool found = false;
+                foreach (var product in shop.Products.Values)
+                {
+                    if (product.Section != "avatar" || product.IsMileage || shop.IsCouponProduct(product.CommodityId)) continue;
+                    var output = items.Get(product.ItemId);
+                    if (InventoryCashShopService.GiftType(output, product.AvatarType) != giftType) continue;
+                    found = true;
+                    var avatar = avatars.GetAvatar(product.ItemId);
+                    if (output.Id != product.ItemId || output.Kind != ItemKind.Avatar || output.EquipmentSlot > 11 ||
+                        !output.Expiration.SupportsCreation || avatar.PendingRule is not null ||
+                        product.AvatarType >= avatar.Types.Length || avatar.Abilities.IsEmpty)
+                    { Error(source, product.ItemId, "avatar_gift_definition"); continue; }
+                    // 商城按精确类型行兑换，不采用装扮礼盒的越界末档回退。
+                    var type = avatar.Types[product.AvatarType];
+                    if (type.Cera < 0 || type.Gold < 0 || type.WinPoints < 0)
+                    { Error(source, product.ItemId, "avatar_gift_cost"); continue; }
+                    string childSource = $"{source}/{id}:avatar-gift:{product.CommodityId}";
+                    Edge(new(product.ItemId, 1), childSource, ItemKind.Avatar, freeSource: id);
+                    foreach (var bonus in shop.Bonus(product.CommodityId))
+                        Edge(new(bonus.ItemId, bonus.Count), childSource + "/bonus", freeSource: id);
+                }
+                if (!found) throw new InvalidDataException("avatar_gift_consumer_not_connected");
+                return;
+            }
             // 本活动明确保留这两项的真实交付；其初夏优惠券/谋略战内部玩法不属于本活动开启验收。
             // 只在精确已批准范围内跳过内部用途；每条发放边已完整经过 Edge。
             if (springScope && id is 490705398 or 490705400) return;
@@ -375,6 +426,12 @@ internal sealed class PromotionConsumerValidation(ItemCatalog items, BoosterCata
                     Product(commodity, $"{source}/{id}:paid-coupon:{coupon}", paidCoupon: true);
                 return;
             }
+            if (template.StackableType == "[creature] 1" && creatures.RenameCard(id))
+            {
+                if (template.Kind != ItemKind.CreatureConsumable)
+                    throw new InvalidDataException("creature_rename_definition");
+                return;
+            }
             if (cubes.Get(id) is { } cube)
             {
                 if (attributePairs.Resolve(id, AttributePairEntryKind.LimitCube).Kind == AttributePairResolutionKind.RequiredUnavailable)
@@ -463,7 +520,7 @@ internal sealed class PromotionConsumerValidation(ItemCatalog items, BoosterCata
             }
             if (template.OpensCreatureSkinSlot || template.OpensAuraSkinSlot)
             {
-                if (template.UseForbidden || template.Jobs == 0 || template.MinimumLevel > template.MaximumLevel ||
+                if (template.UseForbidden || template.MinimumLevel > template.MaximumLevel ||
                     template.OpensCreatureSkinSlot && template.Kind != ItemKind.Consumable ||
                     template.OpensAuraSkinSlot &&
                         (template.Kind != ItemKind.Consumable || template.StackableType != "[etc] 1"))
@@ -514,10 +571,20 @@ internal sealed class PromotionConsumerValidation(ItemCatalog items, BoosterCata
             }
             if (template.QualityBox is not null || template.AvatarAbilityChange is not null || template.ResealConsumable is not null)
                 return;
+            // 只为疲劳动作读取专用定义，避免无关叶触发资源解析；
+            // 与实际疲劳消费者保持相同的模板和源资格检查。
+            if (items.StackableAction(id) is { Label: "[add fatigue]" } &&
+                items.FatigueConsumable(id) is { } fatigue)
+            {
+                if (fatigue.Item != template || template.Kind != ItemKind.Consumable || template.UseForbidden ||
+                    fatigue.Amount <= 0 || fatigue.Places.IsDefault)
+                    throw new InvalidDataException("fatigue_consumable_definition");
+                return;
+            }
             if (consumables.TryGet(id, out var consumable))
             {
                 if (template.Kind != ItemKind.Consumable || consumable.ItemId != id || consumable.UseForbidden ||
-                    consumable.Jobs == 0 || consumable.MinimumLevel > consumable.MaximumLevel)
+                    consumable.MinimumLevel > consumable.MaximumLevel)
                     throw new InvalidDataException("recovery_consumable_definition");
                 if (consumable.TownGiftItem > 0) Edge(new(consumable.TownGiftItem, 1), source + "/town-gift", freeSource: id);
                 return;
@@ -550,10 +617,61 @@ internal sealed class PromotionConsumerValidation(ItemCatalog items, BoosterCata
                     foreach (int card in cards.Positions) _ = items.Get(card);
                 return;
             }
+            // 只完整解析实际材料关联的职业，保留共用材料的全部职业和八部位合同。
+            var compoundDefinitions = avatarCompounds?.ForMaterial(id).ToArray();
+            if (compoundDefinitions is { Length: > 0 })
+            {
+                if (template.UseForbidden || !new ItemCore(template.Id, template.Kind, 1).IsStackable ||
+                    ItemSlotBoundService.List(template.Kind) != InventoryListType.Main ||
+                    Special(id, template) || !template.Expiration.SupportsCreation)
+                    throw new InvalidDataException("avatar_compound_material_definition");
+                InventoryRewardGrantService.ValidateCreationArguments(template);
+                foreach (var definition in compoundDefinitions)
+                {
+                    if (definition.Job is < 1 or > 16 ||
+                        InventoryAvatarCompoundService.MaterialBonus(definition, id) is not { } bonus)
+                        throw new InvalidDataException("avatar_compound_material_owner");
+                    foreach (var pool in definition.Parts.Values)
+                    {
+                        // 服务允许双高级源；两档概率非负，其组合是本材料可达到的最大稀有率。
+                        bool rareReachable = !pool.RarePool.IsEmpty &&
+                            InventoryAvatarCompoundService.CombinedRareRate(definition, pool.Part,
+                                definition.UpperGrade, definition.UpperGrade, bonus) > 0;
+                        HashSet<byte>? rareAbilities = null;
+                        if (rareReachable)
+                        {
+                            foreach (var candidate in pool.RarePool)
+                            {
+                                var abilitySet = CompoundOutput(definition, pool.Part, candidate, false, source);
+                                if (rareAbilities is null) rareAbilities = abilitySet.ToHashSet();
+                                else rareAbilities.IntersectWith(abilitySet);
+                            }
+                        }
+                        foreach (var candidate in pool.TargetPool)
+                        {
+                            var abilitySet = CompoundOutput(definition, pool.Part, candidate, true, source);
+                            // 保留目标全部合法能力；仅存在一项公共能力不能保证其余选择不随机失败。
+                            if (rareAbilities is not null && !abilitySet.IsSubsetOf(rareAbilities))
+                                throw new InvalidDataException($"avatar_compound_ability_contract:{definition.Job}/{pool.Part}/{candidate.ItemId}");
+                        }
+                    }
+                }
+                materialInputs.Add(id);
+                return;
+            }
             if (template.Kind == ItemKind.Material)
             {
                 // 材料的用途可由队列稍后到达的真实付费/开罐消费者声明，不能依出队顺序判断未知。
                 materialLeaves.Add((id, source));
+                // 调用方从同一城镇及副本目录登记具有正数费用和可达迷宫的候选。
+                // 仅有worldmap声明不代表实际收费消费者已连接。
+                if (hellTicketIds?.Contains(id) == true)
+                {
+                    if (template.UseForbidden || !new ItemCore(template.Id, template.Kind, 1).IsStackable ||
+                        ItemSlotBoundService.List(template.Kind) != InventoryListType.Main)
+                        throw new InvalidDataException("hell_party_ticket_definition");
+                    materialInputs.Add(id);
+                }
                 return;
             }
             // 其它真实使用 owner 尚未连接；持有/发放成功不足以证明可使用。
