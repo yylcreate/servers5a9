@@ -324,6 +324,18 @@ internal sealed class PromotionConsumerValidation(ItemCatalog items, BoosterCata
                 }
                 return;
             }
+            // 普通饲料沿CMD44宠物消费者，不借同族成长道具或经验胶囊授予资格。
+            if (template.StackableType == "[feed] 1")
+            {
+                var feed = creatures.Feed(id);
+                if (template.Kind != ItemKind.CreatureConsumable || feed is null || feed.ItemId != id ||
+                    feed.MinimumLevel < 0 || feed.CoolTime < 0 || feed.Satiety is <= 0 or > 100 ||
+                    feed.EffectSeconds < 0 || feed.SkillRecoveryRate is < -100 or > 1000)
+                    throw new InvalidDataException("creature_feed_definition");
+                // Session在喂养前读取同源冷却组；缺省负ID合法，显式负组由目录拒绝。
+                _ = creatures.CooldownGroup(id);
+                return;
+            }
             if (items.CashShopCouponKey(id) is { } coupon)
             {
                 if (!shop.CouponMappings.TryGetValue(coupon, out var mapping) || mapping.Count == 0)
