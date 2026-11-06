@@ -17,7 +17,8 @@ internal sealed class PromotionConsumerValidation(ItemCatalog items, BoosterCata
     AmplificationCatalog amplifications, AmplifyUpgradeCatalog amplifyUpgrades,
     SpringTreasureAvatarCatalog? springAvatars = null, SpringTreasureDropPolicy? springDrops = null,
     CreatureEggCatalog? creatureEggs = null, AvatarCompoundCatalog? avatarCompounds = null,
-    IReadOnlySet<int>? hellTicketIds = null)
+    IReadOnlySet<int>? hellTicketIds = null, ItemRecipeCatalog? recipes = null,
+    ItemMakingSkillCatalog? makingSkills = null, Func<ExpertJobScriptCatalog>? expertJobs = null)
 {
     public string? Validate(PromotionRules rules)
     {
@@ -88,6 +89,126 @@ internal sealed class PromotionConsumerValidation(ItemCatalog items, BoosterCata
                 InventoryRewardGrantService.ValidateCreationArguments(material);
             }
             materialInputs.Add(cost.ItemId);
+        }
+
+        // 这里只证明当前Profession源的一个完整付费消费者，不登记其它成本或发放边。
+        bool HasExpertJobConsumer(int id, ItemTemplate template)
+        {
+            if (expertJobs is null || template.Id != id || template.Kind != ItemKind.Profession)
+                return false;
+            ExpertJobInput(id, 1);
+            var scripts = expertJobs();
+            foreach (byte job in new byte[] { 1, 2, 4 })
+            {
+                int maximum = scripts.MaxLevel(job);
+                foreach (int recipeId in scripts.UnlockedRecipes(job, maximum))
+                {
+                    if (!scripts.TryRecipe(job, recipeId, out var recipe) ||
+                        !recipe.Materials.Any(row => row.ItemId == id && row.Count > 0)) continue;
+                    if (Candidate(() =>
+                    {
+                        if (recipe.RecipeId != recipeId || recipe.RequiredLevel < 1 ||
+                            recipe.RequiredLevel > maximum || recipe.Materials.Length == 0 ||
+                            !Learnable(job, recipeId, recipe.RequiredLevel, null)) return false;
+                        foreach (var cost in recipe.Materials) ExpertJobInput(cost.ItemId, cost.Count);
+                        ExpertJobOutput(recipe.ProductId, recipe.ProductCount);
+                        for (int level = recipe.RequiredLevel; level <= maximum; level++)
+                        {
+                            var result = scripts.Outcome(job, recipe, level);
+                            if (Reachable(job, level) && result.SuccessPercent > 0 &&
+                                ExperienceRange(result.ExperienceMin, result.ExperienceMax)) return true;
+                        }
+                        return false;
+                    })) return true;
+                }
+            }
+            foreach (int cardId in scripts.KnownCards(1))
+            {
+                if (!scripts.TryCardRecipe(cardId, out var recipe) ||
+                    recipe.CardId != id && !recipe.Materials.Concat(recipe.BeadMaterials)
+                        .Any(row => row.ItemId == id && row.Count > 0)) continue;
+                if (Candidate(() =>
+                {
+                    if (recipe.CardId != cardId || recipe.RequiredLevel < 1 ||
+                        recipe.RequiredLevel > scripts.MaxLevel(1) || recipe.Materials.Length == 0 ||
+                        !Learnable(1, recipe.RecipeId, recipe.RequiredLevel, recipe.Rarity)) return false;
+                    ExpertJobUsableSource(cardId);
+                    foreach (var cost in recipe.Materials.Concat(recipe.BeadMaterials))
+                        ExpertJobInput(cost.ItemId, cost.Count);
+                    ExpertJobOutput(recipe.BeadId, 1);
+                    if (enchantments.Get(recipe.BeadId) is not { } bead || bead.BeadItemId != recipe.BeadId ||
+                        bead.CardItemId != cardId || bead.Targets.IsEmpty) return false;
+                    for (int level = recipe.RequiredLevel; level <= scripts.MaxLevel(1); level++)
+                    {
+                        var experience = scripts.MonsterCardExp(1, level);
+                        if (Reachable(1, level) && scripts.CardSuccessPercent(level, recipe.Rarity) > 0 &&
+                            ExperienceRange(experience.Min, experience.Max)) return true;
+                    }
+                    return false;
+                })) return true;
+            }
+            return false;
+
+            bool Learnable(byte job, int recipeId, int required, byte? rarity)
+            {
+                if (recipeId <= 0 || !scripts.TryLearningRecipe(recipeId, out var learning) ||
+                    learning.ItemId != recipeId || learning.Job != job || learning.RequiredLevel != required ||
+                    learning.Rarity != rarity || !scripts.IsLearned(job, scripts.MaxLevel(job), [recipeId], recipeId))
+                    return false;
+                if (!scripts.IsLearned(job, scripts.MaxLevel(job), [], recipeId))
+                    ExpertJobUsableSource(recipeId);
+                return true;
+            }
+
+            bool Reachable(byte job, int level)
+            {
+                int experience = scripts.ExperienceForLevel(job, level);
+                return experience >= 0 && scripts.Level(job, experience) == level;
+            }
+
+            static bool Candidate(Func<bool> validate)
+            {
+                try { return validate(); }
+                catch (Exception error) when (error is InvalidDataException or KeyNotFoundException or OverflowException)
+                { return false; }
+            }
+
+            static bool ExperienceRange(int minimum, int maximum) => minimum >= 0 && maximum >= minimum &&
+                (long)maximum - minimum < int.MaxValue;
+        }
+
+        void ExpertJobInput(int id, int count)
+        {
+            if (id < 0 || count <= 0) throw new InvalidDataException("expert_job_input_count");
+            // Spend接受0金币哨兵和CurrencyWallet；EpicPieces不是该消费者的钱包。
+            if (id == 0 || CurrencyWallet.RewardKind(id) is not null) return;
+            var input = items.Get(id);
+            if (input.Id != id || ItemSlotBoundService.List(input.Kind) != InventoryListType.Main ||
+                !new ItemCore(id, input.Kind, 1).IsStackable || Special(id, input) ||
+                input.AccountMaterial is not null || !input.Expiration.SupportsCreation)
+                throw new InvalidDataException("expert_job_input_owner");
+            InventoryRewardGrantService.ValidateCreationArguments(input);
+        }
+
+        void ExpertJobUsableSource(int id)
+        {
+            ExpertJobInput(id, 1);
+            var input = items.Get(id);
+            // Learning和TryPlanCard只检查最低角色等级、Jobs与UseForbidden，不调用AllowsUse。
+            if (input.UseForbidden || input.Jobs == 0)
+                throw new InvalidDataException("expert_job_source_definition");
+        }
+
+        void ExpertJobOutput(int id, int count)
+        {
+            if (id <= 0 || count <= 0) throw new InvalidDataException("expert_job_output_count");
+            if (CurrencyWallet.RewardKind(id) is not null || pieces.ByPiece.ContainsKey(id)) return;
+            var output = items.Get(id);
+            if (output.Id != id || Special(id, output) || output.AccountMaterial is not null ||
+                InventoryRewardGrantService.GrantDefinitionError(output, new(id, count)) is not null)
+                throw new InvalidDataException("expert_job_output_definition");
+            InventoryRewardGrantService.ValidateCreationArguments(output);
+            _ = ItemSlotBoundService.Range(output.Kind, 0);
         }
 
         void Product(int commodity, string source, int? expectedItem = null, bool paidCoupon = false)
@@ -180,6 +301,89 @@ internal sealed class PromotionConsumerValidation(ItemCatalog items, BoosterCata
             }
             catch (Exception error) when (error is InvalidDataException or KeyNotFoundException or OverflowException)
             { Error(source, reward.ItemId, error.Message); }
+        }
+
+        void ExpandBooster(int id, string source, BoosterDefinition booster)
+        {
+            if (!booster.Available) throw new InvalidDataException(booster.PendingRule ?? "booster_unavailable");
+            if (attributePairs.Resolve(id, AttributePairEntryKind.Booster).Kind == AttributePairResolutionKind.RequiredUnavailable)
+                throw new InvalidDataException("attribute_pair_policy_unavailable");
+            if (booster.LotteryUseNeedItem is { } lotteryCost)
+            {
+                if (!booster.Lottery) throw new InvalidDataException("lottery_material_entry");
+                MaterialInput(lotteryCost);
+            }
+            if (booster.RuneBox is { } box)
+            {
+                if (!items.RuneRandomChoices().TryGet(box.Family, box.Tier, out var choose))
+                    throw new InvalidDataException("rune_box_table");
+                // 本职业筛选是原品级池的子集，筛空时仍回退原池；静态图不以单一角色裁掉候选。
+                foreach (var (grade, weight) in choose.Grades.Where(row => row.Weight > 0))
+                {
+                    var candidates = box.Family == 0 ? items.RuneCandidates(grade) : items.TalismanCandidates(grade);
+                    string runeSource = $"{source}/{id}:rune-box:{box.Family}:{box.Tier}:{grade}";
+                    if (candidates.Count == 0) { Error(runeSource, id, "rune_box_empty"); continue; }
+                    foreach (int candidate in candidates)
+                        // RuneBox沿独立容器消费者；普通袖珍罐的Main限制仍由原parent门禁处理。
+                        Edge(new(candidate, 1), runeSource, box.Family == 0 ? ItemKind.Rune : ItemKind.Talisman, freeSource: id);
+                }
+                return;
+            }
+            var packageTotals = new Dictionary<int, int>();
+            foreach (var row in booster.PackageRewards.IsDefault ? System.Collections.Immutable.ImmutableArray<BoosterReward>.Empty : booster.PackageRewards)
+            {
+                packageTotals[row.ItemId] = checked(packageTotals.GetValueOrDefault(row.ItemId) + row.Count);
+                if (items.Get(row.ItemId).Kind == ItemKind.Avatar && avatars.GetAvatar(row.ItemId) is { } avatar &&
+                    (avatar.PendingRule is not null || avatar.Abilities.IsEmpty))
+                { Error(source, row.ItemId, "package_avatar_ability_unavailable"); continue; }
+                Edge(new(row.ItemId, row.Count, CustomAbilityGrade: booster.CustomAbilityGrade), $"{source}/{id}:package", parent: booster, freeSource: id);
+            }
+            foreach (var (packageSelection, selectionIndex) in (booster.PackageSelections.IsDefault
+                ? System.Collections.Immutable.ImmutableArray<BoosterPackageSelection>.Empty : booster.PackageSelections).Select((value, index) => (value, index)))
+                foreach (var row in packageSelection.Rewards)
+                    Edge(new(row.ItemId, row.Count, CustomAbilityGrade: booster.CustomAbilityGrade),
+                        $"{source}/{id}:package-selection:{selectionIndex}", parent: booster, freeSource: id);
+            foreach (var pool in booster.Pools)
+            {
+                if (pool.Draws <= 0 || !pool.Rewards.Any(row => row.Weight > 0))
+                { Error(source, id, "empty_or_invalid_pool"); continue; }
+                foreach (var row in pool.Rewards.Where(row => row.Weight > 0 && !row.EmptyOutcome))
+                {
+                    if (checked((long)row.Count * pool.Draws) > int.MaxValue)
+                    { Error(source, row.ItemId, "pool_reward_count_overflow"); continue; }
+                    Edge(new(row.ItemId, row.Count, CustomAbilityGrade: booster.CustomAbilityGrade),
+                        $"{source}/{id}:pool:{pool.JobTag}:{pool.GrowType}:{pool.MinimumLevel}:{pool.MaximumLevel}", pool.RequiredKind, booster, freeSource: id);
+                }
+            }
+            if (booster.Selection is { } selection)
+            {
+                if (selection.SelectionCount < 0 || selection.Categories.IsEmpty)
+                    throw new InvalidDataException("selection_definition");
+                // 与真实 TrySelect 相同，同坐标只使用最后块；原生空坐标没有合法选择请求。
+                var effective = selection.Categories.GroupBy(row => (row.Category, row.Subcategory))
+                    .Select(group => group.Last()).ToArray();
+                if (!effective.Any(category => category.PendingRule is null && !category.Rewards.IsEmpty))
+                    Error(source, id, "selection_has_no_usable_category");
+                foreach (var category in effective)
+                {
+                    if (category.PendingRule is not null)
+                    { Error(source, id, category.PendingRule); continue; }
+                    if (category.Rewards.IsEmpty) continue;
+                    foreach (var row in category.Rewards)
+                    {
+                        if (!row.UpgradeChances.IsEmpty && (row.UpgradeChances.Any(chance => chance.Weight < 0) ||
+                            !row.UpgradeChances.Any(chance => chance.Weight > 0)))
+                        { Error(source, row.ItemId, "selection_upgrade_chances"); continue; }
+                        string selectedSource = $"{source}/{id}:selection:{category.Category}:{category.Subcategory}";
+                        Edge(new(row.ItemId, row.Count, row.Upgrade, row.Refinement, booster.CustomAbilityGrade),
+                            selectedSource, row.RequiredKind, booster, row.NativeCreatureSelectionRow, id);
+                        foreach (var upgrade in row.UpgradeChances.Where(chance => chance.Weight > 0))
+                            Edge(new(row.ItemId, row.Count, upgrade.Level, row.Refinement, booster.CustomAbilityGrade),
+                                selectedSource + ":upgrade", row.RequiredKind, booster, row.NativeCreatureSelectionRow, id);
+                    }
+                }
+            }
+            return;
         }
 
         ImmutableHashSet<byte> CompoundOutput(AvatarCompoundJobDefinition definition, string part,
@@ -300,84 +504,43 @@ internal sealed class PromotionConsumerValidation(ItemCatalog items, BoosterCata
                 .Any(type => template.StackableType.StartsWith(type, StringComparison.Ordinal));
             if (isBooster)
             {
-                if (!booster.Available) throw new InvalidDataException(booster.PendingRule ?? "booster_unavailable");
+                ExpandBooster(id, source, booster);
+                return;
+            }
+            // CMD251直接调用结果礼包的奖池，不把中间礼包创建到背包。
+            if (template.StackableType == "[random reward item] 0")
+            {
+                var effect = items.SharedEffect(id);
+                if (template.Kind != ItemKind.Consumable || template.UseForbidden || template.Jobs == 0 ||
+                    template.MinimumLevel > template.MaximumLevel || effect is null || effect.CoolTime < 0 ||
+                    effect.CooltimeMaintenance > 7 || effect.Outcomes.IsDefaultOrEmpty || effect.Outcomes.Length > 256 ||
+                    effect.Outcomes.Any(row => row.Weight < 0) || effect.Outcomes.Sum(row => (long)row.Weight) <= 0 ||
+                    effect.Outcomes.Where((row, index) => row.Index != index).Any())
+                    throw new InvalidDataException("shared_effect_definition");
                 if (attributePairs.Resolve(id, AttributePairEntryKind.Booster).Kind == AttributePairResolutionKind.RequiredUnavailable)
                     throw new InvalidDataException("attribute_pair_policy_unavailable");
-                if (booster.LotteryUseNeedItem is { } lotteryCost)
+                foreach (var outcome in effect.Outcomes.Where(row => row.Weight > 0))
                 {
-                    if (!booster.Lottery) throw new InvalidDataException("lottery_material_entry");
-                    MaterialInput(lotteryCost);
+                    // 实际消费者将非正引用作为空结果，只消费源并发布特效。
+                    if (outcome.BoosterId <= 0) continue;
+                    var invoked = boosters.Get(outcome.BoosterId);
+                    if (!invoked.Available || invoked.Lottery || invoked.RuneBox is not null ||
+                        invoked.Selection is not null || !invoked.PackageRewards.IsDefaultOrEmpty)
+                        throw new InvalidDataException("shared_effect_pool_definition:" + outcome.BoosterId);
+                    ExpandBooster(id, $"{source}/shared-outcome:{outcome.Index}/pool:{outcome.BoosterId}", invoked);
                 }
-                if (booster.RuneBox is { } box)
-                {
-                    if (!items.RuneRandomChoices().TryGet(box.Family, box.Tier, out var choose))
-                        throw new InvalidDataException("rune_box_table");
-                    // 本职业筛选是原品级池的子集，筛空时仍回退原池；静态图不以单一角色裁掉候选。
-                    foreach (var (grade, weight) in choose.Grades.Where(row => row.Weight > 0))
-                    {
-                        var candidates = box.Family == 0 ? items.RuneCandidates(grade) : items.TalismanCandidates(grade);
-                        string runeSource = $"{source}/{id}:rune-box:{box.Family}:{box.Tier}:{grade}";
-                        if (candidates.Count == 0) { Error(runeSource, id, "rune_box_empty"); continue; }
-                        foreach (int candidate in candidates)
-                            // RuneBox沿独立容器消费者；普通袖珍罐的Main限制仍由原parent门禁处理。
-                            Edge(new(candidate, 1), runeSource, box.Family == 0 ? ItemKind.Rune : ItemKind.Talisman, freeSource: id);
-                    }
-                    return;
-                }
-                var packageTotals = new Dictionary<int, int>();
-                foreach (var row in booster.PackageRewards.IsDefault ? System.Collections.Immutable.ImmutableArray<BoosterReward>.Empty : booster.PackageRewards)
-                {
-                    packageTotals[row.ItemId] = checked(packageTotals.GetValueOrDefault(row.ItemId) + row.Count);
-                    if (items.Get(row.ItemId).Kind == ItemKind.Avatar && avatars.GetAvatar(row.ItemId) is { } avatar &&
-                        (avatar.PendingRule is not null || avatar.Abilities.IsEmpty))
-                    { Error(source, row.ItemId, "package_avatar_ability_unavailable"); continue; }
-                    Edge(new(row.ItemId, row.Count, CustomAbilityGrade: booster.CustomAbilityGrade), $"{source}/{id}:package", parent: booster, freeSource: id);
-                }
-                foreach (var (packageSelection, selectionIndex) in (booster.PackageSelections.IsDefault
-                    ? System.Collections.Immutable.ImmutableArray<BoosterPackageSelection>.Empty : booster.PackageSelections).Select((value, index) => (value, index)))
-                    foreach (var row in packageSelection.Rewards)
-                        Edge(new(row.ItemId, row.Count, CustomAbilityGrade: booster.CustomAbilityGrade),
-                            $"{source}/{id}:package-selection:{selectionIndex}", parent: booster, freeSource: id);
-                foreach (var pool in booster.Pools)
-                {
-                    if (pool.Draws <= 0 || !pool.Rewards.Any(row => row.Weight > 0))
-                    { Error(source, id, "empty_or_invalid_pool"); continue; }
-                    foreach (var row in pool.Rewards.Where(row => row.Weight > 0 && !row.EmptyOutcome))
-                    {
-                        if (checked((long)row.Count * pool.Draws) > int.MaxValue)
-                        { Error(source, row.ItemId, "pool_reward_count_overflow"); continue; }
-                        Edge(new(row.ItemId, row.Count, CustomAbilityGrade: booster.CustomAbilityGrade),
-                            $"{source}/{id}:pool:{pool.JobTag}:{pool.GrowType}:{pool.MinimumLevel}:{pool.MaximumLevel}", pool.RequiredKind, booster, freeSource: id);
-                    }
-                }
-                if (booster.Selection is { } selection)
-                {
-                    if (selection.SelectionCount < 0 || selection.Categories.IsEmpty)
-                        throw new InvalidDataException("selection_definition");
-                    // 与真实 TrySelect 相同，同坐标只使用最后块；原生空坐标没有合法选择请求。
-                    var effective = selection.Categories.GroupBy(row => (row.Category, row.Subcategory))
-                        .Select(group => group.Last()).ToArray();
-                    if (!effective.Any(category => category.PendingRule is null && !category.Rewards.IsEmpty))
-                        Error(source, id, "selection_has_no_usable_category");
-                    foreach (var category in effective)
-                    {
-                        if (category.PendingRule is not null)
-                        { Error(source, id, category.PendingRule); continue; }
-                        if (category.Rewards.IsEmpty) continue;
-                        foreach (var row in category.Rewards)
-                        {
-                            if (!row.UpgradeChances.IsEmpty && (row.UpgradeChances.Any(chance => chance.Weight < 0) ||
-                                !row.UpgradeChances.Any(chance => chance.Weight > 0)))
-                            { Error(source, row.ItemId, "selection_upgrade_chances"); continue; }
-                            string selectedSource = $"{source}/{id}:selection:{category.Category}:{category.Subcategory}";
-                            Edge(new(row.ItemId, row.Count, row.Upgrade, row.Refinement, booster.CustomAbilityGrade),
-                                selectedSource, row.RequiredKind, booster, row.NativeCreatureSelectionRow, id);
-                            foreach (var upgrade in row.UpgradeChances.Where(chance => chance.Weight > 0))
-                                Edge(new(row.ItemId, row.Count, upgrade.Level, row.Refinement, booster.CustomAbilityGrade),
-                                    selectedSource + ":upgrade", row.RequiredKind, booster, row.NativeCreatureSelectionRow, id);
-                        }
-                    }
-                }
+                return;
+            }
+            // 普通饲料沿CMD44宠物消费者，不借同族成长道具或经验胶囊授予资格。
+            if (template.StackableType == "[feed] 1")
+            {
+                var feed = creatures.Feed(id);
+                if (template.Kind != ItemKind.CreatureConsumable || feed is null || feed.ItemId != id ||
+                    feed.MinimumLevel < 0 || feed.CoolTime < 0 || feed.Satiety is <= 0 or > 100 ||
+                    feed.EffectSeconds < 0 || feed.SkillRecoveryRate is < -100 or > 1000)
+                    throw new InvalidDataException("creature_feed_definition");
+                // Session在喂养前读取同源冷却组；缺省负ID合法，显式负组由目录拒绝。
+                _ = creatures.CooldownGroup(id);
                 return;
             }
             if (items.CashShopCouponKey(id) is { } coupon)
@@ -414,10 +577,60 @@ internal sealed class PromotionConsumerValidation(ItemCatalog items, BoosterCata
                 }
                 return;
             }
+            if (template.StackableType.StartsWith("[recipe]", StringComparison.Ordinal))
+            {
+                var recipe = recipes?.Get(id);
+                if (recipe is null || recipe.BlueprintItemId != id || template.Kind != ItemKind.Consumable ||
+                    template.UseForbidden || template.Jobs == 0 || template.MinimumLevel > template.MaximumLevel ||
+                    recipe.Inputs.IsDefaultOrEmpty || recipe.Outputs.IsDefaultOrEmpty ||
+                    recipe.SuccessRate is < 0 or > 10000 || recipe.MakingType is > 10 ||
+                    recipe.MakingType is not null && recipe.MakingLevel == 0)
+                    throw new InvalidDataException("recipe_definition");
+                // 实体图沿正式 mode0；CatalogDirect 仅决定另一个 ID 模式的资格。
+                if (!recipe.Skills.IsEmpty)
+                    throw new InvalidDataException("recipe_skill_qualification_unverified");
+                if (recipe.MaintainAbility is not null || recipe.MaintainSocketStat || !recipe.UpgradeTransitions.IsEmpty)
+                    throw new InvalidDataException("recipe_preservation_unverified");
+                if (recipe.MakingType is not null && makingSkills?.Available != true)
+                    throw new InvalidDataException("recipe_making_unavailable");
+                if (RecipeCraftDefinitionRules.ValidateOutputs(recipe, items, pieces, 1, out _) is { } outputError)
+                    throw new InvalidDataException("recipe_output_definition:" + outputError.Reason);
+                var inputTotals = new Dictionary<int, long>();
+                foreach (var cost in recipe.Inputs)
+                {
+                    long total = inputTotals.GetValueOrDefault(cost.ItemId) + cost.Count;
+                    if (cost.ItemId < 0 || cost.Count <= 0 || total > int.MaxValue)
+                        throw new InvalidDataException("recipe_input_definition");
+                    inputTotals[cost.ItemId] = total;
+                    if (cost.ItemId == 0) continue; // 正式 Craft 的金币成本，不是物品编号0。
+                    if (CurrencyWallet.RewardKind(cost.ItemId) is { } currency && ItemSlotBoundService.CurrencySlot(currency) is null)
+                        throw new InvalidDataException("recipe_input_wallet_unavailable");
+                    var material = items.Get(cost.ItemId);
+                    if (material.AccountMaterial is not null || material.AccountCommonItem)
+                        throw new InvalidDataException("recipe_material_owner_unverified");
+                    MaterialInput(cost);
+                }
+                foreach (var branch in new[] { (Rows: recipe.Outputs, Name: "recipe-success"),
+                    (Rows: recipe.FailureOutputs, Name: "recipe-failure") })
+                {
+                    foreach (var group in branch.Rows.Where(row => CurrencyWallet.RewardKind(row.ItemId) is not null)
+                        .GroupBy(row => CurrencyWallet.RewardKind(row.ItemId)!.Value))
+                        if (ItemSlotBoundService.CurrencySlot(group.Key) is null || group.Sum(row => (long)row.Count) > int.MaxValue)
+                            throw new InvalidDataException("recipe_output_wallet_unavailable");
+                    // 制作真实扣图/扣料；完整两支均递归，不能登记为免费发奖边。
+                    foreach (var output in branch.Rows)
+                        Edge(new(output.ItemId, output.Count), $"{source}/{id}:{branch.Name}");
+                }
+                return;
+            }
             switch (template.Kind)
             {
                 case ItemKind.Equipment:
                     if (template.EquipmentSlot is < 12 or > 25) throw new InvalidDataException("equipment_slot");
+                    return;
+                case ItemKind.GuardianGem:
+                    if (!InventoryGuardianGemService.SupportsDefinition(id, template))
+                        throw new InvalidDataException("guardian_gem_definition");
                     return;
                 case ItemKind.Rune:
                     if (items.Rune(id) is not { } rune || rune.Item != template)
@@ -578,6 +791,12 @@ internal sealed class PromotionConsumerValidation(ItemCatalog items, BoosterCata
                 if (enchantment.CardItemId > 0) _ = items.Get(enchantment.CardItemId);
                 if (enchantment.RandomCards is { } cards)
                     foreach (int card in cards.Positions) _ = items.Get(card);
+                return;
+            }
+            if (template.Kind == ItemKind.Profession)
+            {
+                if (!HasExpertJobConsumer(id, template))
+                    throw new InvalidDataException("expert_job_consumer_definition");
                 return;
             }
             // 只完整解析实际材料关联的职业，保留共用材料的全部职业和八部位合同。

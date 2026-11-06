@@ -49,10 +49,15 @@ internal static class PromotionConsumerValidationTests
 
     public static void RunResources(ItemResources resources)
     {
+        PromotionGuardianGemConsumerTests.RunResources(resources);
+        PromotionRecipeConsumerTests.RunResources(resources);
+        PromotionCreatureFeedConsumerTests.RunResources(resources);
+        PromotionSharedEffectConsumerTests.RunResources(resources);
         PromotionHellTicketConsumerTests.RunResources(resources);
         PromotionAvatarCompoundConsumerTests.RunResources(resources);
         PromotionCreatureRenameConsumerTests.RunResources(resources);
         PromotionFatigueConsumerTests.RunResources(resources);
+        PromotionExpertJobConsumerTests.RunResources(resources);
         PromotionAvatarGiftConsumerTests.RunResources(resources);
         PromotionCreatureEggConsumerTests.RunResources(resources);
         PromotionLevelUpByTableConsumerTests.RunResources(resources);
