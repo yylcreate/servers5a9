@@ -96,6 +96,8 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
         bool hongbao = events?.Read(ServerEventService.GuildHongbaoId).Active ?? true;
         bool jonathan = events?.Read(ServerEventService.JonathanVisibilityId).Active ?? true;
         bool weeklyDungeon = events?.Read(ServerEventService.WeeklyDungeonVisibilityId).Active ?? true;
+        bool pumpkinball = events?.Read(ServerEventService.PumpkinballAmplifierId).Active == true;
+        if (pumpkinball) openEvents = [.. openEvents, ServerEventService.PumpkinballAmplifierId];
         // 关闭只阻止新购买和新发放；保留原入口供已付费红包领取、退款和查询。
         if (jonathan) openEvents = [JonathanVisibleEvent, .. openEvents];
         if (weeklyDungeon) openEvents = [.. openEvents, ServerEventService.WeeklyDungeonVisibilityId];
@@ -136,6 +138,7 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
         }
         if (endless) designPages = [.. designPages, EndlessAdventurePackets.Page()];
         List<ushort> activeEvents = [];
+        if (pumpkinball) activeEvents.Add(ServerEventService.PumpkinballAmplifierId);
         if (endless) activeEvents.Add(Game.Events.EndlessAdventurePolicy.EventId);
         if (jonathan) activeEvents.Add(JonathanVisibleEvent);
         if (weeklyDungeon) activeEvents.Add(ServerEventService.WeeklyDungeonVisibilityId);
@@ -205,7 +208,7 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
                 throw new IOException("Strongway NPC send queue unavailable");
         }
         if (NpcCurrent() && context.Session.EndlessAdventureActive == endless) context.ServerEvents?.Queued(mileage, strongway?.Active == true, npcEpoch, npcRevision ?? 0,
-            nolanVisible, seriaLuck, hongbao, jonathan, promotionRevision, attendanceEnabled, epicRoadValue: epicRoad);
+            nolanVisible, seriaLuck, hongbao, jonathan, promotionRevision, attendanceEnabled, epicRoadValue: epicRoad, pumpkinball: pumpkinball);
     }
     internal DfoServer.Game.Guild.GuildPanelService? GuildPanels { get; set; }
     internal GuildEconomyProjection? GuildEconomy { get; set; }

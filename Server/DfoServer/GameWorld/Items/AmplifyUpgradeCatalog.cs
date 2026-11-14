@@ -26,6 +26,10 @@ internal sealed record AmplifyUpgradeRules(ImmutableArray<AmplifyUpgradeStep> St
     ImmutableDictionary<int, int> MaximumLevels, UpgradeDestroyBonus Bonus)
 {
     public int? NoticeLevel { get; init; }
+    public bool NewAmplify { get; init; }
+    public int MinimumItemLevel { get; init; }
+    public int MaximumItemLevel { get; init; } = 255;
+    public ImmutableHashSet<byte> EquipmentSlots { get; init; } = [];
     public ImmutableArray<float> LevelCostWeights { get; init; } = [];
     public int Gold(ItemTemplate item, byte upgradeLevel = 0)
     {
@@ -44,7 +48,7 @@ internal sealed record AmplifyUpgradeRules(ImmutableArray<AmplifyUpgradeStep> St
 
     public byte Penalty(ItemTemplate item, byte level)
     {
-        if (level is >= 1 and <= 9) return 1;
+        if (!NewAmplify && level is >= 1 and <= 9) return 1;
         return DestroyLevels.TryGetValue(item.Rarity, out int threshold) && threshold >= 0 && level >= threshold
             ? (byte)3 : Steps[level].PenaltyType;
     }
@@ -57,12 +61,14 @@ internal sealed class AmplifyUpgradeCatalog
     readonly IReadOnlyDictionary<int, string> stackable;
     readonly Lazy<AmplifyUpgradeRules> rules;
     readonly Lazy<AmplifyUpgradeRules> reinforceRules;
+    readonly Lazy<AmplifyUpgradeRules> newAmplifyRules;
     readonly Lazy<ImmutableArray<LuckyAmplifyStep>> lucky;
     readonly Lazy<ImmutableArray<LuckyAmplifyStep>> luckyReinforce;
     readonly Lazy<UpgradeDestroyBonus> companionBonus;
     readonly ConcurrentDictionary<int, Lazy<AmplifyUse?>> uses = new();
     public AmplifyUpgradeRules Rules => rules.Value;
     public AmplifyUpgradeRules ReinforceRules => reinforceRules.Value;
+    public AmplifyUpgradeRules NewAmplifyRules => newAmplifyRules.Value;
     public ImmutableArray<LuckyAmplifyStep> Lucky => lucky.Value;
     public ImmutableArray<LuckyAmplifyStep> LuckyReinforce => luckyReinforce.Value;
     public UpgradeDestroyBonus CompanionBonus => companionBonus.Value;
@@ -74,6 +80,7 @@ internal sealed class AmplifyUpgradeCatalog
         this.read = read; this.resolve = resolve; this.stackable = stackable;
         rules = new(() => Parse(read("etc/amplifyupgrade.etc"), resolve));
         reinforceRules = new(() => Parse(read("etc/upgrade.etc"), resolve, reinforce: true));
+        newAmplifyRules = new(() => Parse(read("etc/amplifyupgrade.etc"), resolve, newAmplify: true));
         lucky = new(() => ParseLucky(read("etc/chn_lucky_enchant_deed.etc"), resolve));
         luckyReinforce = new(() => ParseLucky(read("etc/chn_lucky_enchant_deed.etc"), resolve, reinforce: true));
         companionBonus = new(() => ParseBonus(read("etc/upgrade.etc"), resolve));
@@ -87,29 +94,53 @@ internal sealed class AmplifyUpgradeCatalog
         catch { uses.TryRemove(new KeyValuePair<int, Lazy<AmplifyUse?>>(id, pending)); throw; }
     }
 
-    internal static AmplifyUpgradeRules Parse(PvfTokenDocument document, Func<int, string> resolve, bool reinforce = false)
+    internal static AmplifyUpgradeRules Parse(PvfTokenDocument document, Func<int, string> resolve, bool reinforce = false, bool newAmplify = false)
     {
+        Require(!reinforce || !newAmplify);
+        string prefix = newAmplify ? "new amplify " : "";
         var tables = document.Sections.Where(row => row.Name == "table").SelectMany(row => row.Children)
             .Where(row => row.Name == "table type" && row.Values.Length != 0 && row.Values[0].Type == 6 &&
-                resolve(row.Values[0].Value) == (reinforce ? "normal" : "amplify")).ToArray();
+                resolve(row.Values[0].Value) == (newAmplify ? "new amplify" : reinforce ? "normal" : "amplify")).ToArray();
         Require(tables.Length == 1);
         var rows = AmplificationFiles.UpgradeRows(tables[0]);
         Require(rows.Length >= 31 && rows.All(row => row.FailureWeight is >= 0 and <= 100000 && row.PenaltyType is >= 1 and <= 3 &&
             row.PenaltyValue is >= 0 and <= 255 && row.MaterialId > 0 && row.MaterialCount > 0));
-        var costs = AmplificationFiles.Numbers(One(document.Sections, "cost"));
+        var costs = AmplificationFiles.Numbers(One(document.Sections, prefix + "cost"));
         var rarity = AmplificationFiles.Numbers(One(document.Sections, "cost weights by rarity"));
         var types = AmplificationFiles.Numbers(One(document.Sections, "type"));
         Require(costs.Length > 1 && rarity.Length == 7 && types.Length == 13 && costs.Concat(rarity).Concat(types).All(value => float.IsFinite(value) && value >= 0));
+        var levels = newAmplify ? AmplificationFiles.Integers(One(document.Sections, "new amplify usable equip level")) : [0, 255];
+        Require(levels.Length == 2 && levels[0] >= 0 && levels[1] >= levels[0] && levels[1] <= 255);
         return new(rows.Select(row => new AmplifyUpgradeStep(row.FailureWeight, (byte)row.PenaltyType, row.PenaltyValue,
             row.MaterialId, row.MaterialCount)).ToImmutableArray(), costs, rarity, types,
-            Named(document.Sections, "destroy level by rarity", resolve).ToImmutableDictionary(row => row.Key, row => checked((int)row.Value)),
-            Named(document.Sections, "max upgrade level by rarity", resolve).ToImmutableDictionary(row => row.Key, row => checked((int)row.Value)),
+            Named(document.Sections, prefix + "destroy level by rarity", resolve).ToImmutableDictionary(row => row.Key, row => checked((int)row.Value)),
+            Named(document.Sections, prefix + "max upgrade level by rarity", resolve).ToImmutableDictionary(row => row.Key, row => checked((int)row.Value)),
             ParseBonus(document, resolve))
         {
+            NewAmplify = newAmplify,
+            MinimumItemLevel = levels[0],
+            MaximumItemLevel = levels[1],
+            EquipmentSlots = newAmplify ? NewAmplifySlots(document, resolve) : [],
             NoticeLevel = document.Sections.LastOrDefault(row => row.Name == "notice") is { } notice
                 ? AmplificationFiles.Scalar(notice) : null,
             LevelCostWeights = reinforce ? ParseLevelCostWeights(document) : []
         };
+    }
+
+    static ImmutableHashSet<byte> NewAmplifySlots(PvfTokenDocument document, Func<int, string> resolve) =>
+        EquipmentSlots(One(document.Sections, "new amplify usable equip type"), resolve);
+
+    internal static ImmutableHashSet<byte> EquipmentSlots(PvfTokenSection section, Func<int, string> resolve)
+    {
+        Require(section.Children.IsEmpty && !section.Values.IsEmpty && section.Values.All(token => token.Type == 6));
+        return section.Values.Select(token => checked((byte)(resolve(token.Value) switch
+        {
+            "equip_jacket" => (byte)14, "equip_shoulder" => 15, "equip_pants" => 16,
+            "equip_shoes" => 17, "equip_waist" => 18, "equip_amulet" => 19,
+            "equip_wrist" => 20, "equip_ring" => 21, "equip_support" => 22,
+            "equip_magicstone" => 23, "equip_earring" => 25,
+            _ => throw new InvalidDataException("新增幅装备部位尚未支持")
+        }))).ToImmutableHashSet();
     }
 
     internal static ImmutableArray<LuckyAmplifyStep> ParseLucky(PvfTokenDocument document, Func<int, string> resolve, bool reinforce = false)

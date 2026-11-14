@@ -690,6 +690,7 @@ internal static class TcpRegressionTests
         ("equipment-upgrade-announcements", EquipmentUpgradeAnnouncementTcpTests.RunAsync),
         ("amplification-options", AmplificationTcpTests.RunAsync),
         ("amplification-upgrade", AmplifyUpgradeTcpTests.RunAsync),
+        ("pumpkinball-amplifier", PumpkinballAmplifierTcpTests.RunAsync),
         ("creature-egg", CreatureEggTcpTests.RunAsync),
         ("creature-seal", CreatureSealTcpTests.RunAsync),
         ("creature-skin", CreatureSkinTcpTests.RunAsync),
@@ -836,6 +837,7 @@ internal static class TcpRegressionTests
     // 自测已有的定向入口和全量普查按需运行，完整 TCP 只执行网络集成。
     static readonly HashSet<string> TargetedOnly = new(StringComparer.Ordinal)
     {
+        "pumpkinball-amplifier",
         "auction-buy-mail",
         "auction-gold-gm",
         "otherverse-drop-rules",
