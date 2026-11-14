@@ -360,9 +360,7 @@ internal sealed class TcpTestFixture : IAsyncDisposable
         string ready = Path.Combine(Options.LogDirectory, "ready.json");
         if (File.Exists(ready))
             throw new InvalidOperationException("Fresh phase required");
-        // 网吧身份线上默认开；TCP 组在临时数据目录显式关闭，保持既有选角、经验和虚弱断言不随线上默认值漂移。
         Directory.CreateDirectory(Options.DataDirectory);
-        File.WriteAllText(Path.Combine(Options.DataDirectory, "pc-room.json"), "{\"enabled\":false}");
         // 业务夹具显式关闭无关活动；gm-events使用无配置实例验证线上默认值，重启保留各用例的既有开关。
         if (!useDefaultActivities)
         {

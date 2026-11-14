@@ -36,17 +36,18 @@ internal static class ServerRuntime
     // 超时空之战的世界地图次数显示用；PVF 缺这份表时不下发，解析失败照常报错。
     static DungeonIncountCatalog? LoadIncounts(PvfArchive pvf) => pvf.Contains(DungeonIncountCatalog.Path) ? DungeonIncountCatalog.Load(pvf) : null;
 
-    // 网吧身份默认开：数据目录没有 pc-room.json 即为开，线上重启自动恢复为开；显式 {"enabled":false} 才关闭。
-    // TCP 夹具在临时数据目录写入该文件，避免线上默认值改写既有的选角、经验和虚弱断言。
-    static bool PremiumPcRoomDefault(string dataDirectory)
+    // 网吧身份默认关闭：缺少 pc-room.json 或未显式启用时为关；仅 pc-room.json 为 {"enabled":true} 时开启。
+    internal static bool PremiumPcRoomDefault(string dataDirectory)
     {
         string path = Path.Combine(dataDirectory, "pc-room.json");
-        if (!File.Exists(path)) return true;
+        if (!File.Exists(path)) return false;
         try
         {
             using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
-            return !(document.RootElement.TryGetProperty("enabled", out var enabled) &&
-                enabled.ValueKind == System.Text.Json.JsonValueKind.False);
+            if (document.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object)
+                throw new InvalidDataException("pc-room.json 必须是 JSON 对象：" + path);
+            return document.RootElement.TryGetProperty("enabled", out var enabled) &&
+                enabled.ValueKind == System.Text.Json.JsonValueKind.True;
         }
         catch (System.Text.Json.JsonException error)
         {
@@ -166,7 +167,7 @@ internal static class ServerRuntime
         var noticeSender = new GmNoticeSender(online);
         var accounts = new AuthenticationService(new AuthenticationRepository(Path.Combine(options.DataDirectory, "game.db")));
         accounts.EnsureDevelopmentAccount();
-        // 网吧身份线上默认常开：本进程启动即为开，重启后自动恢复为开；GM 的 pc-room on/off 只改当前进程（不落盘）。
+        // 网吧身份默认关闭：仅当数据目录 pc-room.json 显式配置 {"enabled":true} 时默认开启；GM 的 pc-room on/off 只改当前进程（不落盘）。
         var supportStore = new Game.Settings.SupportCompanionStore(options.DataDirectory);
         var fatigueStore = new AccountFatigueStore(options.DataDirectory);
         var adventurerStore = new AdventurerBenefitStore(options.DataDirectory);

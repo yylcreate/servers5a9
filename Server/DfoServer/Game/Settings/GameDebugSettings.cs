@@ -74,7 +74,7 @@ internal sealed class GameDebugSettings
             Volatile.Write(ref fatigueAccounts, next);
         }
     }
-    // 网吧身份独立于账号黑钻；字段默认关闭，线上实例由 ServerRuntime 启动时按数据目录 pc-room.json 置为开（缺文件即开），
+    // 网吧身份独立于账号黑钻；默认关闭，ServerRuntime 启动时仅在数据目录 pc-room.json 显式配置 {"enabled":true} 才开启，
     // GM 的 on/off 只改当前进程，重启不沿用上次的临时调试资格。
     public volatile bool PremiumPcRoom;
     // 进图伴侣默认关闭；线上实例先持久化完整配置再发布，重启保留选择。塔与祭坛等类型仍由资源标记排除。
