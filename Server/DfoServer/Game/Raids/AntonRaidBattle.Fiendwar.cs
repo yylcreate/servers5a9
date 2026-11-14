@@ -305,9 +305,9 @@ internal sealed partial class AntonRaidBattle
             }
             else if (candidates.Count == 6)
             {
-                // normal DGN前3迷宫为三类军团，随后两类中立怪，最后为精英军团。
-                int ordinal = presence.Enemy is { } unit ? unit.Kind switch { 1 => 0, 2 => 1, 3 => 2, 4 => 5, _ => -1 } :
-                    presence.Monster is { } neutral ? neutral.Kind switch { 1 => 3, 2 => 4, _ => -1 } : -1;
+                // normal DGN(cosmo_normal_291100*.dgn) 6 迷宫布局: 0..3 为 4 类军团(魅妖/融合/狂热/超合金), 4 为面霸1号测试木桩, 5 为兽人队长(中立怪 1/2)。
+                int ordinal = presence.Enemy is { } unit ? unit.Kind switch { 1 => 0, 2 => 1, 3 => 2, 4 => 3, _ => -1 } :
+                    presence.Monster is { } neutral ? neutral.Kind switch { 1 or 2 => 5, _ => -1 } : -1;
                 if (!candidates.Contains(ordinal)) return null;
                 chosen = ordinal;
             }

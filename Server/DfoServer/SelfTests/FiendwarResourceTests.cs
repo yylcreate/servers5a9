@@ -97,6 +97,7 @@ internal static class FiendwarResourceTests
             "原门票与完整奖励权重，不改变概率");
         Console.WriteLine($"PASS {Count - before} 漩涡真实资源断言");
         FiendwarBattlefieldTests.RunResources(script);
+        FiendwarBattlefieldTests.RunNeutralRules(pvf);
         FiendwarGuideTests.RunResources(resources);
         FiendwarBattlefieldTests.RunTimerProjectionAsync(script, resources.FiendwarGuide!.Fiendwar!).GetAwaiter().GetResult();
     }
