@@ -626,7 +626,7 @@ internal sealed partial class SinglePlayerDungeonRun
     internal MonsterAiProfile? CurrentMonsterAi => current.MonsterAi;
     internal DungeonLanding? InitialHelperLanding => entry.HelperRotation is not null && LastLoadingFact is null &&
         Phase == SinglePlayerDungeonPhase.Loading && current.Plan.Room.Map == entry.StartMap
-        ? current.Plan.Room.HelperLanding : null;
+        ? HelperHellLanding.Select(current.Plan.Room, entry.Maze) : null;
 
     public DungeonRunResult CompleteLoading(DungeonRunIdentity expected, Guid actionId, bool hasMatchingQuest = false)
     {

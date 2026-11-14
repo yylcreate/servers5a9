@@ -91,6 +91,12 @@ internal static partial class PartyDungeonTcpTests
             group.ReadEntry(rows);
             uint nextDungeon = U32(group.Information);
             var nextMaze = catalog.Get((int)nextDungeon).Mazes.Single(row => row.SourceOrdinal == group.Information[7]);
+            var landingRoom = SelfTestCatalogs.Rooms(resources.Archive).Get(new("map",
+                new(group.Map[0], group.Map[1]), checked((int)U32(group.Map, 14)), nextMaze.HellPartyPath!), requirePassiveDefinitions: false);
+            byte exits = nextMaze.GreedGrid.Cells![group.Map[1] * nextMaze.Width + group.Map[0]].Index;
+            That(landingRoom.HelperDoorLandings.Any(door => (door.Exit & exits) != 0 &&
+                door.Point.X == U32(packets[landing].Body, 84) && door.Point.Y == U32(packets[landing].Body, 88)),
+                "真实网络MAI4携带连通出口门内侧坐标，不沿用柱子点");
             That(nextDungeon != previous && selection.Options.Any(row => row.DungeonId == nextDungeon) &&
                 nextMaze.HellParty is { } hell && group.Map[0] == hell.Room.X && group.Map[1] == hell.Room.Y &&
                 U32(group.Map, 14) == hell.MapId && group.Information[4] == 4 && group.Map[7] == 1,
