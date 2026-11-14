@@ -63,6 +63,7 @@ internal static class AuctionBuyTests
         Planning();
         Coupon();
         Commit();
+        DepositAccounting();
         Rollback();
         BuyApiece().GetAwaiter().GetResult();
         Session().GetAwaiter().GetResult();
@@ -111,16 +112,17 @@ internal static class AuctionBuyTests
             AuctionService.SellerProceeds(10_000, 3) == 9_700, "无券 5%、持券 3%，实收按成交价向下取整");
         Reject<InvalidDataException>(() => AuctionService.SellerProceeds(10_000, 1), "不接受金币寄售 1% 或其他税率");
         using var f = new Fixture();
-        int plain = f.AddListing(f.Seller.Id, f.Seller.Name, SampleTemplate, 1, 10_000);
+        int plain = f.AddListing(f.Seller.Id, f.Seller.Name, SampleTemplate, 1, 10_000, depositGold: 1_234);
         That(f.Plan(plain).Options is { SellerProceeds: 9_500 }, "卖方没有优惠券时仍按 5%");
         f.Execute($"INSERT INTO account_wallets(account,premium_contracts) VALUES('auction-seller','{{\"29\":{f.Now + 3600}}}') ON CONFLICT(account) DO UPDATE SET premium_contracts=excluded.premium_contracts");
         var discounted = f.Plan(plain).Options!;
-        That(discounted.SellerProceeds == 9_700 && discounted.Custody.Single(mail => mail.Gold > 0).Gold == 9_700 &&
-            discounted.Custody.Single(mail => mail.Gold > 0).Text.Contains("3%", StringComparison.Ordinal),
-            "有效类型29把卖方实收改为 floor(10000×97%)");
+        That(discounted.SellerProceeds == 9_700 && discounted.Custody.Single(mail => mail.Gold > 0).Gold == 10_934 &&
+            discounted.Custody.Single(mail => mail.Gold > 0).Text.Contains("手续费: - 300 金币", StringComparison.Ordinal) &&
+            discounted.Custody.Single(mail => mail.Gold > 0).Text.Contains("押金: + 1234 金币", StringComparison.Ordinal),
+            "有效类型29按成交价收3%税，真实押金不抽税并随最终所得托管");
         var bought = f.Service.Buy(f.BuyerOwner, f.Buyer, discounted);
-        That(bought.Error == AuctionBuyError.None && f.Mails().Single(mail => mail.Gold > 0).Gold == 9_700,
-            "提交后的卖方托管邮件按规划时的 3% 入账");
+        That(bought.Error == AuctionBuyError.None && f.Mails().Single(mail => mail.Gold > 0).Gold == 10_934,
+            "提交后的卖方托管邮件是9700税后款加1234实收押金");
         int second = f.AddListing(f.Seller.Id, f.Seller.Name, SampleTemplate, 1, 10_000);
         var active = f.Plan(second).Options!;
         f.Execute($"UPDATE account_wallets SET premium_contracts='{{\"29\":{f.Now}}}' WHERE account='auction-seller'");
@@ -274,16 +276,15 @@ internal static class AuctionBuyTests
         That(mails.Length == 2, $"托管邮件两封（实际 {mails.Length} 封）");
         var itemMail = mails.Single(mail => mail.Key == AuctionService.CustodyItemKey(listingId));
         var goldMail = mails.Single(mail => mail.Key == AuctionService.CustodyGoldKey(listingId));
-        That(itemMail.RecipientId == f.Buyer.Id && itemMail.Gold == 0 && itemMail.SenderName == f.Seller.Name &&
+        That(itemMail.RecipientId == f.Buyer.Id && itemMail.Gold == 0 && itemMail.SenderName == AuctionService.SystemSender &&
             itemMail.System && itemMail.Attachments == 1,
-            "★ 买方道具托管邮件：收件人是买方、无金币、发件人名 = 卖家名、系统邮件、带 1 个附件");
+            "★ 买方道具托管邮件：收件人是买方、无金币、发件人是拍卖行、系统邮件、带1个附件");
         That(goldMail.RecipientId == f.Seller.Id && goldMail.Gold == 22_800 && goldMail.Attachments == 0 &&
             goldMail.SenderName == AuctionService.SystemSender,
             "★ 卖方所得托管邮件：收件人是卖方、金币 22800（成交价 × 95%）、无附件、发件人是拍卖行");
-        That(itemMail.Text == "您在拍卖行以24000金币购买了残缺的牛皮背心（1个），请领取附件。" &&
-            goldMail.Text == "您在拍卖行上架的残缺的牛皮背心（1个）已售出。成交价24000金币，扣除5%手续费1200金币，实收22800金币，请领取。" &&
-            !goldMail.Text.Contains("保证金", StringComparison.Ordinal),
-            "持久化买卖正文区分购买与出售，使用真实模板名、数量、成交总价及实际税后托管金额，不虚报返保证金");
+        That(itemMail.Text == "恭喜您成功竞拍到[残缺的牛皮背心]。" &&
+            goldMail.Text == "您在拍卖行上架的[残缺的牛皮背心] 1个已被拍下。\n\n成交价: + 24000 金币\n\n押金: + 0 金币\n\n手续费: - 1200 金币\n\n拍卖[残缺的牛皮背心]共获得 22800 金币。",
+            "持久化买方竞拍正文、卖方五段账目；历史押金0不凭空退款，文案净额与托管金币一致");
         That(mails.All(mail => mail.State == 1 && mail.Expires is null),
             "两封托管都是未读、无期限（托管 ≠ 入账：不受邮箱容量与期限限制）");
         That(f.QueryLong("SELECT count(*) FROM mailbox_audit_log") == 2,
@@ -350,7 +351,68 @@ internal static class AuctionBuyTests
             "独立读库确认：只有买方道具一封托管，挂牌仍已成交");
     }
 
-    /// <summary>回滚与幂等：条件更新 0 行、内容陈旧、托管插入失败、幂等键冲突。</summary>
+    /// <summary>实扣押金随最终成交退回，保留金额上限和CP936正文边界。</summary>
+    static void DepositAccounting()
+    {
+        // 使用正式上架写出的押金账本，再由另一账号购买，不用插入挂牌代替实际扣押金。
+        using var registered = new Fixture(withItem: true);
+        var listingPlan = registered.Service.PlanRegister(registered.Buyer,
+            AuctionRegisterRequest.Parse(RegisterBody()), registered.Now).Options!;
+        var posted = registered.Service.Register(registered.BuyerOwner, registered.Buyer, listingPlan);
+        That(posted.Character is not null && registered.Gold(registered.Buyer.Id) == 99_990_000,
+            "真实上架先从卖方扣10000押金，和挂牌物品原子提交");
+        int id = (int)registered.QueryLong("SELECT max(listing_id) FROM auction_listings");
+        var listing = registered.Service.FindListing(id)!;
+        That(listing.DepositGold == 10_000, "真实扣款数额逐行落库读回，不在成交时补造押金");
+        var purchaser = registered.Repository.CommitInventory(registered.SellerOwner, registered.Seller,
+            new(registered.Seller.Inventory, registered.Seller.Inventory with { Gold = 50_000 }, "buyer-fixture"));
+        var plan = registered.Service.PlanBuy(purchaser, listing, registered.Request(id), registered.Now).Options!;
+        That(plan.SourceDepositGold == 10_000 && plan.SellerProceeds == 16_150,
+            "185规划冻结真实押金，手续费只按17000成交款计算");
+        var purchased = registered.Service.Buy(registered.SellerOwner, purchaser, plan);
+        That(purchased.Character is not null && registered.Gold(purchaser.Id) == 33_000 &&
+            registered.Gold(registered.Buyer.Id) == 99_990_000,
+            "185真实成交只扣买方17000，卖方钱包不被跨账号改写");
+        var mail = registered.Mails().Single(row => row.RecipientId == registered.Buyer.Id);
+        That(mail.Gold == 26_150 && mail.Text.Split("\n\n").Length == 5 &&
+            mail.Text.Contains("押金: + 10000 金币", StringComparison.Ordinal) &&
+            mail.Text.EndsWith("共获得 26150 金币。", StringComparison.Ordinal),
+            "185末笔托管16150税后款加10000实扣押金，五段正文与实际到账一致");
+
+        using var limits = new Fixture();
+        int exact = limits.AddListing(limits.Seller.Id, limits.Seller.Name, SampleTemplate, 1, 100,
+            depositGold: int.MaxValue - 95);
+        That(limits.Plan(exact).Options!.Custody.Single(row => row.Gold > 0).Gold == int.MaxValue,
+            "税后款加原押金正好int.MaxValue可以规划，不误用uint上限");
+        int overflow = limits.AddListing(limits.Seller.Id, limits.Seller.Name, SampleTemplate, 1, 100,
+            depositGold: int.MaxValue - 94);
+        string before = limits.Snapshot();
+        That(limits.Plan(overflow).Error == AuctionBuyError.Unavailable &&
+            limits.Service.PlanBuyApiece(limits.Buyer, limits.Service.FindListing(overflow),
+                new(100, 1, overflow, checked((uint)(limits.Now + 86_400)), SampleTemplate), limits.Now).Error == AuctionBuyError.Unavailable &&
+            limits.Snapshot() == before,
+            "185和334全购累加超int.MaxValue在规划期拒绝，合法账本值不溢出或截断");
+
+        int textId = limits.AddListing(limits.Seller.Id, limits.Seller.Name, SampleTemplate, 1, 100);
+        string name = new('甲', 100);
+        limits.Catalog.PrefillTemplates(new Dictionary<int, ItemTemplate>
+        {
+            [SampleTemplate] = Templates[SampleTemplate] with { Name = name }
+        });
+        var within = limits.Plan(textId).Options!;
+        That(CharacterName.Encoding.GetByteCount(within.Custody.Single(row => row.Gold > 0).Text) == 510,
+            "分段正文按CP936计510字节仍完整保留物品名，不按字符数误拒中文");
+        limits.Catalog.PrefillTemplates(new Dictionary<int, ItemTemplate>
+        {
+            [SampleTemplate] = Templates[SampleTemplate] with { Name = name + "A" }
+        });
+        That(limits.Plan(textId).Error == AuctionBuyError.Unavailable &&
+            limits.Service.PlanBuyApiece(limits.Buyer, limits.Service.FindListing(textId),
+                new(100, 1, textId, checked((uint)(limits.Now + 86_400)), SampleTemplate), limits.Now).Error == AuctionBuyError.Unavailable,
+            "两个物品名共增加2字节使正文512字节，185和334规划拒绝，不截断或进入扣款事务");
+    }
+
+    /// <summary>回滚与幂等：条件更新0行、押金或内容陈旧、托管插入失败、幂等键冲突。</summary>
     static void Rollback()
     {
         // ① 重复点击 / 并发第二笔：同一挂牌只允许成交一次，第二次必须整体回滚、零副作用。
@@ -386,6 +448,22 @@ internal static class AuctionBuyTests
         That(changed.Snapshot() == beforeStale && changed.ListingState(mutable) == AuctionListingState.Active,
             "★ 陈旧计划既没有扣款也没有把挂牌置为已成交（内容复核在事务内、条件更新之前）");
 
+        foreach (bool partial in new[] { false, true })
+        {
+            using var deposit = new Fixture();
+            int changedId = deposit.AddListing(deposit.Seller.Id, deposit.Seller.Name, StackTemplate, 5, 1_000,
+                depositGold: 1_234);
+            var old = partial
+                ? deposit.Service.PlanBuyApiece(deposit.Buyer, deposit.Service.FindListing(changedId),
+                    new(2_000, 2, changedId, checked((uint)(deposit.Now + 86_400)), StackTemplate), deposit.Now).Options!
+                : deposit.Plan(changedId).Options!;
+            deposit.Execute($"UPDATE auction_listings SET deposit_gold=4321 WHERE listing_id={changedId}");
+            string snapshot = deposit.Snapshot();
+            var rejected = deposit.Service.Buy(deposit.BuyerOwner, deposit.Buyer, old);
+            That(old.SourceDepositGold == 1_234 && rejected.Error == AuctionBuyError.StalePlan && deposit.Snapshot() == snapshot,
+                $"押金规划后变化时整体拒绝，部分成交={partial}也冻结原账本，不提前动余量或资产");
+        }
+
         // ③ 托管插入失败 ⇒ 连买方扣款一起回滚（跨账号资产不允许出现半成品）。
         using var failure = new Fixture();
         int rollback = failure.AddListing(failure.Seller.Id, failure.Seller.Name, SampleTemplate, 1, 24_000);
@@ -401,6 +479,23 @@ internal static class AuctionBuyTests
             failure.ListingState(rollback) == AuctionListingState.Active && failure.ListingSettled(rollback) == 0 &&
             failure.Mails().Length == 0,
             "★ 逐项复核：钱没扣、挂牌仍在售且没有结算时间、一封托管都没留下");
+
+        using var late = new Fixture();
+        int lateId = late.AddListing(late.Seller.Id, late.Seller.Name, SampleTemplate, 1, 24_000, depositGold: 3_210);
+        var latePlan = late.Plan(lateId).Options!;
+        var concurrent = late.Plan(lateId).Options!;
+        string beforeLate = late.Snapshot();
+        late.Execute($"CREATE TRIGGER fail_seller BEFORE INSERT ON mailbox_messages WHEN NEW.recipient_id={late.Seller.Id} BEGIN SELECT RAISE(ABORT,'seller-mail-failure'); END");
+        Reject<SqliteException>(() => late.Service.Buy(late.BuyerOwner, late.Buyer, latePlan),
+            "买方托管已插入后的卖方邮件晚期SQL失败必须向上抛");
+        late.Execute("DROP TRIGGER fail_seller");
+        That(late.Snapshot() == beforeLate, "晚期失败整库还原，包含原押金、双方邮件、挂牌、买方资产与审计");
+        var retried = late.Service.Buy(late.BuyerOwner, late.Buyer, latePlan);
+        That(retried.Character is not null && late.Mails().Single(row => row.RecipientId == late.Seller.Id).Gold == 26_010,
+            "失败后同计划可提交，实际退3210押金一次，不依赖10000常量");
+        string afterLate = late.Snapshot();
+        That(late.Service.Buy(late.BuyerOwner, retried.Character!, concurrent).Error == AuctionBuyError.RaceLost &&
+            late.Snapshot() == afterLate, "售罄前并发规划及重复请求不重复退押金，整库零变化");
 
         // ④ 第二道幂等防线：托管邮件 key 已被别的资产占用 ⇒ 抛异常并整笔回滚。
         using var keyed = new Fixture();
@@ -602,7 +697,7 @@ internal static class AuctionBuyTests
             "CMD 334 失败应答 = flag(00) + u16 错误码");
 
         using var f = new Fixture();
-        int listingId = f.AddListing(f.Seller.Id, f.Seller.Name, StackTemplate, 5, 1_000);
+        int listingId = f.AddListing(f.Seller.Id, f.Seller.Name, StackTemplate, 5, 1_000, depositGold: 7_000);
         byte[] firstReqBytes = ApieceBody(listingId, 2_000, 2, StackTemplate, f.Now + 86_400);
         var parsed = AuctionBuyApieceRequest.Parse(firstReqBytes);
         That(parsed.Amount == 2_000 && parsed.Count == 2 && parsed.ListingId == listingId && parsed.ItemTemplateId == StackTemplate,
@@ -614,19 +709,25 @@ internal static class AuctionBuyTests
         That(firstPlan.EffectivePurchaseCount == 2 && firstPlan.RemainingCount == 3 &&
             firstPlan.TotalPrice == 2_000 && firstPlan.SellerProceeds == 1_900,
             "拆分购买 2/5：总价 2000、卖方实收 1900、挂牌余量 3");
-        That(firstPlan.Custody.Single(mail => mail.Gold == 0).Text.Contains("2000金币购买了粗布腰带随机礼盒（2个）", StringComparison.Ordinal) &&
-            firstPlan.Custody.Single(mail => mail.Gold > 0).Text.Contains("手续费100金币，实收1900金币", StringComparison.Ordinal),
-            "拆分购买正文只描述本次2件和2000成交额，手续费及实收与托管一致，不使用挂牌原5件");
+        That(firstPlan.SourceDepositGold == 7_000 &&
+            firstPlan.Custody.Single(mail => mail.Gold == 0).Text == "恭喜您成功竞拍到[粗布腰带随机礼盒]。" &&
+            firstPlan.Custody.Single(mail => mail.Gold > 0).Text ==
+                "您在拍卖行上架的[粗布腰带随机礼盒] 2个已被拍下。\n\n成交价: + 2000 金币\n\n押金: + 0 金币\n\n手续费: - 100 金币\n\n拍卖[粗布腰带随机礼盒]共获得 1900 金币。" &&
+            firstPlan.Custody.All(mail => mail.SenderName == AuctionService.SystemSender),
+            "334部分成交仅描述本笔2件，押金未退、税后款1900，两封均系统发件人");
         var firstCommit = f.Service.Buy(f.BuyerOwner, f.Buyer, firstPlan);
         That(firstCommit.Error == AuctionBuyError.None && firstCommit.Character is not null, "第一笔拆分购买提交成功");
         var afterFirstListing = f.Service.FindListing(listingId)!;
         var afterFirstCore = AuctionPackets.ItemCoreFromEntry(afterFirstListing.ItemEntry, ItemKind.Material);
-        That(afterFirstListing.State == AuctionListingState.Active && afterFirstListing.ItemCount == 3 && afterFirstCore.Count == 3,
+        That(afterFirstListing.State == AuctionListingState.Active && afterFirstListing.ItemCount == 3 && afterFirstCore.Count == 3 &&
+            afterFirstListing.DepositGold == 7_000,
             "★ 拆分购买后挂牌保持 state=0 在售，item_count 与 item_entry 快照数量同步更新为余量 3");
 
         // ② 并发/陈旧计划（仍按余量 5 去扣）被条件更新拒绝并回滚。
+        string beforeStale = f.Snapshot();
         var staleCommit = f.Service.Buy(f.BuyerOwner, firstCommit.Character!, firstPlan);
-        That(staleCommit.Error == AuctionBuyError.StalePlan, "挂牌余量已变为 3 后旧计划（余量 5）被拒");
+        That(staleCommit.Error == AuctionBuyError.StalePlan && f.Snapshot() == beforeStale,
+            "挂牌余量已变为3后旧计划被拒，原押金、资产和托管行均零变化");
 
         // ③ 再通过会话派发 CMD 334 买走剩余 3 个：挂牌流转为 state=1（已成交），应答 [0x01]。
         var towns = new TownCatalog(new Dictionary<(byte, byte), TownArea>(), Room, Room, new TownDock(0, [], []),
@@ -660,6 +761,11 @@ internal static class AuctionBuyTests
         That(sent.Any(pkt => pkt.Opcode == 334 && pkt.Body.SequenceEqual<byte>([0x01])) &&
             f.ListingState(listingId) == (int)AuctionListingState.Sold && f.Mails().Length == 4 && sellerAlarms == 1,
             "★ 会话派发 CMD 334 买空剩余 3 个：回 [0x01]，挂牌变为 state=1，前后两笔共生成 4 封托管邮件（无唯一键冲突）");
+        var finalGold = f.Mails().Single(mail => mail.Key == AuctionService.CustodyGoldKey(listingId));
+        That(finalGold.Gold == 9_850 && finalGold.Text.Contains("押金: + 7000 金币", StringComparison.Ordinal) &&
+            finalGold.Text.Contains("手续费: - 150 金币", StringComparison.Ordinal) &&
+            f.Mails().Where(mail => mail.RecipientId == f.Seller.Id).Sum(mail => mail.Gold) == 11_750,
+            "334末笔仅退真实7000押金一次，前后总所得=5000成交款-250税+7000押金");
     }
 
     static byte[] ApieceBody(int listingId, int amount, int count, int templateId, long expiresAtUnix)
@@ -823,14 +929,14 @@ internal static class AuctionBuyTests
         }
 
         /// <summary>插入一条挂牌并返回它的 listing_id。卖方可为 NULL（机器人）或不存在的角色 id。</summary>
-        public int AddListing(long? sellerId, string sellerName, int templateId, int count, int buyout, long? expires = null)
+        public int AddListing(long? sellerId, string sellerName, int templateId, int count, int buyout, long? expires = null, int depositGold = 0)
         {
             var core = InventoryRewardGrantService.Create(Templates[templateId], count);
             // 表约束要求 expires >= posted：造「已过期」的行时把上架时间一起放回过去。
             long expiry = expires ?? Now + 86_400;
             long posted = Math.Min(Now, expiry - 1);
             Repository.InsertListings([new(sellerId, sellerName, templateId, (byte)core.Kind, count,
-                AuctionPackets.ItemEntrySnapshot(core), Math.Max(0, buyout - 1_000), buyout, posted, expiry)]);
+                AuctionPackets.ItemEntrySnapshot(core), Math.Max(0, buyout - 1_000), buyout, posted, expiry) { DepositGold = depositGold }]);
             return (int)QueryLong("SELECT max(listing_id) FROM auction_listings");
         }
 

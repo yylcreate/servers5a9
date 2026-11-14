@@ -298,6 +298,8 @@ internal sealed record AuctionBuyPlan(
     long ExpiresAtUnix)
 {
     public ImmutableArray<byte> SourceItemEntry { get; init; } = [];
+    /// <summary>规划时该行实收的押金；部分成交也冻结原额，提交时不得沿用陈旧账本。</summary>
+    public int SourceDepositGold { get; init; }
     public int PurchaseCount { get; init; }
     public int EffectivePurchaseCount => PurchaseCount > 0 ? PurchaseCount : ItemCount;
     public int RemainingCount => ItemCount - EffectivePurchaseCount;
