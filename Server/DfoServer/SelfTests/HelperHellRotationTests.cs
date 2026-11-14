@@ -151,6 +151,11 @@ internal static class HelperHellRotationTests
                 That(result.Attempted && result.Receipt?.Entry.DungeonId == expected,
                     "地轨中心普通深渊按主列表完整回绕，跳过任务专用入口：" + fixture.Session.LastFormalDungeonRejection);
                 var next = result.Receipt!;
+                var landingRoom = rooms.Get(next.Snapshot.CurrentMap, requirePassiveDefinitions: false);
+                byte exits = next.Entry.Maze.GreedGrid.Cells![landingRoom.Map.Position.Y * next.Entry.Maze.Width + landingRoom.Map.Position.X].Index;
+                That(next.HelperLanding is { } landing && landingRoom.HelperDoorLandings.Any(row =>
+                    (row.Exit & exits) != 0 && row.Point == landing),
+                    "地轨中心整圈轮换优先真实出口门内侧的通行区：" + expected);
                 That(next.Snapshot.CurrentMap.Position == next.Entry.HellParty!.Room &&
                     Tickets(fixture) == before - next.Entry.HellParty.RequiredItemCount,
                     "整圈轮换只扣目标图正常门票并直达真实柱子房");

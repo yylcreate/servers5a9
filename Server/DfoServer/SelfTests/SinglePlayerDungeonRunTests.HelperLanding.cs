@@ -12,16 +12,23 @@ internal static partial class SinglePlayerDungeonRunTests
     static void VerifyHelperLanding()
     {
         byte[] grid = new byte[30 * 30];
+        That(HelperHellLanding.PickDoor(-3, 248, 1, 0, 30, 30, grid) == new DungeonLanding(88, 248) &&
+            HelperHellLanding.PickDoor(480, 248, -1, 0, 30, 30, grid) == new DungeonLanding(392, 248) &&
+            HelperHellLanding.PickDoor(248, -3, 0, 1, 30, 30, grid) == new DungeonLanding(248, 88) &&
+            HelperHellLanding.PickDoor(248, 480, 0, -1, 30, 30, grid) == new DungeonLanding(248, 392),
+            "四方向门口向房内退让，不落入触门区或地图外");
         var selected = HelperHellLanding.Pick(248, 248, 30, 30, grid);
         That(selected == new DungeonLanding(152, 248), "柱旁优先固定水平安全格，距离柱子96像素");
         grid[15 * 30 + 9] = 2;
         That(HelperHellLanding.Pick(248, 248, 30, 30, grid) == new DungeonLanding(344, 248), "阻挡左侧时选择右侧，不落入非零通行格");
         Array.Fill(grid, (byte)2);
+        That(HelperHellLanding.PickDoor(-3, 248, 1, 0, 30, 30, grid) is null,
+            "门旁没有九格通行区时不发布墙内坐标");
         That(HelperHellLanding.Pick(248, 248, 30, 30, grid) is null &&
             HelperHellLanding.Pick(0, 0, 1, 1, [0]) is null, "没有九格安全区或超出地图时保留原生落点");
 
         var names = new[] { "[tile]", "../tile/base.til", "[pass type]", "[tile files]", "[tile map]",
-            "[virtual movable area]", "[/virtual movable area]", "[force map width]", "", "tile/extended.til" };
+            "[virtual movable area]", "[/virtual movable area]", "[force map width]", "", "tile/extended.til", "[pathgate pos]" };
         string Resolve(int value) => names[value];
         var map = new DungeonMap("map", new(0, 0), 1, "map/test/hell.map");
         var room = new DungeonRoomDefinition(map, [], [], []) { SpecialObjects = [new(0, 99, [99, 152, 152, 0, 1],
@@ -31,6 +38,29 @@ internal static partial class SinglePlayerDungeonRunTests
             ? [new(3, 2), .. Enumerable.Repeat(new PvfToken(0, 0), 14 * 20)] : [];
         That(HelperHellLanding.Read(room, mapTokens, Resolve, Read, null) == new DungeonLanding(56, 152),
             "从真实相对tile引用和pass type构造几何，不用默认门口坐标");
+        PvfToken[] gateTokens = [.. mapTokens, new(3, 10), new(0, -3), new(0, 152), new(0, 224), new(0, 152),
+            new(0, 112), new(0, -3), new(0, 112), new(0, 320)];
+        var doors = new List<DungeonDoorLanding>();
+        var fallback = HelperHellLanding.Read(room, gateTokens, Resolve, Read, null, doors);
+        That(doors.Select(door => door.Exit).SequenceEqual(new byte[] { 4, 1, 2, 8 }) &&
+            doors[0].Point == new DungeonLanding(88, 152) && doors[1].Point == new DungeonLanding(136, 152),
+            "从完整八整数门坐标生成方向各异的安全落点");
+        var doorwayRoom = room with { HelperLanding = fallback, HelperDoorLandings = doors };
+        var gateMaze = new DungeonMaze(0, 2, 1, "BB EE", [new(0, 0)], [new(1, 0)], [], []);
+        That(HelperHellLanding.Select(doorwayRoom, gateMaze) == doors[1].Point,
+            "仅右侧真实连通时不能选择优先级更高的左侧墙面");
+        doorwayRoom = doorwayRoom with { HelperDoorLandings = doors.AsEnumerable().Reverse().ToArray() };
+        That(HelperHellLanding.Select(doorwayRoom, gateMaze with { Greed = "PP AA" }) == doors[0].Point &&
+            HelperHellLanding.Select(doorwayRoom, gateMaze with { Greed = "LL AA" }) == doors[1].Point &&
+            HelperHellLanding.Select(doorwayRoom, gateMaze with { Greed = "KK AA" }) == doors[2].Point &&
+            HelperHellLanding.Select(doorwayRoom, gateMaze with { Greed = "II AA" }) == doors[3].Point,
+            "候选顺序打乱后仍严格按左、右、上、下选择现存门口");
+        That(HelperHellLanding.Select(doorwayRoom, gateMaze with { Greed = "AA AA" }) == fallback &&
+            HelperHellLanding.Select(doorwayRoom, gateMaze with { Greed = "invalid" }) == fallback,
+            "没有可用出口或迷宫无效时保留经过通行校验的柱旁点，不猜门");
+        doors.Clear();
+        HelperHellLanding.Read(room, gateTokens[..^1], Resolve, Read, null, doors);
+        That(doors.Count == 0, "不完整门坐标不能发布部分方向");
         That(HelperHellLanding.Read(room with { SpecialObjects = [] }, mapTokens, Resolve, Read, null) is null &&
             HelperHellLanding.Read(room, mapTokens, Resolve, _ => [], null) is null,
             "无柱子或缺失tile时不猜落点");
