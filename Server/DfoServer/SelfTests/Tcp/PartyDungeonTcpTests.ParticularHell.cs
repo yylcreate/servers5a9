@@ -15,7 +15,7 @@ internal static partial class PartyDungeonTcpTests
         done.UnionWith(resources.Quests.All.Select(quest => quest.Id));
         byte difficulty = definition.TryGetDesignatedDifficulty(out byte designated) ? designated : (byte)0;
         using var group = new Coop(fixture, resources, "particular", position, [.. done], 95, 2,
-            rewards: [new(required.ItemId, required.Count * 5)]);
+            rewards: [new(required.ItemId, required.Count * 4), new(10161611, 1)]);
         var period = DungeonIncountPolicy.Period(now);
         int completedRounds = 0;
         for (int member = 0; member < group.Peers.Length; member++)
@@ -57,6 +57,8 @@ internal static partial class PartyDungeonTcpTests
                 That(pair is [{ Kind: 0, Opcode: 832, Body.Length: 264 }, { Kind: 0, Opcode: 833, Body.Length: 8 }] &&
                     Used(group.Peers[member].Id) == used && Materials(group.Peers[member].Id) == required.Count * portions,
                     "316组队入场或F10按全队同事务各扣一次材料并以832/833投影已提交次数");
+                That(ItemCount(group.Peers[member].Id, 10161611) == 0 && ItemCount(group.Peers[member].Id, required.ItemId) == required.Count * portions,
+                    "整队首次各扣结晶不扣精炼石，F10券耗尽后才回退原材料");
                 foreach (var packet in pair) group.Peers[member].ValidateServiceDayNotice(packet);
             }
         }
@@ -88,8 +90,9 @@ internal static partial class PartyDungeonTcpTests
         }
         long Used(ushort id) => Convert.ToInt64(fixture.Query(
             "SELECT daily_used FROM character_dungeon_incount WHERE character_id=$p0 AND dungeon=316", id).Single()[0]);
-        long Materials(ushort id) => Convert.ToInt64(fixture.Query(
+        long Materials(ushort id) => ItemCount(id, required.ItemId) + ItemCount(id, 10161611) * required.Count;
+        long ItemCount(ushort id, int itemId) => Convert.ToInt64(fixture.Query(
             "SELECT coalesce(sum(json_extract(item_core,'$.Value')),0) FROM character_inventory_items WHERE character_id=$p0 AND json_extract(item_core,'$.ItemId')=$p1",
-            id, required.ItemId).Single()[0]);
+            id, itemId).Single()[0]);
     }
 }

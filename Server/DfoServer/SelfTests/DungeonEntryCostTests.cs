@@ -39,8 +39,52 @@ internal static class DungeonEntryCostTests
             Reject<InvalidDataException>(()=>Parse(malformed),"通行证残缺、零数量、未确认附加条件及重复条目拒绝");
         PartyEntryTransaction();
         DaybreakPass();
+        ParticularHellPass();
         DazzlementTowerAdmissionTests.RunCore();
         Console.WriteLine($"PASS {Count-checks} 副本入场费用声明与抵料边界断言");
+    }
+
+    static void ParticularHellPass()
+    {
+        var now = DateTimeOffset.Parse("2026-11-14T00:00:00Z");
+        var pieces = new EpicPieceCatalog("[piece list]\n1 2\n[/piece list]");
+        var required = new DungeonRequiredItem(10158964, 2, 1);
+        var pass = new InventoryItem(81, new(InventoryListType.Main, 121), new(10161611, ItemKind.Material, 2));
+        var stones = new InventoryItem(82, new(InventoryListType.Main, 122), new(10158964, ItemKind.Material, 5));
+        var inventory = new InventorySnapshot([pass, stones]);
+        var selected = ParticularHellEntryCost.Select(316, required, inventory, pieces, now)!;
+        var payment = InventoryMaterialConsumptionService.Plan(inventory, [new(selected.ItemId, selected.Count)], pieces, now);
+        That(selected == new DungeonRequiredItem(10161611, 1, 1) && payment.Plan is { } plan &&
+            plan.After.Items.Single(item => item.Core.ItemId == 10161611).Core.Count == 1 &&
+            plan.After.Items.Contains(stones) && inventory.Items.SequenceEqual([pass, stones]),
+            "结晶优先于精炼石，仅扣一张原UID结晶，不混扣且不改原快照");
+        That(ParticularHellEntryCost.Select(316, required, new([pass]), pieces, now) == selected &&
+            ParticularHellEntryCost.Select(316, required, new([pass with { Position = new(InventoryListType.AccountCommon, 0) }]), pieces, now) == selected,
+            "仅有结晶可抵料，公共背包仍复用统一材料容器合同");
+        foreach (var unavailable in new[]
+        {
+            pass with { Core = pass.Core with { EquipmentLockId = 1 } },
+            pass with { Core = pass.Core with { ExpireTime = (int)now.ToUnixTimeSeconds() } },
+            pass with { Position = new(InventoryListType.PersonalCargo, 0) },
+            pass with { Position = new(InventoryListType.AccountCargo, 0) },
+        })
+            That(ParticularHellEntryCost.Select(316, required, new([unavailable, stones]), pieces, now) == required,
+                "无有效结晶时原子回退整份精炼石，不混合无效结晶");
+        That(!InventoryMaterialConsumptionService.Plan(new([stones]), [new(selected.ItemId, selected.Count)], pieces, now).Accepted &&
+            !InventoryMaterialConsumptionService.Plan(new([pass with { Core = pass.Core with { ExpireTime = (int)now.ToUnixTimeSeconds() } }, stones]),
+                [new(selected.ItemId, selected.Count)], pieces, now).Accepted,
+            "准备选中的结晶丢失或到期时提交拒绝，不暗中重选精炼石");
+        That(ParticularHellEntryCost.Select(315, required, inventory, pieces, now) == required &&
+            ParticularHellEntryCost.Select(316, required with { Count = 3 }, inventory, pieces, now)?.Count == 3 &&
+            ParticularHellEntryCost.Select(316, required with { Flag = 0 }, inventory, pieces, now)?.Flag == 0 &&
+            ParticularHellEntryCost.Select(316, required with { ItemId = 3330 }, inventory, pieces, now)?.ItemId == 3330 &&
+            ParticularHellEntryCost.Select(316, required, inventory, null, now) == required,
+            "非316、变更数量/标记/物品及缺目录均不扩大已证抵料合同");
+        var definition = new DungeonDefinition(316, "fixture", null, null, [],
+            [new("required item", [new(0,10158964),new(0,2),new(0,1)])]);
+        That(ChannelTownDungeonRequirement.Check(definition, new([pass]), pieces, now) is null &&
+            ChannelTownDungeonRequirement.Check(definition, InventorySnapshot.Empty, pieces, now) is not null,
+            "频道城镇预检复用同一结晶选择器，不由原材料缺失误拒或免费放行");
     }
 
     static void DaybreakPass()

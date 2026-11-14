@@ -14,6 +14,7 @@ internal static partial class FormalDungeonTcpTests
     public static async Task RunParticularHellAsync(ServerOptions source, string root, TcpTestResources resources)
     {
         var clock = new EntryCountClock();
+        var initialDay = clock.Now;
         await using var fixture = new TcpTestFixture(source, Path.Combine(root, "particular-hell"), resources: resources, clock: clock);
         await fixture.StartAsync();
         var dungeons = SelfTestCatalogs.Dungeons(resources.Archive);
@@ -39,7 +40,8 @@ internal static partial class FormalDungeonTcpTests
             });
             var items = resources.ItemResources;
             var inventory = new InventoryService(items.Items, items.GoldLimits, items.EpicPieces);
-            return InventoryService.Commit(repository, owner, character, inventory.Grant(character, [new(required.ItemId, checked(required.Count * 7))]));
+            return InventoryService.Commit(repository, owner, character, inventory.Grant(character,
+                [new(required.ItemId, checked(required.Count * 5)), new(10161611, 2)]));
         }
         var first = Create("Rift316A");
         var second = Create("Rift316B");
@@ -130,6 +132,9 @@ internal static partial class FormalDungeonTcpTests
             That(peer.ParticularHellUsed == used && Used(peer.Id) == used &&
                 Materials(peer.Id) == required.Count * materialPortions,
                 "832/833在正式入场扣料后发布，与当前角色真实已提交账本和材料一致");
+            if (clock.Now == initialDay && used <= 2)
+                That(ItemCount(peer.Id, required.ItemId) == required.Count * 5 && ItemCount(peer.Id, 10161611) == 2 - used,
+                    "真实TCP前两次优先结晶，精炼石保持不变，次数仍逐次提交");
         }
         void ValidateCounts(TcpPeer peer, WirePacket[] packets)
         {
@@ -164,9 +169,10 @@ internal static partial class FormalDungeonTcpTests
         }
         long Used(ushort id) => Convert.ToInt64(fixture.Query(
             "SELECT daily_used FROM character_dungeon_incount WHERE character_id=$p0 AND dungeon=316", id).Single()[0]);
-        long Materials(ushort id) => Convert.ToInt64(fixture.Query(
+        long Materials(ushort id) => ItemCount(id, required.ItemId) + ItemCount(id, 10161611) * required.Count;
+        long ItemCount(ushort id, int itemId) => Convert.ToInt64(fixture.Query(
             "SELECT coalesce(sum(json_extract(item_core,'$.Value')),0) FROM character_inventory_items WHERE character_id=$p0 AND json_extract(item_core,'$.ItemId')=$p1",
-            id, required.ItemId).Single()[0]);
+            id, itemId).Single()[0]);
         string State() => string.Join("\n", new[] { "characters", "character_inventory_items", "character_fatigue", "character_dungeon_incount", "character_dungeon_state" }
             .Select(table => fixture.Snapshot($"SELECT * FROM {table} ORDER BY 1,2")));
     }
