@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Inventory.Models;
 
@@ -88,10 +89,7 @@ internal static class AuctionCancelErrors
 }
 
 /// <summary>
-/// 一次取消上架的**只读规划**：定位并校验挂牌后，把「道具还回背包」交给
-/// <see cref="DfoServer.Game.Inventory.Services.InventoryRewardGrantService.TryGrantCore"/>
-/// 产出库存计划（复用现有发放入口，不另写一套放置规则），
-/// 提交时由 <see cref="AuctionService.Cancel"/> 把「挂牌置为已下架」与这份计划放进**同一个外层事务**。
+/// 取消托管计划：库存资格不变；条目必须冻结，提交时不能用部分成交前的旧数量返物。
 /// </summary>
 internal sealed record AuctionCancelPlan(
     int ListingId,
@@ -100,7 +98,9 @@ internal sealed record AuctionCancelPlan(
     int ListingCount,
     int ReturnCount,
     long ExpiresAtUnix,
-    InventoryPlan Inventory);
+    InventoryPlan Inventory,
+    ImmutableArray<byte> SourceItemEntry,
+    AuctionCustodyMail Mail);
 
 /// <summary>规划结果：失败也返回同一种类型（`Error` 非 None、`Options` 为 null），并带上进日志的原因。</summary>
 internal sealed record AuctionCancelDecision(AuctionCancelError Error, AuctionCancelPlan? Options, string? Detail = null)
@@ -111,10 +111,12 @@ internal sealed record AuctionCancelDecision(AuctionCancelError Error, AuctionCa
 }
 
 /// <summary>
-/// 取消上架的提交结果。`Character` 是提交后的权威快照（revision 已前进、道具已回到背包），
+/// 取消上架的提交结果。`Character` 是提交后的权威快照（库存及 revision 不变，道具已进入邮件托管），
 /// 写库失败则整体抛出、不返回成功（与上架同一口径）。
 /// </summary>
 internal sealed record AuctionListingCancelResult(AuctionCancelError Error, Character? Character)
 {
+    public uint MailId { get; init; }
+
     public static AuctionListingCancelResult Reject(AuctionCancelError error) => new(error, null);
 }

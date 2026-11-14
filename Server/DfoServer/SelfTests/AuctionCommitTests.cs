@@ -5,12 +5,15 @@ using DfoServer.Game.Accounts;
 using DfoServer.Game.Auction;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Inventory.Models;
+using DfoServer.Game.Mailbox;
 using DfoServer.Game.Session;
 using DfoServer.GameWorld.Characters;
 using DfoServer.GameWorld.Items;
 using DfoServer.GameWorld.Towns;
+using DfoServer.Infrastructure;
 using DfoServer.Network;
 using DfoServer.Network.Builders;
+using DfoServer.Network.Handlers;
 using DfoServer.Network.Projection;
 using DfoServer.Network.Projection.Inventory;
 using DfoServer.Network.Protocol;
@@ -192,34 +195,36 @@ internal static class AuctionCommitTests
             That(repository.List(owner).Single().Inventory.Items.Length == staleCount && repository.Search(new(null, null), now, 0, 10).TotalCount == 2,
                 "陈旧计划既没有第二次扣背包，也没有写入第二条挂牌");
 
-            // ⑤ 取消上架（CMD 184）走**同一条会话级发布路径**：提交后刷新同样不能成为失败点。
-            //    取第一条挂牌（实机样本那件装备）取消，断言「道具回背包 + 挂牌下架 + 刷新不抛异常」。
+            // ⑤ 取消只投递托管邮件；保持上架真实投影断言，取消不得再构造库存差量。
             var listing = service.SellerListings(session.Selected!.Id, now, includeInactive: false)
                 .Single(row => row.ItemTemplateId == SampleTemplate);
-            var cancelPlan = service.PlanCancel(session.Selected!, listing,
+            var expected = session.Selected!;
+            var cancelPlan = service.PlanCancel(expected, listing,
                 AuctionCancelRequest.Parse(CancelBody(listing.ListingId, listing.ExpiresAtUnix)), now).Options!;
-            var cancelled = session.CancelListing(service, session.Selected!, cancelPlan);
-            That(cancelled.Listing.Character is not null &&
-                ReferenceEquals(session.Selected, cancelled.Listing.Character),
-                "★ 取消提交成功且提交后的快照安装回会话");
-            That(cancelled.Inventory is { Receipt: not null, WholeListRefresh: false },
-                "★ 取消的刷新请求带提交回执，且只发常规差量（道具回背包，不需要整列重建）");
-            That(session.CanPublishInventory(cancelled.Inventory!.Receipt!), "取消了同样能发布：回执绑定刚安装的快照");
-            sent.Clear();
-            threw = false;
-            try
-            {
-                await projection.RefreshAsync(context, cancelled.Inventory);
-            }
-            catch (Exception error)
-            {
-                threw = true;
-                Console.WriteLine("取消后的背包刷新抛异常：" + error);
-            }
-            That(!threw && sent.Contains("inventory_committed_delta"),
-                "★ 取消上架后的背包刷新不抛异常，且以常规差量发布（「提交后的刷新不是失败点」）");
-            That(repository.List(owner).Single().Inventory.Items.Any(item => item.Core.ItemId == SampleTemplate),
-                "道具回到了背包（独立读库确认）");
+            session.ReturnToRoster();
+            session.Select(created.Slot);
+            session.MarkReady();
+            string beforeStaleCancel = AuctionBuyTests.Dump(path);
+            var staleCancel = session.CancelListing(service, expected, cancelPlan);
+            That(staleCancel.Listing.Error == AuctionCancelError.StalePlan && staleCancel.Inventory is null &&
+                AuctionBuyTests.Dump(path) == beforeStaleCancel, "换角epoch后的旧快照不能取消或生成通知资格");
+            expected = session.Selected!;
+            var alarms = new List<MailboxReceipt>();
+            session.MailboxArrived = alarms.Add;
+            cancelPlan = service.PlanCancel(expected, listing,
+                AuctionCancelRequest.Parse(CancelBody(listing.ListingId, listing.ExpiresAtUnix)), now).Options!;
+            var cancelled = session.CancelListing(service, expected, cancelPlan);
+            That(cancelled.Listing.Character is not null && ReferenceEquals(session.Selected, cancelled.Listing.Character) &&
+                cancelled.Listing.Character.Revision == expected.Revision, "取消安装已复核快照，不修改revision");
+            That(cancelled.Inventory is null && session.Selected!.Inventory.Items.SequenceEqual(expected.Inventory.Items) &&
+                session.Selected.Inventory.Gold == expected.Inventory.Gold, "取消没有库存结果，库存与金币保持不变");
+            That(alarms.Count == 0, "提交本身不提前发布通知，Handler在成功应答后调用既有入口");
+            session.NotifyMailbox(cancelled.Listing.Character!.Id);
+            That(alarms.Count == 1 && session.CanPublishMailboxAlarm(alarms[0]), "提交后的邮件提示绑定原owner和选角epoch");
+            var cancelledMail = repository.LoadMailbox(owner, expected.Id, now).Entries.Single(mail => mail.Id == cancelled.Listing.MailId);
+            That(cancelledMail.Gold == 0 && cancelledMail.Attachments.Single().Item.Core.ItemId == SampleTemplate &&
+                !repository.List(owner).Single().Inventory.Items.Any(item => item.Core.ItemId == SampleTemplate),
+                "独立读库：返物在托管，领取前不在库存");
             var reconnected = new GameSession(new CharacterRepository(path), towns, owner);
             reconnected.Select(created.Slot);
             reconnected.MarkReady();
@@ -227,6 +232,60 @@ internal static class AuctionCommitTests
                 reconnected.Selected.Inventory.Find(new(InventoryListType.Main, 122)) is { Core.SortLockFlag: 1 } &&
                 reconnected.Selected.Inventory.Find(new(InventoryListType.Talisman, 70)) is { Core.ItemId: 70001 },
                 "重建会话回读持久化拆堆余量、升级、锁及未变化容器；不冒充独立进程恢复");
+            That(repository.LoadMailbox(owner, reconnected.Selected.Id, now).Entries.Single(mail => mail.Id == cancelledMail.Id)
+                .Attachments.Single().Item.Uid == cancelledMail.Attachments.Single().Item.Uid,
+                "重建Session后回读原邮件/托管UID，不重复发行");
+            session.ReturnToRoster();
+            session.Select(created.Slot);
+            session.MarkReady();
+            That(!session.CanPublishMailboxAlarm(alarms[0]), "旧选角epoch的邮件提示不向新选角发布");
+
+            // ⑥ 沿现有分派器调用真实Handler；在同一Session/发送队列验证ACK先于提醒，不启动socket。
+            using var log = new ServerLog(Path.Combine(root, "Logs"));
+            var online = new OnlineSessionDirectory();
+            var handler = new AuctionHandler(catalog, service, projection,
+                static () => AuctionProbeSettings.Disabled, static () => AuctionProbeSettings.Disabled,
+                static _ => AuctionProbeSettings.Disabled, log, online);
+            var commands = new GameCommandRegistry();
+            handler.Register(commands);
+            commands.Seal();
+            var mailboxProjection = new MailboxProjection(null!, online);
+            sent.Clear();
+            frames.Clear();
+            alarms.Clear();
+            session.MailboxArrived = receipt =>
+            {
+                That(frames.Count == 1 && frames[0].Action == "auction_cancel" && frames[0].Kind == 1 &&
+                    frames[0].Opcode == (ushort)CmdPacketType.AUCTION_REGIST_CANCEL,
+                    "真实Handler完成成功ACK写帧后才调用MailboxArrived，通知不得抢先");
+                That(service.FindListing(upgradedListing.ListingId)!.State == AuctionListingState.Cancelled &&
+                    repository.LoadMailbox(owner, receipt.Character.Id, now).Entries.Any(mail =>
+                        mail.Attachments.Any(attachment => attachment.Item.Core.ItemId == StackTemplate && attachment.Item.Core.Count == 2)),
+                    "实际通知发生时挂牌与完整附件已同事务提交");
+                alarms.Add(receipt);
+                mailboxProjection.Alarm(context, receipt);
+            };
+            expected = session.Selected!;
+            var body = CancelBody(upgradedListing.ListingId, upgradedListing.ExpiresAtUnix);
+            var result = await commands.DispatchAsync(context, new Packet(1, (ushort)CmdPacketType.AUCTION_REGIST_CANCEL, body));
+            await sender.DrainAsync();
+            That(result == CommandResult.Handled && frames.Count == 2 && alarms.Count == 1 &&
+                frames[0].Body.SequenceEqual<byte>([0x01, 0x00]) && frames[1].Kind == 0 &&
+                frames[1].Opcode == (ushort)NotiPacketType.MAILBOX_ALARM && frames[1].Action == "mailbox_arrived" &&
+                frames[1].Body.SequenceEqual<byte>([0x01, 0x00]),
+                "实际分派184仅发送成功ACK→99邮件提醒两帧，不发库存或金币刷新");
+            That(session.Selected!.Revision == expected.Revision && session.Selected.Inventory.Gold == expected.Inventory.Gold &&
+                session.Selected.Inventory.Items.SequenceEqual(expected.Inventory.Items),
+                "真实Handler取消托管后在线库存、金币和revision均不变");
+            string afterHandler = AuctionBuyTests.Dump(path);
+            sent.Clear();
+            frames.Clear();
+            await commands.DispatchAsync(context, new Packet(1, (ushort)CmdPacketType.AUCTION_REGIST_CANCEL, body));
+            await sender.DrainAsync();
+            That(frames.Count == 1 && frames[0].Action == "auction_cancel_rejected" && frames[0].Body[0] == 0 &&
+                alarms.Count == 1 && AuctionBuyTests.Dump(path) == afterHandler,
+                "实际Handler重复取消仅失败ACK，无新通知、无新托管或库存增益");
+            session.MailboxArrived = null;
         }
         finally
         {

@@ -49,37 +49,15 @@ internal sealed partial class GameSession
         return (result, change);
     });
 
-    /// <summary>
-    /// 取消上架提交（CMD 184）。与 <see cref="RegisterListing"/> **同一形态、同一份回执类型**：
-    /// 提交成功后安装提交后的角色快照，并产出背包投影能发布的库存结果。
-    ///
-    /// 与上架的两点差别：
-    ///   ① 方向相反：道具**回到背包**（新增/并入槽位），因此这里发**常规差量**即可 ——
-    ///      客户端没有「源槽被业务窗口持有」的残留状态，不需要整列重建；
-    ///   ② 因此这条路径同样不能依赖「只有常规背包写用例才有的回执」：回执由会话在安装快照时产出，
-    ///      提交后的刷新**永远不是失败点**（上一轮断线事故的教训）。
-    ///
-    /// 事务边界：`service.Cancel` 内部把「道具还回背包 + 挂牌置为已下架 + 背包审计」放进**同一个外层事务**，
-    /// 任一步失败整体回滚并向上抛（不返回成功），本方法只在成功返回后才替换在线快照。
-    /// </summary>
+    /// <summary>取消仅托管返物，提交成功才安装复核快照；不产生库存结果或刷新。</summary>
     public (AuctionListingCancelResult Listing, InventoryResult? Inventory) CancelListing(
-        AuctionService service, Character expected, AuctionCancelPlan plan) => owner.Execute(() =>
+        AuctionService service, Character expected, AuctionCancelPlan plan) => owner.Execute<(AuctionListingCancelResult Listing, InventoryResult? Inventory)>(() =>
     {
         if (pendingRental is not null || HasPendingTownQuestCommit || !Ready || Phase != SessionPhase.Town || !ReferenceEquals(Selected, expected))
-            return (AuctionListingCancelResult.Reject(AuctionCancelError.StalePlan), (InventoryResult?)null);
-        var previous = expected.ActiveMainQuests;
+            return (AuctionListingCancelResult.Reject(AuctionCancelError.StalePlan), null);
         var result = service.Cancel(owner, expected, plan);
-        if (result.Character is null)
-            return (result, null);
-        Selected = result.Character;
-        var receipt = new InventoryCommitReceipt(Selected, owner.Generation, SelectionEpoch)
-        {
-            Phase = Phase,
-            PreviousQuests = previous,
-            PreviousSkillSwitchInventory = expected.SkillSwitchInventory
-        };
-        var change = new InventoryResult(true, 0, plan.Inventory) { Receipt = receipt };
-        return (result, change);
+        if (result.Character is not null) Selected = result.Character;
+        return (result, null);
     });
 
     /// <summary>

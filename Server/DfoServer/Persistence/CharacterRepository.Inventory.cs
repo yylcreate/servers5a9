@@ -46,24 +46,37 @@ internal sealed partial class CharacterRepository
             return new AuctionListingRegisterResult(AuctionRegisterError.None, character);
         });
 
-    /// <summary>
-    /// 取消上架提交（<see cref="IAuctionListingStore"/> 的另一条写路径）：**道具还回背包 + 挂牌置为已下架 +
-    /// 背包审计在同一个外层事务里**。与 <see cref="RegisterListing"/> 反方向、同一口径：
-    ///   ① 先生成背包写入（发放实例走既有的 <c>CommitInventoryInTransaction</c>，含 revision 复核与完整背包快照比对）；
-    ///   ② 再在**同一事务**内复核「这行仍是当前角色的、且仍在售」并置为已下架；
-    ///   ③ 任一步失败都抛异常 ⇒ 事务不提交 ⇒ **既不会丢道具，也不会出现「挂牌没了但道具没回来」**。
-    /// 事务由本方法拥有，两步都只参与、不提交。
-    /// </summary>
+    /// <summary>取消上架：挂牌内容复核、条件下架与返物托管邮件共用原事务，库存资格只校验不写入。</summary>
     public AuctionListingCancelResult CancelListing(AccountOwners.Lease owner, Character expected, AuctionCancelPlan plan) =>
         owner.Execute(() =>
         {
             using var db = database.Open();
             using var write = db.BeginWrite("CharacterRepository.CancelListing");
             using var transaction = write.Transaction;
+            var listing = AuctionListingRepository.LoadListing(db, transaction, plan.ListingId);
+            if (listing is null) return AuctionListingCancelResult.Reject(AuctionCancelError.NotFound);
+            if (listing.SellerCharacterId != expected.Id) return AuctionListingCancelResult.Reject(AuctionCancelError.NotOwner);
+            if (listing.State != AuctionListingState.Active) return AuctionListingCancelResult.Reject(AuctionCancelError.AlreadyInactive);
+            if (listing.ItemTemplateId != plan.ItemTemplateId || listing.ItemKind != plan.ItemKind ||
+                listing.ItemCount != plan.ListingCount || plan.ReturnCount != plan.ListingCount || listing.ExpiresAtUnix != plan.ExpiresAtUnix ||
+                !listing.ItemEntry.AsSpan().SequenceEqual(plan.SourceItemEntry.AsSpan()) || plan.Inventory.Changed ||
+                plan.Mail.Key != $"auction:cancel:{listing.ListingId}" || plan.Mail.RecipientCharacterId != expected.Id ||
+                plan.Mail.Gold != 0 || plan.Mail.Items.Length != 1 || plan.Mail.Items[0].Uid != 0 ||
+                plan.Mail.Items[0].Core.ItemId != listing.ItemTemplateId ||
+                (byte)plan.Mail.Items[0].Core.Kind != listing.ItemKind || plan.Mail.Items[0].Core.Count != listing.ItemCount)
+                return AuctionListingCancelResult.Reject(AuctionCancelError.StalePlan);
+            // 挂牌先复核；无变化的库存计划复用原 owner/revision/完整快照校验，不递增 revision、不造审计。
             var character = CommitInventoryInTransaction(db, transaction, owner, expected, plan.Inventory);
             AuctionListingRepository.MarkCancelled(db, transaction, plan.ListingId, character.Id);
+            var recipient = FindMailRecipientById(db, transaction, character.Id)
+                ?? throw new InvalidOperationException("取消返物的收件角色不存在");
+            var mail = plan.Mail;
+            var (error, mailId) = DeliverMailInTransaction(db, transaction, new MailboxDelivery(mail.Key, recipient,
+                mail.SenderName, mail.Text, mail.Gold, mail.Items, mail.Created, mail.Expires));
+            if (error != MailboxError.None)
+                throw new InvalidOperationException($"取消返物邮件投递失败：{error}");
             transaction.Commit();
-            return new AuctionListingCancelResult(AuctionCancelError.None, character);
+            return new AuctionListingCancelResult(AuctionCancelError.None, character) { MailId = mailId };
         });
 
     /// <summary>

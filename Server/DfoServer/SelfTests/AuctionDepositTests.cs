@@ -30,7 +30,7 @@ namespace DfoServer;
 /// 三条口径全部来自用户（2026-10-12 定案），实现按它们逐条锁定：
 ///   ① **挂牌阶段扣**：`PlanRegister` 把保证金与道具扣减写进同一份库存计划，余额不足直接拒绝
 ///      （客户端可见码 `0xd2`），绝不出现「界面显示上架成功、金币没被收」；
-///   ② **取消上架不退**：CMD 184 只把道具还回背包，金币一分不动 —— 保证金的意义就在于此；
+///   ② **取消上架不退**：CMD 184 只把道具交给系统邮件托管，金币一分不动 —— 保证金的意义就在于此；
 ///   ③ **到期未售退还**：到期结算把「道具退回 + 保证金 10,000」装进**一封系统邮件**
 ///      （`auction:return:{listingId}`），并把挂牌置为 `state=3`；幂等判据是状态条件更新，
 ///      重复结算不会退第二次。
@@ -93,7 +93,7 @@ internal static class AuctionDepositTests
         That(commit.MailCount() == 0, "挂牌阶段不发任何邮件（保证金只是扣款）");
     }
 
-    /// <summary>取消上架不退保证金：道具回背包、金币一分不动、没有任何退款审计。</summary>
+    /// <summary>取消上架不退保证金：道具进邮件、金币一分不动、没有任何退款审计。</summary>
     static void Cancel()
     {
         using var f = new Fixture(100_000);
@@ -108,8 +108,9 @@ internal static class AuctionDepositTests
         That(f.CurrencyAudits("auction_cancel").IsEmpty && f.CurrencyAudits("auction_register").Length == 1,
             "★ 取消路径不产生任何退款审计（只有挂牌那一次的扣款）");
         That(f.ListingState(listingId) == AuctionListingState.Cancelled, "挂牌置为已下架（state=2）");
-        That(cancelled.Character!.Inventory.Items.Any(item => item.Core.ItemId == SampleTemplate),
-            "道具回到背包（不退的是钱，不是道具）");
+        That(!cancelled.Character!.Inventory.Items.Any(item => item.Core.ItemId == SampleTemplate) && cancelled.MailId > 0 &&
+            f.Repository.LoadMailbox(f.Owner, f.Character.Id, f.Now).Entries.Single() is { Gold: 0 } mail &&
+            mail.Attachments.Single().Item.Core.ItemId == SampleTemplate, "返物托管邮件不带退款，领取前不回背包");
     }
 
     /// <summary>到期未售：规划出「一封退回邮件」、提交后退道具+退保证金、重复结算不重复退。</summary>
