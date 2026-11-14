@@ -18,6 +18,9 @@ internal static partial class HellPartyEntryTests
         var dungeons = Testing.SelfTestCatalogs.Dungeons(pvf);
         var rooms = Testing.SelfTestCatalogs.Rooms(pvf);
         var drops = Testing.SelfTestCatalogs.MonsterDrops(pvf);
+        var dropPolicy = new DungeonResourceDropPolicy(Testing.SelfTestCatalogs.DropRules(pvf),
+            items.DungeonDropItems, drops.Get, items.Items.Get, items.DungeonSpecialDrops);
+        var hellRewards = new DungeonHellRewardPolicy(DungeonHellDropRules.TryLoad(pvf)!, items.DungeonDropItems);
         var growth = Testing.SelfTestCatalogs.Growth(pvf, skills);
         foreach (int dungeon in new[] { 190, 310, 291100308 })
         {
@@ -28,7 +31,8 @@ internal static partial class HellPartyEntryTests
                 [.. done], position: position, items: [(10161613, 2), (3330, 60)]);
             That(fixture.Session.BeginDungeonSelection() is not null, "真实选图上下文准备受限券入口");
             FormalDungeonReceipt? Enter() => fixture.Session.EnterFormalDungeon((uint)dungeon, 0, 4, dungeons, rooms,
-                pieces: items.EpicPieces, drops: drops, items: items.Items, hellParty: true);
+                pieces: items.EpicPieces, drops: drops, items: items.Items, hellParty: true,
+                prepareDrops: entry => dropPolicy.PrepareEntry(entry, hellRewards));
             var before = fixture.Read();
             if (allowed)
             {
