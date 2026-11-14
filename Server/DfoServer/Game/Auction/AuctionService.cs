@@ -606,7 +606,7 @@ internal sealed class AuctionService(IAuctionListingStore store, AuctionCategory
     public static int TaxPercent(bool couponActive, bool goldConsignment = false) =>
         couponActive ? goldConsignment ? GoldCouponSaleTaxPercent : CouponSaleTaxPercent : SaleTaxPercent;
 
-    /// <summary>托管邮件的系统发件人名（卖方所得那封由拍卖行自己发，不是卖家发给卖家）。</summary>
+    /// <summary>成交双方托管邮件统一使用拍卖行系统发件人。</summary>
     public const string SystemSender = "拍卖行";
 
     /// <summary>卖方实收 = `floor(成交价 × (100 - 税率) / 100)`。整数运算（先乘后除）等于向下取整，不引入浮点。</summary>
@@ -616,6 +616,13 @@ internal sealed class AuctionService(IAuctionListingStore store, AuctionCategory
             throw new InvalidDataException("拍卖行税率只允许无券 5% 或持券 3%");
         return totalPrice * (100 - taxPercent) / 100;
     }
+
+    static string SellerMailText(string itemName, int count, long totalPrice, long proceeds, long deposit) =>
+        $"您在拍卖行上架的[{itemName}] {count}个已被拍下。\n\n" +
+        $"成交价: + {totalPrice} 金币\n\n" +
+        $"押金: + {deposit} 金币\n\n" +
+        $"手续费: - {totalPrice - proceeds} 金币\n\n" +
+        $"拍卖[{itemName}]共获得 {proceeds + deposit} 金币。";
 
     /// <summary>
     /// 买方道具托管邮件的幂等键。按挂牌 id 命名：它与挂牌状态在同一事务提交，正常路径不可能重复；
@@ -725,24 +732,27 @@ internal sealed class AuctionService(IAuctionListingStore store, AuctionCategory
         if (TransferBlocked(core, template) is { } transferError)
             return AuctionBuyDecision.Reject(AuctionBuyError.Unavailable, transferError);
         core = StackableTradePolicy.AfterTransfer(core, template);
-        var itemText = $"您在拍卖行以{totalPrice}金币购买了{template.Name}（{listing.ItemCount}个），请领取附件。";
-        var overlong = AuctionCustodyMail.TextTooLong(listing.SellerName, itemText);
+        var itemText = $"恭喜您成功竞拍到[{template.Name}]。";
+        var overlong = AuctionCustodyMail.TextTooLong(SystemSender, itemText);
         if (overlong is not null)
             return AuctionBuyDecision.Reject(AuctionBuyError.Unavailable, overlong);
-        custody.Add(new(CustodyItemKey(listing.ListingId), buyer.Id, Required: true, listing.SellerName,
+        custody.Add(new(CustodyItemKey(listing.ListingId), buyer.Id, Required: true, SystemSender,
             itemText, 0, [InventoryRewardGrantService.CreateItem(template, new(InventoryListType.Main, 0), core)], now, null));
         bool coupon = listing.SellerCharacterId is long couponSeller && store.AuctionCouponActive(couponSeller, now);
         bool goldListing = AuctionGoldTickets.IsTicket(listing.ItemTemplateId);
         int taxPercent = TaxPercent(coupon, goldListing);
         long proceeds = SellerProceeds(totalPrice, taxPercent);
+        long sellerGold = proceeds + listing.DepositGold;
+        if (listing.DepositGold < 0 || sellerGold > int.MaxValue)
+            return AuctionBuyDecision.Reject(AuctionBuyError.Unavailable, "成交款与实际保证金超过托管邮件金额范围");
         if (listing.SellerCharacterId is { } sellerId)
         {
-            var goldText = $"您在拍卖行上架的{template.Name}（{listing.ItemCount}个）已售出。成交价{totalPrice}金币，扣除{taxPercent}%手续费{totalPrice - proceeds}金币，实收{proceeds}金币，请领取。";
+            var goldText = SellerMailText(template.Name, listing.ItemCount, totalPrice, proceeds, listing.DepositGold);
             overlong = AuctionCustodyMail.TextTooLong(SystemSender, goldText);
             if (overlong is not null)
                 return AuctionBuyDecision.Reject(AuctionBuyError.Unavailable, overlong);
             custody.Add(new(CustodyGoldKey(listing.ListingId), sellerId, Required: false, SystemSender,
-                goldText, checked((uint)proceeds), [], now, null));
+                goldText, checked((uint)sellerGold), [], now, null));
         }
 
         var before = buyer.Inventory;
@@ -764,7 +774,11 @@ internal sealed class AuctionService(IAuctionListingStore store, AuctionCategory
             Custody: custody.ToImmutable(),
             Inventory: new InventoryPlan(before, after, "auction_buy", new(buyer)),
             SettledAtUnix: now,
-            ExpiresAtUnix: listing.ExpiresAtUnix) { SourceItemEntry = listing.ItemEntry.ToImmutableArray() });
+            ExpiresAtUnix: listing.ExpiresAtUnix)
+        {
+            SourceItemEntry = listing.ItemEntry.ToImmutableArray(),
+            SourceDepositGold = listing.DepositGold
+        });
     }
 
     /// <summary>
@@ -854,24 +868,29 @@ internal sealed class AuctionService(IAuctionListingStore store, AuctionCategory
             : ImmutableArray<byte>.Empty;
 
         var custody = ImmutableArray.CreateBuilder<AuctionCustodyMail>();
-        var itemText = $"您在拍卖行以{totalPrice}金币购买了{template.Name}（{request.Count}个），请领取附件。";
-        var overlong = AuctionCustodyMail.TextTooLong(listing.SellerName, itemText);
+        var itemText = $"恭喜您成功竞拍到[{template.Name}]。";
+        var overlong = AuctionCustodyMail.TextTooLong(SystemSender, itemText);
         if (overlong is not null)
             return AuctionBuyDecision.Reject(AuctionBuyError.Unavailable, overlong);
-        custody.Add(new(CustodyItemKey(listing.ListingId, remainingCount), buyer.Id, Required: true, listing.SellerName,
+        custody.Add(new(CustodyItemKey(listing.ListingId, remainingCount), buyer.Id, Required: true, SystemSender,
             itemText, 0, [InventoryRewardGrantService.CreateItem(template, new(InventoryListType.Main, 0), purchasedCore)], now, null));
         bool coupon = listing.SellerCharacterId is long couponSeller && store.AuctionCouponActive(couponSeller, now);
         bool goldListing = AuctionGoldTickets.IsTicket(listing.ItemTemplateId);
         int taxPercent = TaxPercent(coupon, goldListing);
         long proceeds = SellerProceeds(totalPrice, taxPercent);
+        // 押金属于整份挂牌：中间拆购继续托管原额，最后售罄时才随末笔一次退还。
+        long depositRefund = remainingCount == 0 ? listing.DepositGold : 0;
+        long sellerGold = proceeds + depositRefund;
+        if (listing.DepositGold < 0 || sellerGold > int.MaxValue)
+            return AuctionBuyDecision.Reject(AuctionBuyError.Unavailable, "成交款与实际保证金超过托管邮件金额范围");
         if (listing.SellerCharacterId is { } sellerId)
         {
-            var goldText = $"您在拍卖行上架的{template.Name}（{request.Count}个）已售出。成交价{totalPrice}金币，扣除{taxPercent}%手续费{totalPrice - proceeds}金币，实收{proceeds}金币，请领取。";
+            var goldText = SellerMailText(template.Name, request.Count, totalPrice, proceeds, depositRefund);
             overlong = AuctionCustodyMail.TextTooLong(SystemSender, goldText);
             if (overlong is not null)
                 return AuctionBuyDecision.Reject(AuctionBuyError.Unavailable, overlong);
             custody.Add(new(CustodyGoldKey(listing.ListingId, remainingCount), sellerId, Required: false, SystemSender,
-                goldText, checked((uint)proceeds), [], now, null));
+                goldText, checked((uint)sellerGold), [], now, null));
         }
 
         var before = buyer.Inventory;
@@ -896,6 +915,7 @@ internal sealed class AuctionService(IAuctionListingStore store, AuctionCategory
             ExpiresAtUnix: listing.ExpiresAtUnix)
         {
             SourceItemEntry = listing.ItemEntry.ToImmutableArray(),
+            SourceDepositGold = listing.DepositGold,
             PurchaseCount = request.Count,
             RemainingItemEntry = remainingEntry
         });

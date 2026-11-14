@@ -195,7 +195,7 @@ internal sealed partial class CharacterRepository
     ///
     /// 两条判据：
     ///   - 行不见了 / 已过期 ⇒ <see cref="AuctionBuyError.RaceLost"/>（静默 `0x7e`：操作前提已经没了）；
-    ///   - 价格、数量、模板或卖家与规划不一致 ⇒ <see cref="AuctionBuyError.StalePlan"/>（通用 `0xd2`）：
+    ///   - 价格、数量、押金、模板或卖家与规划不一致 ⇒ <see cref="AuctionBuyError.StalePlan"/>（通用 `0xd2`）：
     ///     成交价一律取库里的值，但**绝不在内容变了之后按旧计划结算**。
     /// </summary>
     static AuctionListingBuyResult? RejectStaleBuy(AuctionListing? listing, AuctionBuyPlan plan)
@@ -206,11 +206,12 @@ internal sealed partial class CharacterRepository
             return AuctionListingBuyResult.Reject(AuctionBuyError.RaceLost,
                 $"挂牌 {plan.ListingId} 在提交前过期（{listing.ExpiresAtUnix} ≤ {plan.SettledAtUnix}）");
         if (listing.BuyoutPrice != plan.UnitPrice || listing.ItemCount != plan.ItemCount ||
+            listing.DepositGold != plan.SourceDepositGold ||
             listing.ItemTemplateId != plan.ItemTemplateId || listing.SellerCharacterId != plan.SellerCharacterId ||
             listing.ItemKind != plan.ItemKind || !listing.ItemEntry.AsSpan().SequenceEqual(plan.SourceItemEntry.AsSpan()))
             return AuctionListingBuyResult.Reject(AuctionBuyError.StalePlan,
                 $"挂牌 {plan.ListingId} 的内容在规划后变化：单价 {listing.BuyoutPrice}/{plan.UnitPrice}、" +
-                $"数量 {listing.ItemCount}/{plan.ItemCount}、模板 {listing.ItemTemplateId}/{plan.ItemTemplateId}、" +
+                $"数量 {listing.ItemCount}/{plan.ItemCount}、押金 {listing.DepositGold}/{plan.SourceDepositGold}、模板 {listing.ItemTemplateId}/{plan.ItemTemplateId}、" +
                 $"卖家 {listing.SellerCharacterId?.ToString() ?? "NULL"}/{plan.SellerCharacterId?.ToString() ?? "NULL"}");
         return null;
     }
