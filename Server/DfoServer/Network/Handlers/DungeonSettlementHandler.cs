@@ -802,6 +802,7 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
             // 普通地图实机同样不续发15；确认后发送完整选图，后续选中副本的15仍沿正常入口。
             await context.Reply(CmdPacketType.ENTER_SELECT_DUNGEON, DungeonPackets.SelectionOpened(), "formal_result_selector_wake", OpeningGuard);
             await context.Notify(NotiPacketType.USER_STATE, DungeonPackets.DungeonPlayerState(opening.Character.Id), "formal_result_selection_state", OpeningGuard);
+            await TownProjection.PublishExitEnterCountsAsync(context, opening.EnterCounts, OpeningGuard);
             await GriefTowerProjection.SelectionAsync(context,dungeons,legendTarget,"formal_result_selection_notice",OpeningGuard);
             await TownProjection.RestoreFreeConsumablesAsync(context, opening.ConsumableCooldowns, opening.ConsumableEffects, OpeningGuard);
             log.Write("formal_dungeon_other_selection", new { Connection = context.Id, current.Entry.DungeonId,

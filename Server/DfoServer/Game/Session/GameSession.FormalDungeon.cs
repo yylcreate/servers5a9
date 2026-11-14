@@ -1305,7 +1305,7 @@ internal sealed partial class GameSession
             installing = installing with { Practice = entryCommit.Practice, GuildMemberships = entryCommit.GuildMembership is { } membership ? [membership] : [] };
             // 异界共用次数由专用入口投影下发，不再混入通用入场次数通知。
             if (installing.Entry.Dimension is null && entryIncount is { Row: { } countRow, Increment: true } && entryCommit.IncountUsage is { } actualUsage)
-                enterCounts = [.. DungeonIncountPolicy.Views(countRow, actualUsage)];
+                enterCounts = [.. DungeonIncountPolicy.EntryViews(countRow, actualUsage, installing.Entry.Hope is not null)];
             if (installing.HellTicket is null && channelSlots.IsDefaultOrEmpty) entrySlots = entryItems?.ChangedSlots ?? [];
             if (committed.Revision != installing.Entry.CharacterRevision)
             {
@@ -1943,12 +1943,13 @@ internal sealed partial class GameSession
         formalDungeon = null;
         CrossConsumableCooldownBoundary(ConsumableMaintenance.Town);
         var consumableStates = RestoreAfterFreeConsumables(dungeon);
+        ImmutableArray<DungeonEnterCount> exitCounts = dungeon.Entry.Hope is not null ? [.. EnterCountsFor(dungeon.Entry.DungeonId)] : [];
         CancelDungeonContinuation();
         pendingQuestReplay = null;
         SetState(SessionPhase.Town);
         raidChange = RecordPreyTownLocation(raidChange);
         return new TownTravelReceipt(Selected, owner.Generation, SelectionEpoch) { RaidBattleChange = raidChange,
-            ConsumableCooldowns = consumableStates.Cooldowns, ConsumableEffects = consumableStates.Effects };
+            ConsumableCooldowns = consumableStates.Cooldowns, ConsumableEffects = consumableStates.Effects, EnterCounts = exitCounts };
     });
 
     public bool CanPublishFormalDungeon(FormalDungeonReceipt receipt) => owner.Execute(() =>

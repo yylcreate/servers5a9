@@ -82,6 +82,21 @@ internal static class DungeonIncountPolicy
     public static IEnumerable<DungeonEnterCount> Views(DungeonIncountRow row, DungeonIncountUsage usage) =>
         row.Dungeons.Where(dungeon => row.HasCountNotification && dungeon > 0).Select(dungeon => View(checked((uint)dungeon), row, usage));
 
+    // 希望之城内 HUD 0084FFD0 会对 +0x6C68 执行 esi - 1 再与每日上限格式化（esi <= 1 时切换耗尽色）；
+    // 因此进入希望时下发进入前的等效可入场次数（日周剩余中的较小值 + 1），离场回城或选择其他副本时再下发实际剩余。
+    public static IEnumerable<DungeonEnterCount> EntryViews(DungeonIncountRow row, DungeonIncountUsage usage, bool preEntryForHopeHud)
+    {
+        if (!preEntryForHopeHud) return Views(row, usage);
+        var preEntry = usage with { DailyUsed = Math.Max(0, usage.DailyUsed - 1), WeeklyUsed = Math.Max(0, usage.WeeklyUsed - 1) };
+        int daily = DailyRemaining(row, preEntry);
+        int weekly = WeeklyRemaining(row, preEntry);
+        if (row.WeeklyLimit > 0) daily = Math.Min(daily, weekly);
+        byte clampedDaily = (byte)Math.Min(daily, byte.MaxValue);
+        byte clampedWeekly = (byte)Math.Min(weekly, byte.MaxValue);
+        return row.Dungeons.Where(dungeon => row.HasCountNotification && dungeon > 0)
+            .Select(dungeon => new DungeonEnterCount(checked((uint)dungeon), clampedDaily, clampedWeekly));
+    }
+
     public static DungeonEnterCount View(uint dungeon, DungeonIncountRow row, DungeonIncountUsage usage) =>
         new(dungeon, (byte)Math.Min(DailyRemaining(row, usage), byte.MaxValue), (byte)Math.Min(WeeklyRemaining(row, usage), byte.MaxValue));
 }
