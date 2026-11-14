@@ -16,9 +16,31 @@ internal static partial class CashShopTests
     // 两种真实购买帧分别覆盖只有属性、属性加分组选物，避免仅验证背包里的518开包。
     const string AvatarPackageFrame = "0000010000FF00D20F0000087FF428000100F528000187F528000100F628000188F62800020BF72800018AF72800010DF828000000000000000000";
     const string TigerPackageFrame = "0000010000FFFF4D1400000962F4280000E4F428000066F5280000E4F52800006AF6280001ECF62800006EF7280000F0F72800005CF828000002CEEA280000000100CEEA280001000100000000000000";
+    internal const string FatePackageFrame = "0000010000FF002714000000017EF0280000000000000000000000";
 
     static void PackagePurchaseCore()
     {
+        var fate = CashShopRequests.Buy(Convert.FromHexString(FatePackageFrame)).Items.Single();
+        That(fate is { CommodityId: 5159, FirstOptionCount: 0, SecondOptionCount: 1 } &&
+            fate.PackageChoices.SequenceEqual([new CashShopPackageChoice(2683006, 0, 0)]),
+            "现场Fate购买帧保留唯一分组选物，无需额外时装属性");
+        foreach (string type in new[] { "cera package", "usable cera package" })
+        {
+            string header = $"[stackable type]\n`[{type}]` 0\n";
+            const string selection = "[package data selection]\n2683028 1\n[/package data selection]";
+            var onlySelection = BoosterCatalog.Parse(header + selection);
+            That(onlySelection.Available && onlySelection.PackageRewards.IsEmpty &&
+                onlySelection.PackageSelections is [{ Rewards: [{ ItemId: 2683028, Count: 1 }] }],
+                "两种商城礼包均允许仅选择奖励 " + type);
+            foreach (string invalid in new[] { "", "[package data]\n[/package data]", "[package data]\n1106 1",
+                "[/package data]", "[package data]\n1106 1\n[/package data]\n[package data]\n1112 1\n[/package data]",
+                "[package data selection]\n[/package data selection]", "[package data selection]\n2683028 0\n[/package data selection]",
+                "[package data selection]\n2683028 1", "[/package data selection]" })
+                That(!BoosterCatalog.Parse(header + invalid).Available, "空礼包、重复固定段和畸形选择继续拒绝 " + type);
+            That(!BoosterCatalog.Parse(header + selection + "\n[package data]\n1106 1").Available &&
+                !BoosterCatalog.Parse(header + selection + "\n[/package data]").Available,
+                "合法选择段不能掩盖固定段未闭合或孤立闭合标签");
+        }
         var plain = Convert.FromHexString(AvatarPackageFrame);
         var tiger = Convert.FromHexString(TigerPackageFrame);
         var first = CashShopRequests.Buy(plain).Items.Single();
@@ -63,6 +85,7 @@ internal static partial class CashShopTests
         var service = new InventoryCashShopService(resources.Items, resources.CashShop, resources.GoldLimits,
             resources.EpicPieces, resources.Cargo, contracts: resources.Contracts, avatars: resources.AvatarPackages,
             packages: resources.Boosters) { IgnoreAbsoluteExpiration = true };
+        VerifySelectionOnlyPackage(character, service, resources, now);
         foreach (string frame in new[] { AvatarPackageFrame, TigerPackageFrame })
         {
             var request = CashShopRequests.Buy(Convert.FromHexString(frame));
@@ -154,5 +177,47 @@ internal static partial class CashShopTests
                 !finite.Plan.CharacterPrecondition.Matches(character, expires), "源礼包截止仍参与整笔购买提交前复验");
         }
         finally { resources.Items.PrefillTemplates([KeyValuePair.Create(source.Id, source)]); }
+    }
+
+    static void VerifySelectionOnlyPackage(Character character, InventoryCashShopService service, ItemResources resources,
+        DateTimeOffset now)
+    {
+        var request = CashShopRequests.Buy(Convert.FromHexString(FatePackageFrame));
+        var selected = request.Items.Single();
+        var product = resources.CashShop.Product(5159)!;
+        That(product is { ItemId: 2683006, Count: 1, CeraPrice: 30_000 } &&
+            resources.Boosters.Get(product.ItemId) is { Available: true, PackageRewards.IsEmpty: true },
+            "Fate真实商品保留30000价格及纯选择奖励定义");
+        var bought = service.Buy(character, request, out var receipt, now);
+        That(bought.Accepted && receipt?.Products.Single().CommodityId == 5159 &&
+            bought.Plan!.After.AccountWallet.Get(CurrencyKind.Cera) == 70_000 &&
+            bought.Plan.After.Items is [{ Core.ItemId: 2683028, Core.Count: 1 }] && bought.Plan.OverflowItems.Length == 0,
+            "Fate购买只扣一次并交付所选子礼盒，保留其后续职业装扮选择: " + bought.RejectReason);
+        var original = selected.PackageChoices.Single();
+        foreach (var choices in new CashShopPackageChoice[][] { [], [original, original],
+            [original with { PackageItemId = 2683028 }], [original with { GroupIndex = 1 }],
+            [original with { SelectionIndex = 1 }] })
+            That(service.Buy(character, request with { Items = [selected, selected with { PackageChoices = choices,
+                SecondOptionCount = (byte)Math.Max(1, choices.Length) }] }, out var rejected, now)
+                is { Accepted: false, Plan: null } && rejected is null && character.Inventory.Items.IsEmpty &&
+                character.Inventory.AccountWallet.Get(CurrencyKind.Cera) == 100_000,
+                "纯选择礼包混车非法后项整单拒绝且不扣款、不发前项奖励");
+
+        var source = InventoryRewardGrantService.CreateItem(resources.Items.Get(product.ItemId),
+            new(InventoryListType.Main, 65), InventoryRewardGrantService.Create(resources.Items.Get(product.ItemId), utcNow: now));
+        var role = character with { Inventory = character.Inventory with { Items = [source] } };
+        var opener = new InventoryBoosterService(resources.Items, resources.Boosters, resources.GoldLimits, resources.EpicPieces,
+            contracts: resources.Contracts, avatars: resources.AvatarPackages);
+        var opened = opener.OpenCeraPackage(role, new(65, [new(2683028, 0)]), out var openedReceipt, now);
+        That(opened.Accepted, "纯选择518开包必须接受: " + opened.Error + ":" + opened.RejectReason);
+        That(opened.Accepted && openedReceipt!.Rewards is [{ ItemId: 2683028, Count: 1 }] &&
+            opened.Plan!.After.Items is [{ Core.ItemId: 2683028, Core.Count: 1 }] && role.Inventory.Items.Single() == source,
+            "背包同类纯选择礼包按518原子消费源并交付子礼盒: " +
+                string.Join(",", opened.Plan!.After.Items.Select(item => item.Core.ItemId + "x" + item.Core.Count)));
+        That(!opener.OpenCeraPackage(role, new(65, []), out _, now).Accepted &&
+            !opener.OpenCeraPackage(role, new(65, [new(1106, 0)]), out _, now).Accepted &&
+            !opener.OpenCeraPackage(role, new(65, [new(2683028, 0), new(1106, 0)]), out _, now).Accepted &&
+            !opener.Open(role, new(65, 1), out _, now).Accepted,
+            "纯选择礼包缺选、错选和普通开箱入口均不能消耗源");
     }
 }

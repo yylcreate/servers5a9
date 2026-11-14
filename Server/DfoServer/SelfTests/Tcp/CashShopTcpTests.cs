@@ -21,6 +21,7 @@ internal static partial class CashShopTcpTests
         await PrivilegeAsync(source, root, resources);
         Inventory.CashShopTests.RunCore();
         Inventory.CashShopTests.Run(resources.Towns, resources.Characters, resources.ItemResources);
+        await SelectionOnlyPackageAsync(source, root, resources);
         await RestrictionsAsync(source, root, resources);
         await CapacitiesAsync(source, root, resources);
         await global::DfoServer.BattlePassCertificatePublicationRace.RunAsync(resources);

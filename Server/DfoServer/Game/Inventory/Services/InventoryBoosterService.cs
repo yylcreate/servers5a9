@@ -198,7 +198,8 @@ internal sealed class InventoryBoosterService(ItemCatalog catalog, BoosterCatalo
         if (!InventoryAvatarPackageService.SourceEligible(character, source, sourceTemplate))
             return InventoryResult.Reject(19) with { RejectReason = "cera_package_source_ineligible" };
         var definition = boosters.Get(source.Core.ItemId);
-        if (!definition.Available || !definition.AllowsFirstGrowType(character.GrowType) || definition.PackageRewards.IsDefaultOrEmpty)
+        if (!definition.Available || !definition.AllowsFirstGrowType(character.GrowType) ||
+            definition.PackageRewards.IsDefaultOrEmpty && definition.PackageSelections.IsDefaultOrEmpty)
             return InventoryResult.Reject(19) with { RejectReason = "cera_package_avatar_unconfigured" };
         if (HasCooldown(before, source.Core.ItemId, definition, now))
             return InventoryResult.Reject(19);
@@ -224,7 +225,7 @@ internal sealed class InventoryBoosterService(ItemCatalog catalog, BoosterCatalo
             return InventoryResult.Reject(19) with { RejectReason = "cera_package_avatar_resource_invalid" };
         }
         var avatarChoices = request.Choices.Where(choice => avatarIds.Contains(choice.ItemId)).ToArray();
-        if (!InventoryCeraPackageAvatarRewards.Matches(avatarIds, avatarChoices) ||
+        if (avatarIds.Count != 0 && !InventoryCeraPackageAvatarRewards.Matches(avatarIds, avatarChoices) ||
             request.Choices.Where((_, index) => !selectionChoiceIndexes.Contains(index) && !avatarIds.Contains(request.Choices[index].ItemId)).Any())
             return InventoryResult.Reject(19) with { RejectReason = "cera_package_avatar_choice_mismatch" };
         if (avatarIds.Count != 0 && avatars is null)
@@ -337,7 +338,8 @@ internal sealed class InventoryBoosterService(ItemCatalog catalog, BoosterCatalo
             return InventoryResult.Reject(19) with { RejectReason = "booster_source_ineligible" };
         var definition = sharedRewards ?? boosters.Get(source.Core.ItemId);
         if ((!definition.Available && !allowEmptyReward) || !definition.AllowsFirstGrowType(character.GrowType) ||
-            ceraPackage != !definition.PackageRewards.IsDefaultOrEmpty || lottery != definition.Lottery)
+            ceraPackage != (!definition.PackageRewards.IsDefaultOrEmpty || !definition.PackageSelections.IsDefaultOrEmpty) ||
+            lottery != definition.Lottery)
             return InventoryResult.Reject(19) with { RejectReason = definition.PendingRule ?? "booster_entry_or_grow_ineligible" };
         if (HasCooldown(before, source.Core.ItemId, definition, now))
             return InventoryResult.Reject(19);

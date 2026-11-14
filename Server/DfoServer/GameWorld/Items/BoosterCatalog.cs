@@ -79,7 +79,8 @@ internal sealed record BoosterDefinition(ImmutableArray<BoosterPool> Pools, stri
     public int? CoolGroup { get; init; }
     public byte? CooltimeMaintenance { get; init; }
     public bool Available => PendingRule is null &&
-        (Pools.Length != 0 || Selection is not null || !PackageRewards.IsDefaultOrEmpty || RuneBox is not null);
+        (Pools.Length != 0 || Selection is not null || !PackageRewards.IsDefaultOrEmpty ||
+            !PackageSelections.IsDefaultOrEmpty || RuneBox is not null);
 }
 
 internal sealed class BoosterCatalog(PvfArchive archive, IReadOnlyDictionary<int, string> stackable,
@@ -412,15 +413,16 @@ internal sealed class BoosterCatalog(PvfArchive archive, IReadOnlyDictionary<int
                 : new([], "袖珍罐总权重为零");
         }
         // 老商城固定礼包使用 [cera package]，较新的同类资源使用 [usable cera package]；两者都由
-        // CMD518 按同一 [package data] 清单消费，不能因类型名称不同而把已购买礼包标成不可用。
+        // CMD518 按同一固定清单及选择组消费；仅有选择奖励的礼包也有完整内容。
         if (type is "cera package" or "usable cera package")
         {
             var packageBlocks = Regex.Matches(text, @"\[package data\](.*?)\[/package data\]", RegexOptions.Singleline);
-            if (packageBlocks.Count != 1)
+            if (packageBlocks.Count > 1 || packageBlocks.Count != Regex.Matches(tags, @"\[package data\]").Count ||
+                packageBlocks.Count != Regex.Matches(tags, @"\[/package data\]").Count)
                 return new([], "礼包内容缺失或重复");
-            string package = packageBlocks[0].Groups[1].Value;
+            string package = packageBlocks.Count == 0 ? "" : packageBlocks[0].Groups[1].Value;
             string[] tokens = package.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-            if (tokens.Length == 0 || tokens.Length % 2 != 0)
+            if (packageBlocks.Count != 0 && tokens.Length == 0 || tokens.Length % 2 != 0)
                 return new([], "礼包内容缺失或行宽无效");
             var rewards = ImmutableArray.CreateBuilder<BoosterReward>(tokens.Length / 2);
             for (int i = 0; i < tokens.Length; i += 2)
@@ -448,6 +450,8 @@ internal sealed class BoosterCatalog(PvfArchive archive, IReadOnlyDictionary<int
                         choices.Add(new(id, 1, count));
                 selections.Add(new(choices.ToImmutable()));
             }
+            if (rewards.Count == 0 && selections.Count == 0)
+                return new([], "礼包内容缺失");
             return new([], null, null, rewards.ToImmutable(), PackageSelections: selections.ToImmutable());
         }
         if (type == "booster selection")
