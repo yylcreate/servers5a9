@@ -20,7 +20,7 @@ internal sealed class AuctionListingRepository(string path)
 {
     // state 放在最后：只读路径的字段位置因此与之前完全一致，取消上架（CMD 184）需要它来判「仍在售」。
     const string Columns = "listing_id,seller_character_id,seller_name,item_template_id,item_kind,item_count,item_entry," +
-        "starting_price,buyout_price,current_bid,posted_at_unix,expires_at_unix,state,deposit_gold";
+        "starting_price,buyout_price,current_bid,posted_at_unix,expires_at_unix,state,deposit_gold,custody_source,price_currency";
 
     readonly SqliteGameDatabase database = new(path);
 
@@ -126,8 +126,8 @@ internal sealed class AuctionListingRepository(string path)
         command.Transaction = transaction;
         command.CommandText = """
             INSERT INTO auction_listings(seller_character_id,seller_name,item_template_id,item_kind,item_count,item_entry,
-              starting_price,buyout_price,current_bid,state,posted_at_unix,expires_at_unix,deposit_gold)
-            VALUES($seller,$name,$template,$kind,$count,$entry,$starting,$buyout,0,0,$posted,$expires,$deposit)
+              starting_price,buyout_price,current_bid,state,posted_at_unix,expires_at_unix,deposit_gold,custody_source,price_currency)
+            VALUES($seller,$name,$template,$kind,$count,$entry,$starting,$buyout,0,0,$posted,$expires,$deposit,$source,$currency)
             """;
         command.Parameters.AddWithValue("$seller", (object?)listing.SellerCharacterId ?? DBNull.Value);
         command.Parameters.AddWithValue("$name", listing.SellerName);
@@ -141,6 +141,8 @@ internal sealed class AuctionListingRepository(string path)
         command.Parameters.AddWithValue("$expires", listing.ExpiresAtUnix);
         // 保证金逐行落库（历史行为 0）：到期结算按这一列退，而不是按当前政策常数退。
         command.Parameters.AddWithValue("$deposit", listing.DepositGold);
+        command.Parameters.AddWithValue("$source", (int)listing.CustodySource);
+        command.Parameters.AddWithValue("$currency", (int)listing.PriceCurrency);
         command.ExecuteNonQuery();
     }
 
@@ -152,7 +154,9 @@ internal sealed class AuctionListingRepository(string path)
     {
         if (string.IsNullOrWhiteSpace(listing.SellerName) || listing.ItemEntry.Length == 0 ||
             listing.ItemCount < 1 || listing.StartingPrice < 0 || listing.BuyoutPrice < -1 ||
-            listing.ExpiresAtUnix < listing.PostedAtUnix)
+            listing.ExpiresAtUnix < listing.PostedAtUnix ||
+            listing.CustodySource is not (AuctionCustodySource.Entity or AuctionCustodySource.GoldBalance) ||
+            (int)listing.CustodySource != (int)listing.PriceCurrency)
             throw new InvalidDataException("拍卖行挂牌数据无效");
     }
 
@@ -195,7 +199,9 @@ internal sealed class AuctionListingRepository(string path)
             ExpiresAtUnix: plan.ExpiresAtUnix)
         {
             // 保证金随挂牌一起落库：到期结算按这一行的金额退，而不是按那时的政策常数。
-            DepositGold = plan.DepositGold
+            DepositGold = plan.DepositGold,
+            CustodySource = plan.CustodySource,
+            PriceCurrency = plan.PriceCurrency
         });
     }
 
@@ -248,15 +254,9 @@ internal sealed class AuctionListingRepository(string path)
         }
         if (filter.Gold is bool gold)
         {
-            var names = new string[AuctionGoldTickets.All.Length];
-            for (int index = 0; index < AuctionGoldTickets.All.Length; index++)
-            {
-                names[index] = "$gold" + index;
-                command.Parameters.AddWithValue(names[index], AuctionGoldTickets.All[index].ItemId);
-            }
             conditions.Add(gold
-                ? $"item_template_id IN ({string.Join(',', names)})"
-                : $"item_template_id NOT IN ({string.Join(',', names)})");
+                ? "custody_source=1 AND price_currency=1"
+                : "custody_source=0 AND price_currency=0");
         }
         return string.Join(" AND ", conditions);
     }
@@ -276,7 +276,9 @@ internal sealed class AuctionListingRepository(string path)
         reader.GetInt64(11))
     {
         State = reader.GetInt32(12),
-        DepositGold = reader.GetInt32(13)
+        DepositGold = reader.GetInt32(13),
+        CustodySource = (AuctionCustodySource)reader.GetInt32(14),
+        PriceCurrency = (AuctionPriceCurrency)reader.GetInt32(15)
     };
 
     /// <summary>

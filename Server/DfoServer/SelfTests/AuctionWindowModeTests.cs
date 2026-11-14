@@ -30,8 +30,8 @@ namespace DfoServer;
 /// 背景（2026-10-12 实机）：普通拍卖行窗口发 `mode=0`、金币寄售窗口发 `mode=1`，
 /// 两个窗口的数据是**两套**（拍卖行挂牌 vs 寄售金币）。原先两条路径都不看 mode、
 /// 一律把拍卖行挂牌发回去，客户端就把**我的装备画进了金币寄售的「确认寄售的金币」面板**。
-/// 金币寄售接入后：`mode=0` 只回普通挂牌，`mode=1` 只回金币券挂牌。
-/// 这组夹具只有装备，因此 `mode=1` 仍是空列表。空列表与有数据的金币请求都不消耗探针候选。
+/// 金币寄售接入后：`mode=0` 回实体/Gold价挂牌（含历史实体券），`mode=1` 回余额本金/Cera价挂牌。
+/// 先只有装备，再加入旧实体券及同模板的新本金来源；空列表与有数据的金币请求都不消耗探针候选。
 ///
 /// 只在**真实命令表 + 真实会话 + 真实发送队列**上验证：这一层才看得出「谁发的 mode、
 /// 服务端回了什么、发出去的字节是什么」，而 mode 回显错一个字节就是把记录灌进另一类窗口。
@@ -64,7 +64,7 @@ internal static class AuctionWindowModeTests
             var service = new AuctionService(repository, new AuctionCategoryResolver(catalog), catalog, pieces,
                 AuctionPackets.ItemEntrySnapshot, AuctionPackets.ItemCoreFromEntry);
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            var me = repository.Create(owner, new("ModeTester", Room, null) { Level = 95, Inventory = new([], Gold: 1_000_000) });
+            var me = repository.Create(owner, new("ModeTester", Room, null) { Level = 95, Inventory = new([], Gold: 3_000_000) });
             // 两条挂牌：自己的与机器人的都能搜索，188 仍只显示自己的。
             long mine = Seed(path, repository, me.Id, me.Name, 17_000, now);
             long other = Seed(path, repository, null, "拍卖机器人甲", 20_000, now);
@@ -188,7 +188,7 @@ internal static class AuctionWindowModeTests
             That(search.All(entry => entry.GetProperty("Mode").GetInt32() == 0),
                 "★ auction_search 只记普通拍卖行窗口（mode=0）：mode=1 的请求在到达探针/读路径之前就分流了");
 
-            // ⑨ 补一条金币券挂牌后，两个窗口各看各的：装备不进 mode=1，金币券不进 mode=0。
+            // ⑨ 旧实体券仍按Gold价留在mode0，不能仅凭模板转成余额本金/Cera来源。
             // 探针在上面已经轮过，这里换回关闭态，避免下一次 mode=0 撞上 head-only 空记录。
             myLists = AuctionProbe.Parse("off");
             const int goldTicket = 2681725;
@@ -196,30 +196,94 @@ internal static class AuctionWindowModeTests
             long goldOther = SeedGold(path, repository, null, "拍卖机器人乙", now, goldTicket);
             sent.Clear();
             await commands.DispatchAsync(context, new Packet(1, 188, [0x01]));
-            That(sent[0].Action == "auction_my_list_consignment" && sent[0].Body.Length == 3 + 151 && sent[0].Body[1] == 0x01 &&
-                sent[0].Body[2] == 1 && BitConverter.ToInt32(sent[0].Body, 3) == goldMine,
-                "188 mode=1 只列出自己的金币券，记录布局仍是默认 151B");
+            That(sent.Count == 1 && sent[0].Action == "auction_my_list_consignment" &&
+                sent[0].Body.SequenceEqual<byte>([1, 1, 0]),
+                "188 mode=1 不收历史实体券：即使模板是金币面额，未寄售本金时仍回3B空表");
             sent.Clear();
             await commands.DispatchAsync(context, new Packet(1, 188, [0x00]));
-            That(sent[0].Body[1] == 0x00 && sent[0].Body[2] == 1 && BitConverter.ToInt32(sent[0].Body, 3) == mine,
-                "188 mode=0 仍然只有原来那件装备，金币券不混进普通「我的拍卖品」");
+            That(sent[0].Body.Length == 3 + 2 * 151 && sent[0].Body[1] == 0x00 && sent[0].Body[2] == 2 &&
+                BitConverter.ToInt32(sent[0].Body, 3) == mine && BitConverter.ToInt32(sent[0].Body, 3 + 151) == goldMine,
+                "188 mode=0 保留装备及自己的旧实体券，两条151B记录按挂牌ID排序");
             sent.Clear();
             var goldSearch = ItemSearchBody(0x01, goldTicket);
             await commands.DispatchAsync(context, new Packet(1, 186, goldSearch));
-            That(sent[0].Action == "auction_search_consignment_reply" && sent[0].Body[1] == 0x01 &&
+            That(sent[0].Action == "auction_search_consignment_reply" &&
+                sent[0].Body.SequenceEqual<byte>([1, 1, 0, 0, 0, 0, 0, 0]),
+                "186 mode=1 不把两份旧Gold价实体券发进Cera金市");
+            sent.Clear();
+            await commands.DispatchAsync(context, new Packet(1, 186, ItemSearchBody(0, goldTicket)));
+            That(sent[0].Action == "auction_search_reply" && sent[0].Body[1] == 0 &&
                 BitConverter.ToInt32(sent[0].Body, 2) == 2 && BitConverter.ToUInt16(sent[0].Body, 6) == 2 &&
-                sent[0].Body.Length == 8 + 2 * 168,
-                "186 mode=1 同时返回自己和别人的金币券，应答仍是 168B 搜索记录");
+                sent[0].Body.Length == 8 + 2 * 168 && BitConverter.ToInt32(sent[0].Body, 8) == goldMine &&
+                BitConverter.ToInt32(sent[0].Body, 8 + 168) == goldOther && BitConverter.ToInt32(sent[0].Body, 8 + 13) == 800_000,
+                "186 mode=0 保留自己和机器人的旧实体券及原800000 Gold价，仍按168B记录输出");
             That(BodyContains(sent[0].Body, goldTicket) && !BodyContains(sent[0].Body, SampleTemplate),
-                "金币搜索记录里是金币券模板，不是装备模板");
+                "普通窗口的金币券搜索记录保留原模板，不混入装备模板");
             That(goldOther > goldMine, "机器人金币券挂牌已写入，搜索才有可返回的一行");
+
+            // ⑩ 同模板通过正式上架事务产生新本金，窗口隔离须同时看来源与价币种。
+            var expected = session.Selected!;
+            var principalPlan = service.PlanRegister(expected, new(1, 0, 0, goldTicket, 1, -1, 200, 0, 12), now);
+            That(principalPlan.Options is not null, "无实体券的当前角色可规划余额本金寄售");
+            var principalCommit = session.RegisterListing(service, expected, principalPlan.Options!);
+            long principalMine = Query(path, "SELECT max(listing_id) FROM auction_listings");
+            That(principalCommit.Listing.Error == AuctionRegisterError.None &&
+                session.Selected!.Inventory.Gold == 1_990_000 && session.Selected.Inventory.Items.IsEmpty &&
+                Query(path, $"SELECT count(*) FROM auction_listings WHERE listing_id={principalMine} AND custody_source=1 AND price_currency=1") == 1,
+                "正式Session提交扣100万本金及1万押金，新行保存余额来源/Cera，未铸造或扣实体券");
+            using var otherOwner = owners.Acquire("auction-mode-other", () => { });
+            var principalSeller = repository.Create(otherOwner, new("ModeSeller", Room, null)
+                { Level = 95, Inventory = new([], Gold: 3_000_000) });
+            var otherPlan = service.PlanRegister(principalSeller, new(1, 0, 0, goldTicket, 1, -1, 300, 0, 12), now);
+            That(otherPlan.Options is not null &&
+                service.Register(otherOwner, principalSeller, otherPlan.Options!).Error == AuctionRegisterError.None,
+                "另一账号也通过真实注册事务形成300 Cera本金挂牌");
+            long principalOther = Query(path, "SELECT max(listing_id) FROM auction_listings");
+            before = Dump(path);
+            myLists = AuctionProbe.Parse("mylist=a21-151,head-only");
+            sent.Clear();
+            await commands.DispatchAsync(context, new Packet(1, 188, [1]));
+            That(sent[0].Action == "auction_my_list_consignment" && sent[0].Body.Length == 3 + 151 &&
+                sent[0].Body[1] == 1 && sent[0].Body[2] == 1 && BitConverter.ToInt32(sent[0].Body, 3) == principalMine,
+                "188 mode=1 仅显示本人的新本金行，既不混入旧实体券也不显示他人的本金");
+            sent.Clear();
+            await commands.DispatchAsync(context, new Packet(1, 188, [0]));
+            That(sent[0].Body.Length == 3 + 2 * 151 && sent[0].Body[1] == 0 && sent[0].Body[2] == 2 &&
+                BitConverter.ToInt32(sent[0].Body, 3) == mine && BitConverter.ToInt32(sent[0].Body, 3 + 151) == goldMine,
+                "有数据的mode1仍不消耗候选：下一次mode0保留装备和旧实体券，新本金不混入Gold窗口");
+            sent.Clear();
+            await commands.DispatchAsync(context, new Packet(1, 188, [0]));
+            That(sent[0].Body.SequenceEqual<byte>([1, 0, 0]), "有数据金市请求之后，第二次mode0才轮到head-only");
+            myLists = AuctionProbe.Parse("off");
+            sent.Clear();
+            await commands.DispatchAsync(context, new Packet(1, 186, goldSearch));
+            That(sent[0].Action == "auction_search_consignment_reply" && sent[0].Body[1] == 1 &&
+                BitConverter.ToInt32(sent[0].Body, 2) == 2 && BitConverter.ToUInt16(sent[0].Body, 6) == 2 &&
+                sent[0].Body.Length == 8 + 2 * 168 && BitConverter.ToInt32(sent[0].Body, 8) == principalMine &&
+                BitConverter.ToInt32(sent[0].Body, 8 + 168) == principalOther &&
+                BitConverter.ToInt32(sent[0].Body, 8 + 13) == 200 && BitConverter.ToInt32(sent[0].Body, 8 + 168 + 13) == 300,
+                "186 mode1同模板只返回两笔新本金/Cera价，168B布局及200/300价格不被旧800000 Gold污染");
+            That(BodyContains(sent[0].Body, goldTicket) && !BodyContains(sent[0].Body, SampleTemplate),
+                "新本金投影仍用金币面额模板，不混入装备");
+            foreach (byte mode in new byte[] { 0, 1 })
+            {
+                sent.Clear();
+                await commands.DispatchAsync(context, new Packet(1, 187, CategorySearchBody(mode)));
+                long first = mode == 0 ? goldMine : principalMine;
+                long second = mode == 0 ? goldOther : principalOther;
+                That(sent[0].Opcode == 186 && sent[0].Body[1] == mode && sent[0].Body.Length == 8 + 2 * 168 &&
+                    BitConverter.ToInt32(sent[0].Body, 2) == 2 && BitConverter.ToUInt16(sent[0].Body, 6) == 2 &&
+                    BitConverter.ToInt32(sent[0].Body, 8) == first && BitConverter.ToInt32(sent[0].Body, 8 + 168) == second,
+                    "187金币分类按窗口隔离旧实体/Gold价与新本金/Cera价，记录布局和mode回显均保留");
+            }
+            That(Dump(path) == before, "有新旧同模板来源时，列表与两种搜索仍整库零写入");
 
             // 关键词候选首项没有挂牌时，后续命中的模板仍要返回；重复候选不能复制记录。
             before = Dump(path);
             sent.Clear();
             await commands.DispatchAsync(context, new Packet(1, 186, ItemSearchBody(0, 999_999, SampleTemplate, SampleTemplate, goldTicket)));
-            That(BitConverter.ToInt32(sent[0].Body, 2) == 2 && BitConverter.ToUInt16(sent[0].Body, 6) == 2,
-                "186 匹配全部模板候选并去重，普通窗口仍排除金币券");
+            That(BitConverter.ToInt32(sent[0].Body, 2) == 4 && BitConverter.ToUInt16(sent[0].Body, 6) == 4,
+                "186 匹配全部模板候选并去重，普通窗口保留装备和旧实体券，排除同模板新本金");
             var truncated = ItemSearchBody(0, SampleTemplate);
             truncated[7] = 2;
             foreach (var invalid in new[] { truncated, ItemSearchBody(0, 0), ItemSearchBody(0, -1), new byte[9], new byte[10] })

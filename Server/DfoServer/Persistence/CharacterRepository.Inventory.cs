@@ -57,13 +57,18 @@ internal sealed partial class CharacterRepository
             if (listing is null) return AuctionListingCancelResult.Reject(AuctionCancelError.NotFound);
             if (listing.SellerCharacterId != expected.Id) return AuctionListingCancelResult.Reject(AuctionCancelError.NotOwner);
             if (listing.State != AuctionListingState.Active) return AuctionListingCancelResult.Reject(AuctionCancelError.AlreadyInactive);
+            bool goldConsignment = listing.IsGoldConsignment;
             if (listing.ItemTemplateId != plan.ItemTemplateId || listing.ItemKind != plan.ItemKind ||
                 listing.ItemCount != plan.ListingCount || plan.ReturnCount != plan.ListingCount || listing.ExpiresAtUnix != plan.ExpiresAtUnix ||
+                listing.CustodySource != plan.CustodySource || listing.PriceCurrency != plan.PriceCurrency ||
+                goldConsignment && listing.DepositGold != plan.SourceDepositGold ||
                 !listing.ItemEntry.AsSpan().SequenceEqual(plan.SourceItemEntry.AsSpan()) || plan.Inventory.Changed ||
                 plan.Mail.Key != $"auction:cancel:{listing.ListingId}" || plan.Mail.RecipientCharacterId != expected.Id ||
-                plan.Mail.Gold != 0 || plan.Mail.Items.Length != 1 || plan.Mail.Items[0].Uid != 0 ||
+                goldConsignment && (!AuctionService.TryGoldPrincipal(listing, out long principal) ||
+                    plan.Mail.PrincipalGold != principal + listing.DepositGold || plan.Mail.Gold != 0 || !plan.Mail.Items.IsEmpty) ||
+                !goldConsignment && (!listing.IsEntityListing || plan.Mail.PrincipalGold != 0 || plan.Mail.Gold != 0 || plan.Mail.Items.Length != 1 || plan.Mail.Items[0].Uid != 0 ||
                 plan.Mail.Items[0].Core.ItemId != listing.ItemTemplateId ||
-                (byte)plan.Mail.Items[0].Core.Kind != listing.ItemKind || plan.Mail.Items[0].Core.Count != listing.ItemCount)
+                (byte)plan.Mail.Items[0].Core.Kind != listing.ItemKind || plan.Mail.Items[0].Core.Count != listing.ItemCount))
                 return AuctionListingCancelResult.Reject(AuctionCancelError.StalePlan);
             // 挂牌先复核；无变化的库存计划复用原 owner/revision/完整快照校验，不递增 revision、不造审计。
             var character = CommitInventoryInTransaction(db, transaction, owner, expected, plan.Inventory);
@@ -71,8 +76,7 @@ internal sealed partial class CharacterRepository
             var recipient = FindMailRecipientById(db, transaction, character.Id)
                 ?? throw new InvalidOperationException("取消返物的收件角色不存在");
             var mail = plan.Mail;
-            var (error, mailId) = DeliverMailInTransaction(db, transaction, new MailboxDelivery(mail.Key, recipient,
-                mail.SenderName, mail.Text, mail.Gold, mail.Items, mail.Created, mail.Expires));
+            var (error, mailId) = DeliverAuctionCustody(db, transaction, mail, recipient);
             if (error != MailboxError.None)
                 throw new InvalidOperationException($"取消返物邮件投递失败：{error}");
             transaction.Commit();
@@ -103,6 +107,12 @@ internal sealed partial class CharacterRepository
             var receipts = ImmutableArray.CreateBuilder<AuctionExpiryRow>(plan.Rows.Length);
             foreach (var row in plan.Rows)
             {
+                var source = AuctionListingRepository.LoadListing(db, transaction, row.ListingId);
+                if (row.Source is null || source is null || !SameAuctionSource(source, row.Source) || source.ExpiresAtUnix > plan.SettledAtUnix)
+                {
+                    receipts.Add(row with { Delivered = false, Note = "挂牌来源内容变化，旧到期计划未投递" });
+                    continue;
+                }
                 // ① 状态条件更新：0 行 = 这一行已被下架/成交/并发结算 ⇒ 跳过，不发行邮件。
                 if (!AuctionListingRepository.TryMarkExpired(db, transaction, row.ListingId, plan.SellerCharacterId))
                 {
@@ -112,8 +122,7 @@ internal sealed partial class CharacterRepository
                 // ② 退回邮件：收件人就是当前角色（本人），角色行必然存在；投不出去整批回滚。
                 var recipient = FindMailRecipientById(db, transaction, plan.SellerCharacterId)
                     ?? throw new InvalidOperationException($"到期退回邮件的收件人角色行不存在：{plan.SellerCharacterId}");
-                var (error, mailId) = DeliverMailInTransaction(db, transaction, new MailboxDelivery(row.Mail.Key, recipient,
-                    row.Mail.SenderName, row.Mail.Text, row.Mail.Gold, row.Mail.Items, row.Mail.Created, row.Mail.Expires));
+                var (error, mailId) = DeliverAuctionCustody(db, transaction, row.Mail, recipient);
                 if (error != MailboxError.None)
                     throw new InvalidOperationException($"到期退回邮件投递失败（{error}）：key={row.Mail.Key} 收件人={plan.SellerCharacterId}");
                 receipts.Add(row with { Delivered = true, Note = $"mail_id={mailId}（保证金 {row.Mail.Gold} 金币 + 道具已退回）" });
@@ -191,8 +200,7 @@ internal sealed partial class CharacterRepository
                         "卖方角色行不存在（机器人卖家或已被删除）：金币不入账，成交照常"));
                     continue;
                 }
-                var (error, mailId) = DeliverMailInTransaction(db, transaction, new MailboxDelivery(mail.Key, recipient,
-                    mail.SenderName, mail.Text, mail.Gold, mail.Items, mail.Created, mail.Expires));
+                var (error, mailId) = DeliverAuctionCustody(db, transaction, mail, recipient);
                 if (error != MailboxError.None)
                     throw new InvalidOperationException($"托管邮件投递失败（{error}）：key={mail.Key} 收件人={mail.RecipientCharacterId}");
                 custody.Add(new(mail.Key, mail.RecipientCharacterId, mail.Gold, Delivered: true, $"mail_id={mailId}"));
@@ -220,6 +228,8 @@ internal sealed partial class CharacterRepository
                 $"挂牌 {plan.ListingId} 在提交前过期（{listing.ExpiresAtUnix} ≤ {plan.SettledAtUnix}）");
         if (listing.BuyoutPrice != plan.UnitPrice || listing.ItemCount != plan.ItemCount ||
             listing.DepositGold != plan.SourceDepositGold ||
+            listing.CustodySource != plan.CustodySource || listing.PriceCurrency != plan.PriceCurrency ||
+            listing.ExpiresAtUnix != plan.ExpiresAtUnix ||
             listing.ItemTemplateId != plan.ItemTemplateId || listing.SellerCharacterId != plan.SellerCharacterId ||
             listing.ItemKind != plan.ItemKind || !listing.ItemEntry.AsSpan().SequenceEqual(plan.SourceItemEntry.AsSpan()))
             return AuctionListingBuyResult.Reject(AuctionBuyError.StalePlan,
@@ -228,6 +238,14 @@ internal sealed partial class CharacterRepository
                 $"卖家 {listing.SellerCharacterId?.ToString() ?? "NULL"}/{plan.SellerCharacterId?.ToString() ?? "NULL"}");
         return null;
     }
+
+    static bool SameAuctionSource(AuctionListing current, AuctionListing source) =>
+        current.ListingId == source.ListingId && current.SellerCharacterId == source.SellerCharacterId &&
+        current.ItemTemplateId == source.ItemTemplateId && current.ItemKind == source.ItemKind && current.ItemCount == source.ItemCount &&
+        current.StartingPrice == source.StartingPrice && current.BuyoutPrice == source.BuyoutPrice && current.CurrentBid == source.CurrentBid &&
+        current.DepositGold == source.DepositGold && current.CustodySource == source.CustodySource && current.PriceCurrency == source.PriceCurrency &&
+        current.PostedAtUnix == source.PostedAtUnix && current.ExpiresAtUnix == source.ExpiresAtUnix &&
+        current.ItemEntry.AsSpan().SequenceEqual(source.ItemEntry);
 
     // —— 只读查询直接委托同层仓储：分类过滤、分页与在售口径由那边一份实现负责 ——
 

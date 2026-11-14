@@ -17,7 +17,7 @@ namespace DfoServer;
 /// 金币寄售闭环：上架金币券、与普通拍卖隔离、购买结算、有券/无券税率、到期退回。
 /// 模板预置，不读 PVF。费率数字的出处在 <see cref="AuctionService.GoldCouponSaleTaxPercent"/>。
 /// </summary>
-internal static class AuctionGoldConsignTests
+internal static partial class AuctionGoldConsignTests
 {
     const int GoldTicket = 2681725;
     const int OtherTicket = 2683073;
@@ -34,6 +34,11 @@ internal static class AuctionGoldConsignTests
         RegisterAndIsolate();
         BuyAndTax();
         Expire();
+        BalanceGold();
+        BalanceGoldContinuation();
+        BalanceGoldRecovery();
+        BalanceGoldCapRecovery().GetAwaiter().GetResult();
+        BalanceGoldMigration();
         Console.WriteLine($"PASS {Count - checks} auction gold consign assertions");
     }
 
@@ -79,21 +84,33 @@ internal static class AuctionGoldConsignTests
             1_000_000, 1_500_000, f.Now, f.Now + 86_400)]);
 
         var equipment = f.Service.Search(new(0, null, AuctionCategoryFilter.All), f.Seller.Id, f.Now);
-        That(equipment.TotalCount == 1 && equipment.Listings.Single().ItemTemplateId == Equipment,
-            "普通「全部」只看到装备，两张金币券都不在里面");
+        That(equipment.TotalCount == 2 && equipment.Listings.Any(row => row.ItemTemplateId == Equipment) &&
+            equipment.Listings.Any(row => row.ItemTemplateId == OtherTicket), "普通「全部」保留旧实体金币券与装备");
         var gold = f.Service.Search(new(0, null, 40101), f.Seller.Id, f.Now, goldWindow: false);
         var goldWindow = f.Service.Search(new(0, null, 0), f.Seller.Id, f.Now, goldWindow: true);
         That(gold.TotalCount == 1 && gold.Listings.Single().ItemTemplateId == OtherTicket &&
-            goldWindow.TotalCount == 1 && goldWindow.Listings.Single().ItemTemplateId == OtherTicket &&
+            goldWindow.TotalCount == 0 &&
             gold.Plan!.Category.Status == AuctionCategoryStatus.Gold,
-            "40101 与 mode=1 都只返回别人的金币券，且 40101 与 40117 同一市场（面额细分没有抓包）");
+            "mode0金币分类仍检索旧实体券；mode1不混入旧Gold价实体来源");
         That(f.Service.Search(new(0, null, 40117), f.Seller.Id, f.Now).Listings.Single().ItemTemplateId == OtherTicket,
             "40117 与 40101 目前返回同一批金币券");
-        That(f.Service.SellerListings(f.Seller.Id, f.Now, false, goldMarket: true).Single().ListingId == listingId &&
-            f.Service.SellerListings(f.Seller.Id, f.Now, false, goldMarket: false).IsEmpty,
-            "我的拍卖品：金币侧只有自己的金币券，普通侧没有这张券");
+        That(f.Service.SellerListings(f.Seller.Id, f.Now, false, goldMarket: true).IsEmpty &&
+            f.Service.SellerListings(f.Seller.Id, f.Now, false, goldMarket: false).Single().ListingId == listingId,
+            "我的拍卖品：旧实体券留在普通Gold价入口");
         That(f.Service.Search(new(0, GoldTicket, 40101), f.Seller.Id, f.Now).TotalCount == 0,
             "按另一张面额的模板去搜 1百万券，自己的挂牌被排除后没有别的 1百万券");
+        var own = f.Service.Search(new(0, GoldTicket, 40101), null, f.Now);
+        That(own.TotalCount == 1 && own.Listings.Single().ListingId == listingId,
+            "正式搜索不排除卖家时，指定面额只返回自己的这张券，不混入另一面额");
+        That(f.Service.Search(new(0, OtherTicket, 40101), f.Seller.Id, f.Now).Listings.Single().ItemTemplateId == OtherTicket &&
+            f.Service.Search(new(0, Equipment, 40101), null, f.Now).TotalCount == 0,
+            "金币分类与明确模板取交集：另一面额精确命中，装备模板保持空结果");
+        var mixed = f.Service.Search(new(0, Equipment, 40101) { ItemTemplateIds = [GoldTicket, OtherTicket, Equipment] }, null, f.Now);
+        That(mixed.TotalCount == 2 && mixed.Listings.All(row => AuctionGoldTickets.IsTicket(row.ItemTemplateId)),
+            "金币分类多模板保留所有匹配面额，排除装备，并保留多候选优先于单模板的合同");
+        That(f.Service.Search(new(0, GoldTicket, 40101) { ItemTemplateIds = [] }, null, f.Now).TotalCount == 0 &&
+            f.Service.Search(new(0, null, 40101) { ItemTemplateIds = [Equipment] }, null, f.Now).TotalCount == 0,
+            "显式空候选及全为非券的候选不能回退为全部金币券");
     }
 
     static void BuyAndTax()
@@ -111,9 +128,9 @@ internal static class AuctionGoldConsignTests
             plain.Gold(plain.Seller.Id) == 1_000_000 - AuctionService.ListingDepositGold,
             "买方金币减少成交价；卖方钱包先不动，所得进托管邮件");
         That(plain.QueryLong("SELECT state FROM auction_listings WHERE listing_id=" + listingId) == AuctionListingState.Sold &&
-            plain.QueryLong("SELECT gold FROM mailbox_messages WHERE delivery_key='auction:gold:" + listingId + "'") == 760_000 &&
+            plain.QueryLong("SELECT gold FROM mailbox_messages WHERE delivery_key='auction:gold:" + listingId + "'") == 770_000 &&
             plain.QueryLong("SELECT count(*) FROM mailbox_attachments a JOIN mailbox_messages m ON m.mail_id=a.mail_id WHERE m.delivery_key='auction:item:" + listingId + "'") == 1,
-            "成交后挂牌 state=1，卖方邮件 760000，买方邮件带着金币券");
+            "成交后挂牌 state=1，卖方邮件770000含税后760000及实收押金10000，买方邮件带着金币券");
 
         using var coupon = new Fixture();
         coupon.Register(GoldTicket, 121, 800_000);
@@ -122,13 +139,16 @@ internal static class AuctionGoldConsignTests
         long couponExpires = coupon.QueryLong($"SELECT expires_at_unix FROM auction_listings WHERE listing_id={couponListing}");
         var discounted = coupon.Service.PlanBuy(coupon.Buyer, coupon.Service.FindListing(couponListing),
             AuctionBuyRequest.Parse(BuyBody(800_000, couponListing, couponExpires, GoldTicket)), coupon.Now);
-        That(discounted.Options!.SellerProceeds == 776_000 &&
-            discounted.Options.Custody.Single(mail => mail.Gold > 0).Text.Contains("3%", StringComparison.Ordinal),
+        That(discounted.Error == AuctionBuyError.None && discounted.Options is { SellerProceeds: 776_000 },
             "持有类型 29 时金币寄售手续费降到 3%，实收 776000，不是 1% 的 792000");
+        var discountedMail = discounted.Options!.Custody.Single(mail => mail.Gold > 0);
+        That(discountedMail.Gold == 786_000 && discountedMail.Text ==
+            "您在拍卖行上架的[1百万] 1个已被拍下。\n\n 成交价: + 800000 金币\n\n 押金: + 10000 金币\n\n 手续费: - 24000 金币\n\n拍卖[1百万]共获得 786000 金币。",
+            "优惠成交正文按既定格式列实际24000手续费及786000含押金入账，不依赖百分数字面");
         var committed = coupon.Service.Buy(coupon.BuyerOwner, coupon.Buyer, discounted.Options);
         That(committed.Error == AuctionBuyError.None &&
-            coupon.QueryLong("SELECT gold FROM mailbox_messages WHERE delivery_key='auction:gold:" + couponListing + "'") == 776_000,
-            "提交后的卖方邮件按 3% 入账");
+            coupon.QueryLong("SELECT gold FROM mailbox_messages WHERE delivery_key='auction:gold:" + couponListing + "'") == 786_000,
+            "提交后的卖方邮件786000含3%税后776000及实收押金10000");
         That(coupon.QueryLong("SELECT state FROM auction_listings WHERE item_template_id=" + Equipment) == 0,
             "同库的普通装备挂牌没有被这笔金币成交改掉");
     }
@@ -171,10 +191,12 @@ internal static class AuctionGoldConsignTests
         public CharacterRepository Repository { get; }
         public AuctionService Service { get; }
         public Character Seller { get; set; }
-        public Character Buyer { get; }
+        public Character Buyer { get; set; }
+        public DfoServer.Game.Mailbox.MailboxService Mailbox { get; }
+        public ItemCatalog Catalog { get; }
         public long Now { get; } = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
-        public Fixture()
+        public Fixture(uint sellerGold = 1_000_000, byte buyerLevel = 95, uint buyerGold = 5_000_000, int buyerCera = 0, GoldLimitCatalog? goldLimits = null)
         {
             Directory.CreateDirectory(root);
             Path = System.IO.Path.Combine(root, "game.db");
@@ -182,10 +204,14 @@ internal static class AuctionGoldConsignTests
             BuyerOwner = Owners.Acquire("gold-buyer", () => { });
             Repository = new(Path);
             var catalog = new ItemCatalog(null!, null!, null!, 0);
+            Catalog = catalog;
             catalog.PrefillTemplates(Templates);
+            var limits = goldLimits ?? new GoldLimitCatalog("[gold limit from level]\n" + string.Join('\n',
+                Enumerable.Range(0, 100).Select(level => $"{level} {(level == 0 ? 0 : level < 60 ? 100_000 : 400_000_000)}")) + "\n[/gold limit from level]");
+            var pieces = new EpicPieceCatalog("[piece list]\n60000 70001\n[/piece list]");
+            Mailbox = new(Repository, catalog, limits, pieces);
             Service = new AuctionService(Repository, new AuctionCategoryResolver(catalog), catalog,
-                new EpicPieceCatalog("[piece list]\n60000 70001\n[/piece list]"),
-                AuctionPackets.ItemEntrySnapshot, AuctionPackets.ItemCoreFromEntry);
+                pieces, AuctionPackets.ItemEntrySnapshot, AuctionPackets.ItemCoreFromEntry, limits);
             Seller = Repository.Create(SellerOwner, new("GoldSeller", Room, null)
             {
                 Level = 95,
@@ -193,9 +219,13 @@ internal static class AuctionGoldConsignTests
                     new InventoryItem(0, new(InventoryListType.Main, 121), new ItemCore(GoldTicket, ItemKind.Material, 2)),
                     new InventoryItem(0, new(InventoryListType.Main, 122), new ItemCore(TokenCera, ItemKind.Material, 1)),
                     new InventoryItem(0, new(InventoryListType.Main, 27), new ItemCore(Equipment, ItemKind.Equipment, 999_999_998) { Attr = 2, Durability = 45 })
-                ), Gold: 1_000_000)
+                ), Gold: sellerGold)
             });
-            Buyer = Repository.Create(BuyerOwner, new("GoldBuyer", Room, null) { Level = 95, Inventory = new([], Gold: 5_000_000) });
+            Buyer = Repository.Create(BuyerOwner, new("GoldBuyer", Room, null) { Level = buyerLevel,
+                Inventory = new([], Gold: buyerGold) });
+            if (buyerCera != 0)
+                Buyer = Repository.CommitInventory(BuyerOwner, Buyer, new(Buyer.Inventory,
+                    CurrencyWallet.Set(Buyer.Inventory, CurrencyKind.Cera, buyerCera), "gm_currency", new(Buyer)));
             Repository.InsertListings([new(null, "装备机器人", Equipment, (byte)ItemKind.Equipment, 1,
                 AuctionPackets.ItemEntrySnapshot(new ItemCore(Equipment, ItemKind.Equipment, 999_999_998) { Attr = 2, Durability = 45 }),
                 16_000, 17_000, Now, Now + 86_400)]);

@@ -200,9 +200,9 @@ internal static class AuctionRegisterErrors
 /// 取消则把同一份条目逐字段读回核心，再交给既有系统邮件托管入口。
 /// 解码入口要额外接收**物品种类**：条目字节里没有 Kind 字段（挂牌表单独一列存它），因此由调用方传入。
 /// </summary>
-internal sealed class AuctionService(IAuctionListingStore store, AuctionCategoryResolver categories,
+internal sealed partial class AuctionService(IAuctionListingStore store, AuctionCategoryResolver categories,
     ItemCatalog items, EpicPieceCatalog pieces, Func<ItemCore, byte[]> itemEntrySnapshot,
-    Func<byte[], ItemKind, ItemCore> itemCoreSnapshot)
+    Func<byte[], ItemKind, ItemCore> itemCoreSnapshot, GoldLimitCatalog? goldLimits = null)
 {
     /// <summary>
     /// 客户端按每页固定 10 条计算总页数与翻页偏移，本批条数必须与它一致，
@@ -299,7 +299,7 @@ internal sealed class AuctionService(IAuctionListingStore store, AuctionCategory
             return AuctionAveragePrice.None;
         // 仓储没有聚合入口，这里复用同一套在售/未过期/模板过滤条件取全量匹配（见 IAuctionListingStore）。
         // 单价查询的条数天然受「同一模板在售件数」限制，与搜索一页 10 条无关。
-        var matches = store.LoadMatches(new(itemTemplateId, null), now);
+        var matches = store.LoadMatches(new(itemTemplateId, null, Gold: false), now);
         if (matches.IsDefaultOrEmpty)
             return AuctionAveragePrice.None;
         long sum = 0;
@@ -321,8 +321,13 @@ internal sealed class AuctionService(IAuctionListingStore store, AuctionCategory
     /// （key 兼作非零门，实现里夹到至少 1）、`:307-312`（`keyminprice`：无在售时回落到 `keyprice`）。
     /// **不写死价格表、不加随机扰动**：无在售时的价来自该模板自己的 PVF 字段。
     /// </summary>
-    public AuctionKeyPrice ResolveAverageKey(int itemTemplateId, long now)
+    public AuctionKeyPrice ResolveAverageKey(int itemTemplateId, long now, bool goldMarket = false)
     {
+        if (goldMarket && AuctionGoldTickets.TryGetByItemId(itemTemplateId, out var ticket))
+        {
+            int reference = checked(ticket.FaceGold / 1_000_000 * 200);
+            return new(0, 0, reference, reference, AuctionKeySource.GoldReference, null);
+        }
         var average = AveragePrice(itemTemplateId, now);
         var (floor, note) = ShopPriceFloor(itemTemplateId);
         // 有在售就如实回均价（不改写成商店价：列表显示的就是行情，均价必须与它同源）；
@@ -379,7 +384,7 @@ internal sealed class AuctionService(IAuctionListingStore store, AuctionCategory
         var kept = ImmutableArray.CreateBuilder<AuctionListing>(rows.Length);
         foreach (var row in rows)
         {
-            if (AuctionGoldTickets.IsTicket(row.ItemTemplateId) == gold)
+            if (gold ? row.IsGoldConsignment : row.IsEntityListing)
                 kept.Add(row);
         }
         return kept.ToImmutable();
@@ -424,6 +429,8 @@ internal sealed class AuctionService(IAuctionListingStore store, AuctionCategory
     /// </summary>
     public AuctionRegisterDecision PlanRegister(Character character, AuctionRegisterRequest request, long now)
     {
+        if (request.Leading == 1) return PlanRegisterGold(character, request, now);
+        if (request.Leading != 0) return AuctionRegisterDecision.Reject(AuctionRegisterError.InvalidRequest);
         if (request.ItemTemplateId <= 0 || request.ItemCount <= 0 || request.BuyoutPrice < -1)
             return AuctionRegisterDecision.Reject(AuctionRegisterError.InvalidRequest);
 
@@ -518,6 +525,10 @@ internal sealed class AuctionService(IAuctionListingStore store, AuctionCategory
         if (listing.State != AuctionListingState.Active)
             return AuctionCancelDecision.Reject(AuctionCancelError.AlreadyInactive,
                 $"挂牌 {listing.ListingId} 的 state={listing.State}（0 = 在售）");
+        if (request.Leading != (listing.IsGoldConsignment ? 1 : 0))
+            return AuctionCancelDecision.Reject(AuctionCancelError.InvalidRequest);
+        if (listing.IsGoldConsignment) return PlanCancelGold(character, listing, now);
+        if (!listing.IsEntityListing) return AuctionCancelDecision.Reject(AuctionCancelError.Unavailable);
         ItemTemplate template;
         try
         {
@@ -650,6 +661,8 @@ internal sealed class AuctionService(IAuctionListingStore store, AuctionCategory
     /// </summary>
     public AuctionBuyDecision PlanBuy(Character buyer, AuctionListing? listing, AuctionBuyRequest request, long now)
     {
+        if (request.Leading != 0 || listing is { IsEntityListing: false })
+            return AuctionBuyDecision.Reject(AuctionBuyError.InvalidRequest, "普通入口仅处理实体和金币价格");
         if (request.ListingId <= 0 || request.Amount <= 0)
             return AuctionBuyDecision.Reject(AuctionBuyError.InvalidRequest, $"挂牌 id {request.ListingId}、金额 {request.Amount}");
         if (listing is null)
@@ -783,6 +796,8 @@ internal sealed class AuctionService(IAuctionListingStore store, AuctionCategory
     /// </summary>
     public AuctionBuyDecision PlanBuyApiece(Character buyer, AuctionListing? listing, AuctionBuyApieceRequest request, long now)
     {
+        if (listing is { IsEntityListing: false })
+            return AuctionBuyDecision.Reject(AuctionBuyError.InvalidRequest, "拆购入口不处理余额本金");
         if (request.ListingId <= 0 || request.Amount <= 0 || request.Count <= 0)
             return AuctionBuyDecision.Reject(AuctionBuyError.InvalidRequest,
                 $"挂牌 id {request.ListingId}、金额 {request.Amount}、数量 {request.Count}");
@@ -971,6 +986,20 @@ internal sealed class AuctionService(IAuctionListingStore store, AuctionCategory
         var skipped = ImmutableArray.CreateBuilder<string>();
         foreach (var listing in expired)
         {
+            if (listing.IsGoldConsignment)
+            {
+                if (TryGoldPrincipal(listing, out long principal) && listing.DepositGold >= 0)
+                    rows.Add(new(listing.ListingId, listing.ItemTemplateId,
+                        GoldPrincipalMail(ReturnKey(listing.ListingId), seller, principal + listing.DepositGold, now))
+                        { Source = listing with { ItemEntry = listing.ItemEntry.ToArray() } });
+                else skipped.Add($"挂牌 {listing.ListingId}：本金来源或押金不可用");
+                continue;
+            }
+            if (!listing.IsEntityListing)
+            {
+                skipped.Add($"挂牌 {listing.ListingId}：未知来源和价格币种");
+                continue;
+            }
             ItemTemplate template;
             try
             {
@@ -1008,7 +1037,7 @@ internal sealed class AuctionService(IAuctionListingStore store, AuctionCategory
                 new AuctionCustodyMail(ReturnKey(listing.ListingId), seller.Id, Required: true, SystemSender, text,
                     checked((uint)listing.DepositGold),
                     [InventoryRewardGrantService.CreateItem(template, new(InventoryListType.Main, 0), core)],
-                    now, null)));
+                    now, null)) { Source = listing with { ItemEntry = listing.ItemEntry.ToArray() } });
         }
         return new AuctionExpiryPlan(seller.Id, rows.ToImmutable(), skipped.ToImmutable(), now);
     }

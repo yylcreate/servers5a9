@@ -9,10 +9,14 @@ internal static class TcpRegressionTests
     [
         ("auction-buy-mail", (_, _, _) =>
         {
-            AuctionBuyTests.Run();
-            AuctionDepositTests.Run();
-            AuctionCancelTests.Run();
-            AuctionCommitTests.Run();
+            AuctionReplyTests.Run();
+            StackableTradeTests.RunCore();
+            return Task.CompletedTask;
+        }),
+        ("auction-gold-gm", (_, _, resources) =>
+        {
+            AuctionGoldConsignTests.RunGoldCapGmRegression(new Game.Characters.CharacterProgressReset(
+                resources.Characters, resources.Learning, resources.Growth));
             return Task.CompletedTask;
         }),
         ("revised-beast", RevisedBeastTcpTests.RunAsync),
@@ -833,6 +837,7 @@ internal static class TcpRegressionTests
     static readonly HashSet<string> TargetedOnly = new(StringComparer.Ordinal)
     {
         "auction-buy-mail",
+        "auction-gold-gm",
         "otherverse-drop-rules",
         "week-dungeon-rewards",
         "rift-daily-rules", "particular-hell-entry", "alternative-hell-tickets",

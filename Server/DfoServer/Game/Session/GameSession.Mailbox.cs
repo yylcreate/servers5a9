@@ -11,7 +11,7 @@ internal sealed partial class GameSession
     {
         if (Selected is null || !initializing && (!Ready || Phase != SessionPhase.Town))
             throw new InvalidDataException("邮件查询不在当前选角阶段");
-        return (service.Open(owner, Selected.Id, DateTimeOffset.UtcNow), new MailboxReceipt(Selected, owner.Generation, SelectionEpoch));
+        return (service.Open(owner, Selected, DateTimeOffset.UtcNow), new MailboxReceipt(Selected, owner.Generation, SelectionEpoch));
     });
 
     public MailboxResult SendMail(MailboxService service, MailboxSendRequest request)
@@ -87,9 +87,10 @@ internal sealed partial class GameSession
             } : null };
     }
 
-    public bool CanPublishMailbox(MailboxReceipt receipt, bool initializing = false) => owner.Execute(() =>
+    public bool CanPublishMailbox(MailboxReceipt receipt, bool initializing = false, bool requireSnapshot = false) => owner.Execute(() =>
         (initializing ? !Ready && Phase == SessionPhase.Unselected : Ready && Phase == SessionPhase.Town) &&
-        receipt.Generation == owner.Generation && SelectionEpoch == receipt.SelectionEpoch && Selected?.Id == receipt.Character.Id);
+        receipt.Generation == owner.Generation && SelectionEpoch == receipt.SelectionEpoch && Selected?.Id == receipt.Character.Id &&
+        (!requireSnapshot || ReferenceEquals(Selected, receipt.Character)));
 
     // 新邮件提示只绑定当前在线角色；列表和邮件操作仍由城镇发布门约束。
     public bool CanPublishMailboxAlarm(MailboxReceipt receipt) => owner.Execute(() =>

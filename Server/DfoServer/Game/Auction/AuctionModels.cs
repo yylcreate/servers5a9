@@ -1044,7 +1044,7 @@ internal sealed class AuctionCategoryResolver(ItemCatalog items)
     /// </summary>
     public AuctionSearchPlan Build(AuctionSearchRequest request, long? excludeSellerCharacterId, bool goldWindow = false)
     {
-        bool gold = goldWindow || AuctionGoldTickets.IsCategory(request.CategoryId);
+        bool gold = goldWindow;
         if (gold)
         {
             var category = AuctionGoldTickets.IsCategory(request.CategoryId)
@@ -1057,6 +1057,16 @@ internal sealed class AuctionCategoryResolver(ItemCatalog items)
             return new(new(template, excludeSellerCharacterId, Gold: true, ItemTemplateIds: request.ItemTemplateIds), category, null, 0, 0);
         }
         var normal = Resolve(request.CategoryId);
+        if (normal.Status == AuctionCategoryStatus.Gold)
+        {
+            // 分类只限定金币券范围，不能覆盖指定模板；多候选仍沿用优先于单模板的搜索合同。
+            var templates = request.ItemTemplateIds.IsDefault
+                ? request.ItemTemplateId is int template
+                    ? (AuctionGoldTickets.IsTicket(template) ? ImmutableArray.Create(template) : ImmutableArray<int>.Empty)
+                    : AuctionGoldTickets.All.Select(ticket => ticket.ItemId).ToImmutableArray()
+                : request.ItemTemplateIds.Where(AuctionGoldTickets.IsTicket).ToImmutableArray();
+            return new(new(null, excludeSellerCharacterId, Gold: false, ItemTemplateIds: templates), normal, null, 0, 0);
+        }
         if (normal.Status != AuctionCategoryStatus.Mapped)
             return new(new(request.ItemTemplateId, excludeSellerCharacterId, Gold: false, ItemTemplateIds: request.ItemTemplateIds), normal, null, 0, 0);
         var dimensions = normal.Dimensions;
@@ -1240,6 +1250,10 @@ internal sealed record AuctionListing(
     /// 不是按常量退：本列出现之前上架的历史行为 0，没交过就不退，绝不凭空造钱。
     /// </summary>
     public int DepositGold { get; init; }
+    public AuctionCustodySource CustodySource { get; init; }
+    public AuctionPriceCurrency PriceCurrency { get; init; }
+    public bool IsGoldConsignment => CustodySource == AuctionCustodySource.GoldBalance && PriceCurrency == AuctionPriceCurrency.Cera;
+    public bool IsEntityListing => CustodySource == AuctionCustodySource.Entity && PriceCurrency == AuctionPriceCurrency.Gold;
 }
 
 /// <summary>
@@ -1272,6 +1286,10 @@ internal static class AuctionListingState
     public const int Expired = 3;
 }
 
+// 历史行的零值组合保留实体和金币价格，不能按模板反推来源或迁移价格。
+internal enum AuctionCustodySource { Entity = 0, GoldBalance = 1 }
+internal enum AuctionPriceCurrency { Gold = 0, Cera = 1 }
+
 /// <summary>
 /// 某个物品模板的当前在售均价（CMD 182 均价查询的数据来源）。
 /// <see cref="Average"/> 是整件均价（向下取整），<see cref="Count"/> 是参与统计的在售挂牌数：
@@ -1286,6 +1304,7 @@ internal readonly record struct AuctionAveragePrice(int Average, int Count)
 /// <summary>CMD 182 应答里 <c>key</c> 字段的取值来源，逐次记进日志便于事后分辨「这个价是哪来的」。</summary>
 internal enum AuctionKeySource
 {
+    GoldReference,
     /// <summary>有在售挂牌：key = 在售均价。</summary>
     Listings,
 
@@ -1331,6 +1350,8 @@ internal sealed record AuctionListingDraft(
     /// 开发种子与历史数据保持 0 —— 到期结算只退这一行真正收过的金额（见 <see cref="AuctionListing.DepositGold"/>）。
     /// </summary>
     public int DepositGold { get; init; }
+    public AuctionCustodySource CustodySource { get; init; }
+    public AuctionPriceCurrency PriceCurrency { get; init; }
 }
 
 /// <summary>

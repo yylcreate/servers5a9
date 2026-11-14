@@ -55,7 +55,7 @@ internal static class BattlePassUndefeatedSongMailResourceTests
                 var delivery = service.Deliver(new MailboxDelivery(key, recipient, "系统", "材料附件", 0,
                     [new(0, new(InventoryListType.Main, 0), InventoryRewardGrantService.Create(template, count))], now.ToUnixTimeSeconds()));
                 That(delivery.Accepted, "原邮件真实投递成功");
-                return service.Open(owner, recipient.Id, now).Entries.Single(row => row.Id == delivery.MailId).Attachments.Single().ClaimId;
+                return service.Open(owner, session.Selected!, now).Entries.Single(row => row.Id == delivery.MailId).Attachments.Single().ClaimId;
             }
             uint first = Deliver(25, "song-mail-first");
             uint second = Deliver(15, "song-mail-second");
