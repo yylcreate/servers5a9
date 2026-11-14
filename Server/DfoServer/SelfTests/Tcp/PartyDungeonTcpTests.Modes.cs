@@ -330,7 +330,7 @@ internal static partial class PartyDungeonTcpTests
             int tickets=0,bool withoutHellQuest=false,int stones=0,
             IReadOnlyList<DfoServer.Game.Inventory.Services.InventoryReward>? rewards=null,
             IReadOnlyList<DfoServer.Game.Inventory.Services.InventoryReward>? leaderRewards=null, byte[]? memberJobs=null,
-            ushort? leaderTerrainQuest=null)
+            ushort? leaderTerrainQuest=null, DateTimeOffset? rewardNow=null)
         {
             this.fixture=fixture;
             Peers=new TcpPeer[count];
@@ -360,8 +360,10 @@ internal static partial class PartyDungeonTcpTests
                 if (memberRewards is not null)
                 {
                     var items = resources.ItemResources;
-                    var grants = new DfoServer.Game.Inventory.Services.InventoryService(items.Items, items.GoldLimits, items.EpicPieces);
-                    role = DfoServer.Game.Inventory.Services.InventoryService.Commit(repo, owner, role, grants.Grant(role, memberRewards));
+                    var grant = DfoServer.Game.Inventory.Services.InventoryRewardGrantService.TryGrantBatch(role, memberRewards,
+                        items.Items, items.GoldLimits, items.EpicPieces, utcNow: rewardNow);
+                    That(grant.Accepted, "组队TCP夹具必须成功发放真实门票及材料");
+                    role = DfoServer.Game.Inventory.Services.InventoryService.Commit(repo, owner, role, grant);
                 }
                 Peers[i]=TcpPeer.Open(fixture,account); Peers[i].Select(role.Slot,prepared:true,resumeTown:true,room:false);
             }

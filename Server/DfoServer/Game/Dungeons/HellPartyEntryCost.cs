@@ -26,12 +26,12 @@ internal static class HellPartyEntryCost
     }
 
     public static (HellPartyTicket? Ticket, InventoryPlan? Plan) OrdinaryPass(InventorySnapshot inventory,
-        IReadOnlyList<OrdinaryHellPassCost> passes, EpicPieceCatalog pieces, DateTimeOffset utcNow)
+        IReadOnlyList<OrdinaryHellPassCost> passes, int worldMapId, EpicPieceCatalog pieces, DateTimeOffset utcNow)
     {
         var candidates = inventory.Items.Where(item => item.Position.List == InventoryListType.Main &&
             item.Core.EquipmentLockId == 0 && !item.Core.IsExpired(utcNow.ToUnixTimeSeconds()))
             .OrderBy(item => item.Position.Index).Select(item => passes.FirstOrDefault(row => row.ItemId == item.Core.ItemId))
-            .OfType<OrdinaryHellPassCost>().Distinct();
+            .OfType<OrdinaryHellPassCost>().Where(row => row.AllowsWorldMap(worldMapId)).Distinct();
         foreach (var candidate in candidates)
         {
             var pass = Plan(inventory, [candidate.ItemId], candidate.Count, pieces, utcNow);
