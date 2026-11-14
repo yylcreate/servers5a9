@@ -28,7 +28,8 @@ internal static class ParticularHellEntryTests
             !definition.IsCosmoDungeon && !definition.IsInfernoDungeon,
             "真实316是独立魔界裂缝，未声明可绕开普通入场计次的深渊派对路线");
         That(incounts.Find(316) is { CountKey: 316, Limit: 3, HasCountNotification: false } &&
-            definition.RequiredItem is { Count: > 0, Flag: not 0 }, "真实魔界316三次额度与消耗型材料合同存在");
+            definition.RequiredItem is { ItemId: 10158964, Count: 2, Flag: 1 } && definition.OrdinaryEntryTicket is null,
+            "真实316三次额度、精炼石费用和无额外EntryItem合同存在");
         var required = definition.RequiredItem!;
         var (done, position) = DungeonEntryCostTests.Selection(towns, 316);
         done.UnionWith(quests.All.Select(quest => quest.Id));
@@ -36,7 +37,7 @@ internal static class ParticularHellEntryTests
             (byte)Enumerable.Range(0, 5).First(value => definition.AllowsDifficulty((byte)value, false));
         var clock = new Clock(new DateTimeOffset(2026, 11, 10, 5, 59, 0, TimeSpan.FromHours(8)));
         using var f = new QuestSceneTests.Fixture(towns, characters, skills, growth, quests, false, 95, [.. done],
-            position: position, items: [(required.ItemId, checked(required.Count * 5))], incounts: incounts, timeProvider: clock);
+            position: position, items: [(required.ItemId, checked(required.Count * 5)), (10161611, 2)], incounts: incounts, timeProvider: clock);
         var before = f.Read();
         That(f.Session.CaptureParticularHellCount() is { Total: 3, Used: 0 } && f.Session.BeginDungeonSelection() is not null,
             "新角色真实选图前显示3/3");
@@ -56,8 +57,9 @@ internal static class ParticularHellEntryTests
             if (used > 1) That(f.Session.BeginDungeonSelection() is not null, "退出后沿原选图入口重新准备");
             var entered = Enter(f.Session);
             That(entered is { ChannelConsumedSlots.IsEmpty: false } && f.Session.CaptureParticularHellCount() is { } view &&
-                view.Total == 3 && view.Used == used && Materials(f.Read()) == required.Count * (5 - used),
-                "每次正式入场原事务扣一次材料与角色次数，返回真实材料槽及已用次数");
+                view.Total == 3 && view.Used == used && Materials(f.Read()) == required.Count * (5 - Math.Max(0, (int)used - 2)) &&
+                f.Read().Inventory.Items.Where(item => item.Core.ItemId == 10161611).Sum(item => item.Core.Count) == Math.Max(0, 2 - (int)used),
+                "前两次优先结晶、耗尽才回退精炼石，每次同事务扣一次角色次数");
             var after = f.Read();
             That(Enter(f.Session) is null && QuestCompletionRepositoryTests.Same(after, f.Read()) &&
                 f.Session.CaptureParticularHellCount()!.Used == used, "重复入场不重扣材料/次数");
@@ -67,8 +69,8 @@ internal static class ParticularHellEntryTests
         That(f.Session.BeginDungeonSelection() is not null, "用尽次数仍可打开选图查看真实剩余");
         var exhausted = f.Read();
         That(Enter(f.Session) is null && f.Session.LastFormalDungeonRejection == "dungeon-incount-exhausted" &&
-            QuestCompletionRepositoryTests.Same(exhausted, f.Read()) && Materials(exhausted) == required.Count * 2,
-            "尚有两份材料时第4次仍拒绝，不扣材料、不推进疲劳及尝试号");
+            QuestCompletionRepositoryTests.Same(exhausted, f.Read()) && Materials(exhausted) == required.Count * 4,
+            "尚有精炼石时第4次仍拒绝，不扣材料、不推进疲劳及尝试号");
         var stale = f.Session.CaptureParticularHellCount()!;
         var second = f.Repository.Create(f.Owner, new NewCharacter("RiftSecond", position, position)
         { Level = 95, AcceptedStoryLevel = 95, CompletedQuests = [.. done], Skills = before.Skills, InitialLearning = before.Learning });
@@ -87,7 +89,7 @@ internal static class ParticularHellEntryTests
             That(resumed.CaptureParticularHellCount() is { Total: 3, Used: 0 } && !resumed.CanPublishParticularHellCount(previousDay),
                 "UTC+8 06:00同角色恢复3/3，昨日通知不能跨界发布");
             That(resumed.BeginDungeonSelection() is not null && Enter(resumed) is not null &&
-                resumed.CaptureParticularHellCount() is { Used: 1 } && Materials(f.Read()) == required.Count,
+                resumed.CaptureParticularHellCount() is { Used: 1 } && Materials(f.Read()) == required.Count * 3,
                 "新业务日可再次入场，仅扣新日一次次数与一份材料");
         }
         finally { resumed.End(); }

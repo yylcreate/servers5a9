@@ -438,6 +438,17 @@ internal static class TcpRegressionTests
             return Task.CompletedTask;
         }),
         ("particular-hell-socket", FormalDungeonTcpTests.RunParticularHellAsync),
+        ("alternative-hell-tickets", (_, _, resources) =>
+        {
+            HellPartyEntryTests.RunCore();
+            DungeonEntryCostTests.RunCore();
+            HellPartyEntryTests.RunOrdinaryPass(resources.Towns, resources.Archive, resources.Characters,
+                resources.ItemResources, resources.Quests, resources.Learning);
+            ParticularHellEntryTests.Run(resources.Towns, resources.Archive, resources.Characters,
+                resources.ItemResources, resources.Quests, resources.Learning);
+            return Task.CompletedTask;
+        }),
+        ("alternative-hell-socket", FormalDungeonTcpTests.RunScopedHellPassAsync),
         ("sleepy-hollow-socket", FormalDungeonTcpTests.RunSleepyHollowAsync),
         ("week-dungeon-rewards", (_, _, resources) =>
         {
@@ -815,7 +826,7 @@ internal static class TcpRegressionTests
         "auction-buy-mail",
         "otherverse-drop-rules",
         "week-dungeon-rewards",
-        "rift-daily-rules", "particular-hell-entry",
+        "rift-daily-rules", "particular-hell-entry", "alternative-hell-tickets",
         "tayberrs-settlement",
         "champion-policy", "epic-road-admission",
         "fiendwar-reward-rules",
