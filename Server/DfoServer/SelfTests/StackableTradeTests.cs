@@ -73,7 +73,7 @@ internal static class StackableTradeTests
         f.Sql("DROP TRIGGER fail_card_mail");
         var sent = f.Mail.Send(f.FirstOwner, sender, plan!);
         That(sent.Accepted && sent.Character!.Inventory.Items.Single().Core.Extension120 == 0, "真实寄送提交源余堆未绑定");
-        var message = f.Mail.Open(f.SecondOwner, f.Second.Id, f.Now).Entries.Single();
+        var message = f.Mail.Open(f.SecondOwner, f.Second, f.Now).Entries.Single();
         That(message.Attachments.Single().Item.Core.Extension120 == 0x51, "托管附件持久保存已交易状态");
         That(f.Mail.PlanClaim(f.SecondOwner, f.Second, [message.Id], f.Now, out var claim) == MailboxError.None,
             "实际托管卡片可领取");
@@ -139,7 +139,7 @@ internal static class StackableTradeTests
             "成交失败保留挂牌、交易状态与买方余额");
         f.Sql("DROP TRIGGER fail_card_auction");
         var bought = f.Auction.Buy(f.SecondOwner, f.Second, plan);
-        var message = f.Mail.Open(f.SecondOwner, f.Second.Id, f.Now).Entries.Single();
+        var message = f.Mail.Open(f.SecondOwner, bought.Character!, f.Now).Entries.Single();
         That(bought.Error == AuctionBuyError.None && message.Attachments.Single().Item.Core == core with { Extension120 = 0x51 },
             "实际成交托管保存账号绑定状态");
         That(f.Auction.Buy(f.SecondOwner, bought.Character!, plan).Error == AuctionBuyError.RaceLost,

@@ -18,6 +18,8 @@ namespace DfoServer.Game.Auction;
 internal sealed record AuctionExpiryRow(int ListingId, int ItemTemplateId, AuctionCustodyMail Mail)
 {
     public bool Delivered { get; init; }
+    // 提交前复验全部来源内容，旧数量或旧来源不得退款。
+    public AuctionListing? Source { get; init; }
 
     /// <summary>结算结果说明（投递成功的记 `mail_id=`，被跳过的记原因）。</summary>
     public string? Note { get; init; }
