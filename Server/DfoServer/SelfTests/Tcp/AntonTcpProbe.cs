@@ -854,7 +854,6 @@ internal static partial class AntonTcpProbe
         Directory.CreateDirectory(options.DataDirectory);
         File.WriteAllText(Path.Combine(options.DataDirectory, "raid-start.json"),
             """{"StartMinimumOverride":1,"AntonFormalEntryEnabled":true,"AntonPhaseProgressEnabled":true}""");
-        File.WriteAllText(Path.Combine(options.DataDirectory, "pc-room.json"), """{"enabled":false}""");
         using var locker = new FileStream(Path.Combine(options.DataDirectory, "server.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         using var archive = PvfArchive.Open(options.PvfPath);
         var towns = TownCatalog.Load(archive);

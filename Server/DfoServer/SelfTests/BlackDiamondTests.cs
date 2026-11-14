@@ -11,6 +11,7 @@ using DfoServer.Network.Builders;
 using DfoServer.Persistence;
 using DfoServer.Development;
 using DfoServer.Game.Settings;
+using DfoServer.Infrastructure;
 using Microsoft.Data.Sqlite;
 using static DfoServer.Testing.TestCheck;
 
@@ -24,6 +25,7 @@ internal static class BlackDiamondTests
         Appearance();
         Fatigue();
         Stamina();
+        PremiumPcRoomDefault();
         Repository();
         Console.WriteLine($"PASS {Count - before} 黑钻外观、疲劳、虚弱及持久化断言");
     }
@@ -316,5 +318,33 @@ internal static class BlackDiamondTests
         foreach (var phase in new[] { SinglePlayerDungeonPhase.Loading,SinglePlayerDungeonPhase.Settlement })
             That(ReferenceEquals(StaminaRecoveryService.ApplyDungeonRetreat(weak,entry,phase,now),weak.Inventory),
                 "加载及已结算退出保持原资产，不新增或清除虚弱");
+    }
+
+    static void PremiumPcRoomDefault()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "s5a9-pcroom-default-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            string file = Path.Combine(root, "pc-room.json");
+            That(!ServerRuntime.PremiumPcRoomDefault(root), "缺省数据目录无 pc-room.json 时全局网吧身份默认关闭");
+            File.WriteAllText(file, "{}");
+            That(!ServerRuntime.PremiumPcRoomDefault(root), "未声明 enabled=true 的空对象保持默认关闭");
+            File.WriteAllText(file, "{\"enabled\":false}");
+            That(!ServerRuntime.PremiumPcRoomDefault(root), "显式 enabled=false 时全局网吧身份保持关闭");
+            File.WriteAllText(file, "{\"enabled\":\"true\"}");
+            That(!ServerRuntime.PremiumPcRoomDefault(root), "非布尔 true 不得视为启用网吧身份");
+            File.WriteAllText(file, "{\"enabled\":true}");
+            That(ServerRuntime.PremiumPcRoomDefault(root), "显式 enabled=true 时全局网吧身份默认开启");
+            File.WriteAllText(file, "{bad");
+            Reject<InvalidDataException>(() => ServerRuntime.PremiumPcRoomDefault(root), "损坏 JSON 仍拒绝启动");
+            File.WriteAllText(file, "[]");
+            Reject<InvalidDataException>(() => ServerRuntime.PremiumPcRoomDefault(root), "非对象 JSON 仍拒绝启动");
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
     }
 }
