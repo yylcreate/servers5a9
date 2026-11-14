@@ -26,9 +26,12 @@ internal static partial class PartyDungeonTcpTests
         string before = fixture.Snapshot();
         group.Peers[0].Send(16, Coop.Selection(316, 0, difficulty));
         var rejected = group.All();
-        That(rejected[0].Any(packet => packet is { Kind: 1, Opcode: 16, Body: [0, 246, 0, 0] }) &&
-            rejected.All(rows => rows.All(packet => packet.Opcode is not (28 or 29))) && fixture.Snapshot() == before,
-            "316队员次数已满时整队拒绝，未给队长扣材料、疲劳、次数或尝试号");
+        That(rejected[0].Any(packet => packet is { Kind: 1, Opcode: 16, Body: [0, 246, 0, 1] }),
+            "316队员次数已满时整队拒绝并指明失败队员槽1");
+        That(rejected.All(rows => rows.All(packet => packet.Opcode is not (28 or 29))),
+            "316队员次数已满时不向全队发布副本入场包");
+        That(fixture.Snapshot() == before,
+            "316队员次数已满时未给队长扣材料、疲劳、次数或尝试号");
         fixture.Sql("UPDATE character_dungeon_incount SET daily_used=1 WHERE character_id=$p0 AND dungeon=316", group.Peers[1].Id);
         group.Peers[0].Send(16, Coop.Selection(316, 0, difficulty));
         var entry = group.All(); group.ReadEntry(entry); Counts(entry, 2, 4);
