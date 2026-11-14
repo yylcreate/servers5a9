@@ -8,6 +8,8 @@ internal sealed record ServerEventDefinition(ushort Id, string Name, string Purp
 {
     public static ImmutableArray<ServerEventDefinition> Registered { get; } =
     [
+        new(PumpkinballAmplifierPolicy.EventId, "南瓜球的新商机", "显示黑市奇怪的增幅器，开放权能碎片兑换与专用增幅。",
+            "专用材料沿资源概率、费用及失败规则；关闭阻止新兑换和机器增幅，保留已有材料和装备。", true, "默认开启，之后保留设置"),
         new(64, "黄金卡牌双倍物品奖励", "通关后的付费黄金卡牌获得双份物品奖励。",
             "只影响之后生成的付费黄金卡牌奖励；不改变普通翻牌、金币或地下城爆率。", true, "默认开启，之后保留设置"),
         new(266, "积分商城", "显示积分商城，并允许按真实商品价格兑换。",

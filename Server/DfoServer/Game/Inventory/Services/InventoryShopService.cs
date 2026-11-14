@@ -20,6 +20,9 @@ internal sealed class InventoryShopService(ItemCatalog catalog, NpcShopCatalog s
         InventoryEventPrecondition? requiredEvent = null)
     {
         receipt = null;
+        if (request.ShopId == PumpkinballAmplifierPolicy.ShopId &&
+            (request.NpcId != PumpkinballAmplifierPolicy.NpcId || !PumpkinballAmplifierPolicy.Matches(requiredEvent)))
+            return InventoryResult.Reject(17);
         if (Strongway2019ShopRules.Handles(request.ShopId) &&
             (requiredEvent is null || requiredEvent.Schedule.EventId != ServerEventService.Strongway2019Id || !requiredEvent.Matches(requiredEvent.Schedule)))
             return InventoryResult.Reject(17);

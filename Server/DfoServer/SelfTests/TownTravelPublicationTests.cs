@@ -279,11 +279,11 @@ internal static class TownTravelPublicationTests
             using var expected = new MemoryStream();
             using (var writer = new BinaryWriter(expected, System.Text.Encoding.UTF8, leaveOpen: true))
             {
-                ushort[] ids = active ? [2037, 2378, 2395, 333, 2514, 2532, 266, 2520] : [2037, 2378, 2395, 333, 2514, 2532, 266];
+                ushort[] ids = active ? [2037, 2378, 2395, 333, 2522, 2514, 2532, 266, 2520] : [2037, 2378, 2395, 333, 2522, 2514, 2532, 266];
                 writer.Write(checked((ushort)ids.Length));
                 foreach (ushort id in ids) { writer.Write(id); writer.Write(1u); writer.Write(0u); writer.Write(0u); writer.Write((byte)0); }
-                writer.Write((byte)(active ? 4 : 3));
-                foreach (ushort id in active ? new ushort[] { 2037, 2395, 2514, 2520 } : new ushort[] { 2037, 2395, 2514 })
+                writer.Write((byte)(active ? 5 : 4));
+                foreach (ushort id in active ? new ushort[] { 2037, 2522, 2395, 2514, 2520 } : new ushort[] { 2037, 2522, 2395, 2514 })
                 {
                     writer.Write(id);
                     uint first = id == 2037 ? 8u : id == 2520 ? battlePassEnd : 0u;
@@ -291,7 +291,7 @@ internal static class TownTravelPublicationTests
                 }
             }
             TestCheck.That(zlib.ReadByte() == -1 && bounded.AsSpan(0, size).SequenceEqual(expected.ToArray()),
-                "独立完整108逐字节保留原目录及原24个active数值，活动期另含2520季末时间及11个零值");
+                "独立完整108逐字节保留原目录及原24个active数值，含2522的12个零值及活动期2520季末时间和11个零值");
         }
     }
 

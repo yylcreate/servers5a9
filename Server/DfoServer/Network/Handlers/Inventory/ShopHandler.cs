@@ -256,6 +256,10 @@ internal sealed class ShopHandler(InventoryShopService shop, InventoryCashShopSe
         MarriageRecord? marriage = null;
         InventoryResult result;
         if (context.Activity?.BlocksTownActions == true) result = InventoryResult.Reject(17);
+        else if (request.ShopId == PumpkinballAmplifierPolicy.ShopId)
+            result = serverEvents is null ? InventoryResult.Reject(17) :
+                context.Session.PlanAndCommitPumpkinballInventory(serverEvents,
+                    (character, required) => shop.Buy(character, request, out receipt, requiredEvent: required), 17);
         else if (request.ShopId == EndlessAdventurePolicy.ShopId || request.NpcId == EndlessAdventurePolicy.NpcId ||
             request.ItemId is >= 490011735 and <= 490011739)
             result = context.Session.BuyEndlessAdventure(request, shop, out receipt);

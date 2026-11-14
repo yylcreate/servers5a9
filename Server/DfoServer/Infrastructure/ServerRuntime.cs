@@ -1001,7 +1001,7 @@ internal static class ServerRuntime
                 amplification: new InventoryAmplifyUpgradeService(itemResources.Items, itemResources.AmplifyUpgrades, itemResources.Enhancements,
                     itemResources.Disjoint, itemResources.GoldLimits, itemResources.EpicPieces, clock: clock,
                     consumables: itemResources.RecoveryConsumables)), inventoryProjection, log,
-                guildNpcBenefitService, upgradeAnnouncements),
+                guildNpcBenefitService, upgradeAnnouncements, events),
             new AmplificationHandler(new InventoryAmplificationService(itemResources.Items, itemResources.Amplifications,
                 itemResources.Enhancements, clock), inventoryProjection, log),
             new CreatureSkinHandler(skinService, inventoryProjection, log),
