@@ -1208,7 +1208,7 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
     /// <summary>
     /// CMD 184 `AUCTION_REGIST_CANCEL`（取消上架）。请求体布局与实测样本见
     /// <see cref="AuctionCancelRequest"/>；业务规则在 <see cref="AuctionService.PlanCancel"/>，
-    /// 事务在 <see cref="AuctionService.Cancel"/>（道具还回背包 + 挂牌置为已下架 + 审计同一事务）。
+    /// 事务在 <see cref="AuctionService.Cancel"/>（返物托管邮件 + 挂牌置为已下架 + 审计同一事务）。
     ///
     /// **失败一律回白名单码**（与 183 同一张表，见 <see cref="AuctionCancelErrors"/>）：
     /// 客户端把未知 errcode 当成成功，界面就会假装取消成功而挂牌还在。
@@ -1284,7 +1284,7 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
             return CommandResult.Handled;
         }
         var plan = decision.Options;
-        // 提交：道具还回背包 + 挂牌置为已下架 + 背包审计同事务；提交成功后由会话安装快照并给出回执。
+        // 提交：返物托管邮件 + 挂牌置为已下架同事务；成功后安装复核快照，不产生库存回执。
         // 写库失败照旧向上抛（协议层按既有约定处理），这里不吞异常。
         var commit = context.Session.CancelListing(auctions, character, plan);
         if (commit.Listing.Character is null)
@@ -1309,17 +1309,15 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
             // [5..8] 是辅助字段（推断为到期时间）：与库里那一行是否一致只作证据记录，不参与定位。
             RequestExpiresAtUnix = request.ExpiresAtUnix,
             ExpiresEchoMatches = plan.ExpiresAtUnix == request.ExpiresAtUnix,
-            // 还回背包的落点：日志里能直接看出「回到哪个槽 / 是不是并进了原来的堆」。
-            ReturnedSlots = plan.Inventory.ChangedSlots.Select(slot => new { List = (byte)slot.List, slot.Index }).ToArray(),
+            commit.Listing.MailId,
+            DeliveryKey = plan.Mail.Key,
             // 保证金**不退**（用户口径：取消上架不退，不然不叫保证金）：钱在挂牌阶段已经扣走，
             // 这条路径不产生任何退款，这里只把结论记进日志，便于与「到期退还」对照。
             Deposit = "forfeited",
             DepositGold = AuctionService.ListingDepositGold
         });
         await context.Reply(CmdPacketType.AUCTION_REGIST_CANCEL, AuctionPackets.CancelSuccess(), "auction_cancel");
-        // 取消是「道具回到背包」：常规差量即可覆盖新增/并入的槽位，不需要整列重建（与上架的差别见会话入口注释）。
-        if (commit.Inventory is { } change)
-            await inventory.RefreshAsync(context, change);
+        context.Session.NotifyMailbox(commit.Listing.Character!.Id);
         return CommandResult.Handled;
     }
 }

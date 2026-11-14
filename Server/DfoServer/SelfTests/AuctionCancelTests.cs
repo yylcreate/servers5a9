@@ -5,6 +5,7 @@ using DfoServer.Game.Auction;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Inventory.Models;
 using DfoServer.Game.Inventory.Services;
+using DfoServer.Game.Mailbox;
 using DfoServer.GameWorld.Items;
 using DfoServer.Network.Builders;
 using DfoServer.Persistence;
@@ -14,16 +15,16 @@ namespace DfoServer;
 
 /// <summary>
 /// CMD 184 `AUCTION_REGIST_CANCEL`（取消上架）：请求解析、应答字节、业务校验、**同事务**提交与回滚，
-/// 以及「挂牌保存的条目快照 → 物品核心」的往返一致性（道具要原样回到背包，靠的就是它）。
+/// 以及挂牌条目快照到托管核心的往返一致性。
 ///
 /// 五组：
 ///   1. <see cref="Parsing"/>：实测样本逐字段、长度不足 9B 逐个长度拒绝、尾部字节容错；
 ///   2. <see cref="Wire"/>：`flag + mode(0)` 成功、`flag + errcode` 失败、白名单外的码拒发，
 ///      以及「每个领域错误都能映射到白名单码」；
 ///   3. <see cref="Snapshot"/>：`ItemEntrySnapshot` ↔ `ItemCoreFromEntry` 对全字段核心往返相等（字节级也相等）；
-///   4. <see cref="Commit"/>：取消成功后 **state=2 + 道具回背包 + 审计** 同一事务、在售口径立即消失、
-///      非本人/重复取消/背包满/陈旧计划全部拒绝且**不动挂牌状态**；
-///   5. <see cref="Rollback"/>：挂牌状态写入失败时背包改动整体回滚（不留半成品）。
+///   4. <see cref="Commit"/>：取消成功后 **state=2 + 托管邮件 + 审计** 同一事务、在售口径立即消失、
+///      非本人/重复取消/陈旧计划拒绝；满包取消成功，领取才检查容量；
+///   5. <see cref="Rollback"/>：托管晚期SQL失败时状态与邮件整体回滚（不留半成品）。
 ///
 /// 模板用 `ItemCatalog.PrefillTemplates` 预置，数据库是真实文件库 ⇒ revision、审计、事务回滚都是真的。
 /// </summary>
@@ -98,7 +99,7 @@ internal static class AuctionCancelTests
         That(AuctionCancelErrors.ToClientCode(AuctionCancelError.InventoryRejected) == AuctionCancelErrors.Generic &&
             AuctionCancelErrors.ToClientCode(AuctionCancelError.Unavailable) == AuctionCancelErrors.Generic &&
             AuctionCancelErrors.ToClientCode(AuctionCancelError.InvalidRequest) == AuctionCancelErrors.Generic,
-            "背包放不下等必须让玩家看到提示 ⇒ 通用码 0xd2");
+            "历史库存拒绝及其它可见错误仍用通用提示 ⇒ 通用码 0xd2");
     }
 
     /// <summary>条目快照 ↔ 物品核心的往返：全字段核心必须逐字段（且逐字节）读回来。</summary>
@@ -181,92 +182,173 @@ internal static class AuctionCancelTests
             "计数字节与实际内容不符的快照拒绝（宁可拒绝发放，也不把半个核心还进背包）");
     }
 
-    /// <summary>取消上架的完整业务：同事务的 state=2 + 道具回背包 + 审计；各类拒绝都不动挂牌状态。</summary>
+    /// <summary>取消托管原核心、金币/revision/库存不变，领取成功后才入包，重复请求不复制。</summary>
     static void Commit(bool restricted = false)
     {
         using var f = new Fixture(restricted);
         var expectedCore = f.Character.Inventory.Find(SourceSlot)!.Core;
-        // ① 先把一件装备挂上去（走真实上架路径：扣背包 + 写挂牌同一事务）。
         f.RegisterAndTrack();
-        That(f.Listing("state") == 0L && f.Character.Inventory.Find(SourceSlot) is null, "上架成功后挂牌在售、背包源槽已空");
-
-        // ② 取消：只读规划 → 会话级提交（这里直接调存储合同的写路径，与 Handler 同一条）。
+        That(f.Listing("state") == 0L && f.Character.Inventory.Find(SourceSlot) is null, "上架后挂牌在售、源槽已空");
         var listing = f.Service.FindListing(f.ListingId);
-        That(listing is not null && listing.State == AuctionListingState.Active, "按挂牌 id 读到在售行");
+        That(listing is not null && listing.State == AuctionListingState.Active, "按id读到在售挂牌");
         var decision = f.Service.PlanCancel(f.Character, listing, f.Request(), f.Now);
         That(decision.Options is not null && decision.Error == AuctionCancelError.None, "取消规划成功");
         var plan = decision.Options!;
         That(plan.ListingId == f.ListingId && plan.ItemTemplateId == SampleTemplate && plan.ReturnCount == 1,
-            "计划带回挂牌 id、模板与要还回的数量");
-        That(plan.Inventory.Reason == "auction_cancel" && plan.Inventory.ChangedSlots.Length == 1 &&
-            plan.Inventory.ChangedSlots[0].List == InventoryListType.Main,
-            "库存计划复用发放入口（reason=auction_cancel）且落点在主背包（具体槽位由发放服务的放置规则选）");
+            "冻结挂牌id、模板、返还数量");
+        That(!plan.Inventory.Changed && plan.Inventory.Reason == "auction_cancel" && plan.Inventory.ChangedSlots.IsEmpty,
+            "取消只校验库存资格，不规划入包或差量");
+        var sourceBytes = plan.SourceItemEntry.ToArray();
+        listing!.ItemEntry[0] ^= 1;
+        That(plan.SourceItemEntry.AsSpan().SequenceEqual(sourceBytes), "计划复制冻结条目，不沿用可变byte数组");
         var cancelled = f.Service.Cancel(f.Owner, f.Character, plan);
-        That(cancelled.Character is not null && cancelled.Error == AuctionCancelError.None, "取消提交成功并返回提交后的角色快照");
+        That(cancelled.Character is not null && cancelled.Error == AuctionCancelError.None && cancelled.MailId > 0,
+            "同事务取消并返回实际已提交mail_id");
         var after = cancelled.Character!;
-        That(after.Revision == f.Character.Revision + 1, "取消使 revision 递增一次（与背包写入同一个提交）");
-
-        // ③ 三条后果：挂牌 state=2、道具回到背包（属性原样）、审计留下 auction_cancel。
-        That(f.Listing("state") == (long)AuctionListingState.Cancelled, "★ 独立读库确认挂牌已置为 state=2（已下架）");
-        var returned = after.Inventory.Items.Single(item => item.Core.ItemId == SampleTemplate);
-        That(returned.Core == expectedCore && f.Repository.LoadCharacter(f.Owner, after.Slot).Inventory.Items
-            .Single(item => item.Core.ItemId == SampleTemplate).Core == expectedCore,
-            "拍卖取消实际落库保持完整核心及实例限制 " + restricted);
-        That(returned.Core.Attr == 2 && returned.Core.Durability == 45 && returned.Core.Count == 1,
-            "★ 道具回到背包且强化/耐久等实例字段原样保留（不是重新创建的白板实例）");
-        That(returned!.Uid != f.SourceUid, "还回来的是新 UID 的实例（上架时那条物品行已被删除，这是同一份核心的新行）");
-        That(f.QueryLong("SELECT count(*) FROM inventory_audit_log WHERE action_name='auction_cancel'") == 1,
-            "审计里留下 auction_cancel 记录（与挂牌状态同一事务）");
-        // ④ 在售口径立即消失：搜索与「我的上架」都不再有它，拍卖历史里仍在。
-        That(f.Service.Search(new(0, null, AuctionCategoryFilter.All), null, f.Now).TotalCount == 0, "★ 取消后该挂牌从在售搜索里消失");
-        That(f.Service.SellerListings(f.Character.Id, f.Now, includeInactive: false).IsEmpty, "「我的上架」不再显示它");
-        That(f.Service.SellerListings(f.Character.Id, f.Now, includeInactive: true).Length == 1, "「拍卖历史」仍能看到这条已下架的挂牌");
-        // ⑤ 重复取消：拒绝且不再还一次道具（否则一件道具会被复制）。
+        That(after.Revision == f.Character.Revision && after.Inventory.Items.SequenceEqual(f.Character.Inventory.Items) &&
+            after.Inventory.Gold == f.Character.Inventory.Gold, "取消不修改库存、金币或revision");
+        That(f.Listing("state") == (long)AuctionListingState.Cancelled, "独立读库state=2");
+        var mail = f.Mail();
+        var held = mail.Attachments.Single().Item;
+        That(mail.Id == cancelled.MailId && mail.System && mail.SenderName == "拍卖行" && mail.Gold == 0 && mail.Expires is null &&
+            mail.Text == "- 取消物品上架 -\n您已取消[残缺的牛皮背心]的上架，系统将返还您的上架物品。",
+            "取消系统邮件固定文案、无退款、永久托管且提交id一致");
+        That(held.Core == expectedCore && held.Core.Attr == 2 && held.Core.Durability == 45 && held.Core.Count == 1,
+            "托管保持完整核心、强化/耐久和实例限制 " + restricted);
+        That(held.Uid != f.SourceUid && held.Uid > 0, "原上架UID已退出，托管分配唯一真实新UID");
+        That(f.QueryLong("SELECT count(*) FROM inventory_audit_log WHERE action_name='auction_cancel'") == 0 &&
+            f.QueryLong("SELECT count(*) FROM mailbox_audit_log WHERE action_name='system'") == 1,
+            "取消不伪造库存审计，托管审计同事务一次");
+        That(f.Service.Search(new(0, null, AuctionCategoryFilter.All), null, f.Now).TotalCount == 0, "取消后在售搜索无此行");
+        That(f.Service.SellerListings(f.Character.Id, f.Now, false).IsEmpty &&
+            f.Service.SellerListings(f.Character.Id, f.Now, true).Length == 1, "上架列表移除，历史保留");
         var again = f.Service.PlanCancel(after, f.Service.FindListing(f.ListingId), f.Request(), f.Now);
-        That(again.Error == AuctionCancelError.AlreadyInactive && again.Options is null, "★ 已下架的挂牌再次取消被拒绝（不产生第二次发放）");
-        That(f.InventoryCount() == after.Inventory.Items.Length, "独立读库确认道具没有被还两次");
+        That(again.Error == AuctionCancelError.AlreadyInactive && again.Options is null, "重复取消不再规划");
+        string snapshot = f.Snapshot();
+        That(f.Service.Cancel(f.Owner, after, plan).Error == AuctionCancelError.AlreadyInactive && f.Snapshot() == snapshot,
+            "同计划重放被拒，整库无第二次返物");
+        var mailbox = f.Mailbox;
+        That(mailbox.PlanClaim(f.Owner, after, [mail.Id], DateTimeOffset.FromUnixTimeSeconds(f.Now), out var claim) == MailboxError.None,
+            "正常取消邮件可以沿已有领取规划领取");
+        var claimed = mailbox.Claim(f.Owner, after, claim!);
+        That(claimed.Accepted && claimed.Character!.Inventory.Items.Single(item => item.Core.ItemId == SampleTemplate) is { } returned &&
+            returned.Core == expectedCore && returned.Uid == held.Uid, "领取后才入包、原托管UID及完整核心保留");
+        That(mailbox.PlanClaim(f.Owner, claimed.Character!, [mail.Id], DateTimeOffset.FromUnixTimeSeconds(f.Now), out _) != MailboxError.None,
+            "领取资格只消费一次，不重复入包");
+        string afterClaim = f.Snapshot();
+        var replay = mailbox.Claim(f.Owner, claimed.Character!, claim!);
+        That(replay.Error == MailboxError.MailMissing && f.Snapshot() == afterClaim,
+            "已领取的旧计划直接提交时由邮箱资格复核拒绝，整库不变；不冒充附件条件更新分支");
     }
 
-    /// <summary>拒绝路径：非本人 / 不存在 / 背包满 / 陈旧计划，全部**不动挂牌状态**。</summary>
+    /// <summary>拒绝、容量延后、旧资格、晚期SQL失败回滚与重试。</summary>
     static void Rollback()
     {
-        // ① 不是本人的挂牌（机器人）：只能读、不能取消。
         using var robot = new Fixture();
         robot.SeedRobotListing();
-        var robotListing = robot.Service.FindListing(robot.ListingId);
-        var notMine = robot.Service.PlanCancel(robot.Character, robotListing, robot.Request(robot.ListingId), robot.Now);
-        That(notMine.Error == AuctionCancelError.NotOwner && notMine.Options is null, "机器人挂牌（seller 为 NULL）不可取消");
-        That(robot.Listing("state") == 0L, "非本人挂牌被拒绝后仍是 state=0");
-
-        // ② 挂牌不存在。
+        var notMine = robot.Service.PlanCancel(robot.Character, robot.Service.FindListing(robot.ListingId), robot.Request(), robot.Now);
+        That(notMine.Error == AuctionCancelError.NotOwner && notMine.Options is null && robot.Listing("state") == 0L,
+            "非本人/机器人挂牌拒绝且保持在售");
         using var missing = new Fixture();
-        That(missing.Service.PlanCancel(missing.Character, missing.Service.FindListing(9999), missing.Request(9999), missing.Now).Error
-            == AuctionCancelError.NotFound, "挂牌不存在时拒绝");
-        That(missing.Service.PlanCancel(missing.Character, null, missing.Request(0), missing.Now).Error
-            == AuctionCancelError.InvalidRequest, "挂牌 id 非正时按请求非法拒绝");
-
-        // ③ 背包满：把源槽占满后取消 → 拒绝，且挂牌**保持 state=0**（道具还在挂牌上，玩家可以清背包再取消）。
+        That(missing.Service.PlanCancel(missing.Character, null, missing.Request(9999), missing.Now).Error == AuctionCancelError.NotFound &&
+            missing.Service.PlanCancel(missing.Character, null, missing.Request(0), missing.Now).Error == AuctionCancelError.InvalidRequest,
+            "不存在和非法id明确拒绝");
         using var full = new Fixture();
         full.RegisterAndTrack();
         full.FillBag();
-        var blocked = full.Service.PlanCancel(full.Character, full.Service.FindListing(full.ListingId), full.Request(), full.Now);
-        That(blocked.Error == AuctionCancelError.InventoryRejected && blocked.Options is null && blocked.Detail is not null,
-            "★ 背包放不下时拒绝取消（复用发放服务的判定），并带上原因进日志");
-        That(AuctionRegisterErrors.Whitelist.Contains(AuctionCancelErrors.ToClientCode(blocked.Error)),
-            "背包满的拒绝码在白名单内（玩家能看到提示）");
-        That(full.Listing("state") == 0L, "★ 背包满被拒绝后挂牌仍是 state=0：道具没有丢，清出空间还能再取消");
-
-        // ④ 陈旧计划：规划之后角色被别的提交改动过，提交必须整体拒绝。
+        var beforeFull = full.Character;
+        var fullPlan = full.Service.PlanCancel(beforeFull, full.Service.FindListing(full.ListingId), full.Request(), full.Now).Options!;
+        var delivered = full.Service.Cancel(full.Owner, beforeFull, fullPlan);
+        That(delivered.Character is not null && !fullPlan.Inventory.Changed && full.Listing("state") == 2 &&
+            delivered.Character.Inventory.Items.SequenceEqual(beforeFull.Inventory.Items), "满包仍可取消，库存不变，附件进入托管");
+        var fullMail = full.Mail();
+        That(full.Mailbox.PlanClaim(full.Owner, delivered.Character!, [fullMail.Id], DateTimeOffset.FromUnixTimeSeconds(full.Now), out _) ==
+            MailboxError.InventoryFull && full.Mail().Attachments.Single().Item.Uid == fullMail.Attachments.Single().Item.Uid,
+            "容量在领取时拒绝，托管附件保留且不换UID");
         using var stale = new Fixture();
         stale.RegisterAndTrack();
-        var staleListing = stale.Service.FindListing(stale.ListingId);
-        var staleDecision = stale.Service.PlanCancel(stale.Character, staleListing, stale.Request(), stale.Now).Options!;
+        var stalePlan = stale.Service.PlanCancel(stale.Character, stale.Service.FindListing(stale.ListingId), stale.Request(), stale.Now).Options!;
         stale.Character = stale.Repository.CommitInventory(stale.Owner, stale.Character,
             new(stale.Character.Inventory, stale.Character.Inventory with { Gold = 7 }, "other_mutation"));
-        Reject<InvalidOperationException>(() => stale.Service.Cancel(stale.Owner, stale.Character, staleDecision),
-            "陈旧计划在写事务内被 revision/快照复核拒绝");
-        That(stale.Listing("state") == 0L && stale.InventoryCount() == stale.Character.Inventory.Items.Length,
-            "★ 陈旧计划既没有改挂牌状态，也没有多发一件道具");
+        string beforeStale = stale.Snapshot();
+        Reject<InvalidOperationException>(() => stale.Service.Cancel(stale.Owner, stale.Character, stalePlan), "旧revision/资格被原提交器拒绝");
+        That(stale.Snapshot() == beforeStale, "旧资格拒绝对挂牌、库存、托管和审计零副作用");
+        using var late = new Fixture();
+        late.RegisterAndTrack();
+        var latePlan = late.Service.PlanCancel(late.Character, late.Service.FindListing(late.ListingId), late.Request(), late.Now).Options!;
+        string beforeLate = late.Snapshot();
+        late.Execute("CREATE TRIGGER fail_cancel BEFORE INSERT ON mailbox_audit_log BEGIN SELECT RAISE(ABORT,'cancel-late-failure'); END");
+        Reject<SqliteException>(() => late.Service.Cancel(late.Owner, late.Character, latePlan), "附件已插入后的审计失败必须上抛，不返回成功");
+        late.Execute("DROP TRIGGER fail_cancel");
+        That(late.Snapshot() == beforeLate, "晚期失败回滚挂牌、邮件、附件、UID和全部业务审计");
+        var retry = late.Service.Cancel(late.Owner, late.Character, latePlan);
+        That(retry.MailId > 0 && late.Mail().Attachments.Length == 1, "失败后同计划重试只生成一封返物邮件");
+        using var owner = late.ReplaceOwner();
+        var beforeOldOwner = late.Snapshot();
+        Reject<InvalidOperationException>(() => late.Service.Cancel(late.Owner, late.Character, latePlan), "旧owner不能写入取消结果");
+        That(late.Snapshot() == beforeOldOwner, "旧owner零持久副作用");
+        Boundaries();
+        HistoricalRune();
+    }
+
+    static void Boundaries()
+    {
+        const string empty = "- 取消物品上架 -\n您已取消[]的上架，系统将返还您的上架物品。";
+        int size = 511 - CharacterName.Encoding.GetByteCount(empty);
+        foreach (int extra in new[] { 0, 1 })
+        {
+            using var f = new Fixture(name: new string('A', size + extra));
+            f.RegisterAndTrack();
+            var decision = f.Service.PlanCancel(f.Character, f.Service.FindListing(f.ListingId), f.Request(), f.Now);
+            That(extra == 0 ? decision.Options is { } plan && CharacterName.Encoding.GetByteCount(plan.Mail.Text) == 511 :
+                decision.Error == AuctionCancelError.Unavailable && decision.Options is null,
+                "正文511B可规划、512B拒绝，不截断物品名 " + extra);
+            That(f.Listing("state") == 0L && f.QueryLong("SELECT count(*) FROM mailbox_messages") == 0, "只读规划不改状态或投递");
+        }
+        using var mismatch = new Fixture();
+        mismatch.RegisterAndTrack();
+        var listing = mismatch.Service.FindListing(mismatch.ListingId)!;
+        That(mismatch.Service.PlanCancel(mismatch.Character, listing with { ItemCount = 2 }, mismatch.Request(), mismatch.Now).Error ==
+            AuctionCancelError.Unavailable, "条目核心与挂牌数量不一致时拒绝，不多发或截断");
+        var old = mismatch.Service.PlanCancel(mismatch.Character, listing, mismatch.Request(), mismatch.Now).Options!;
+        var core = AuctionPackets.ItemCoreFromEntry(listing.ItemEntry, ItemKind.Equipment) with { Durability = 44 };
+        string entry = Convert.ToHexString(AuctionPackets.ItemEntrySnapshot(core));
+        mismatch.Execute($"UPDATE auction_listings SET item_entry=X'{entry}' WHERE listing_id={listing.ListingId}");
+        string before = mismatch.Snapshot();
+        That(mismatch.Service.Cancel(mismatch.Owner, mismatch.Character, old).Error == AuctionCancelError.StalePlan &&
+            mismatch.Snapshot() == before, "数量不变但完整条目变化也拒绝旧取消，不能只比较数量");
+    }
+
+    /// <summary>历史旧分类挂牌保留来源标志，领取复用已有符文归一与超上限拆分。</summary>
+    static void HistoricalRune()
+    {
+        using var f = new Fixture();
+        var core = new ItemCore(900001, ItemKind.Consumable, 3);
+        f.SeedHistorical(core);
+        var plan = f.Service.PlanCancel(f.Character, f.Service.FindListing(f.ListingId), f.Request(), f.Now).Options!;
+        That(plan.ItemKind == (byte)ItemKind.Consumable && plan.Mail.Items.Single().Core == core,
+            "历史挂牌冻结原Consumable分类，托管保留legacyRune来源及完整三件，不能提前Normalize丢来源");
+        var result = f.Service.Cancel(f.Owner, f.Character, plan);
+        That(result.MailId > 0 && f.Mail().Attachments.Single().Item.Core.Count == 3, "旧符文堆不按当前StackLimit1截断或拒绝取消");
+        var mailbox = f.Mailbox;
+        That(mailbox.PlanClaim(f.Owner, result.Character!, [result.MailId], DateTimeOffset.FromUnixTimeSeconds(f.Now), out var claim) == MailboxError.None,
+            "旧Consumable符文沿既有领取路径可规划，普通规范化不能替代legacy拆堆语义");
+        var claimed = mailbox.Claim(f.Owner, result.Character!, claim!);
+        var runes = claimed.Character!.Inventory.Items.Where(item => item.Core.ItemId == core.ItemId).ToArray();
+        That(claimed.Accepted && runes.Length == 3 && runes.All(item => item.Core.Kind == ItemKind.Rune && item.Core.Count == 1 &&
+            item.Position.List == InventoryListType.Talisman), "领取归一为Rune，三件分别占合法46容器槽，不丢余量");
+        string afterClaim = f.Snapshot();
+        That(mailbox.PlanClaim(f.Owner, claimed.Character!, [result.MailId], DateTimeOffset.FromUnixTimeSeconds(f.Now), out _) != MailboxError.None &&
+            f.Snapshot() == afterClaim, "旧符文附件领取一次后拒绝再次规划，整库零增益");
+        var replay = mailbox.Claim(f.Owner, claimed.Character!, claim!);
+        That(!replay.Accepted && f.Snapshot() == afterClaim, "旧领取计划重放拒绝且整库零增益，不再次拆出三枚符文");
+        var oversized = core with { Kind = ItemKind.Rune };
+        var listing = f.Service.FindListing(f.ListingId)! with
+        {
+            State = AuctionListingState.Active, ItemKind = (byte)ItemKind.Rune, ItemEntry = AuctionPackets.ItemEntrySnapshot(oversized)
+        };
+        That(f.Service.PlanCancel(f.Character, listing, f.Request(), f.Now).Error == AuctionCancelError.InventoryRejected,
+            "非历史Rune超StackLimit仍按原返物合法性拒绝，不借邮件放宽畸形堆叠");
     }
 
     /// <summary>上架时用的源槽（夹具把样本装备放在主背包 27）。</summary>
@@ -281,19 +363,22 @@ internal static class AuctionCancelTests
         public AccountOwners.Lease Owner { get; }
         public CharacterRepository Repository { get; }
         public AuctionService Service { get; }
+        public MailboxService Mailbox { get; }
         public Character Character { get; set; }
         public long Now { get; } = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         public int ListingId { get; private set; }
         public long SourceUid { get; private set; }
 
-        public Fixture(bool restricted = false)
+        public Fixture(bool restricted = false, string? name = null)
         {
             Directory.CreateDirectory(root);
             string path = Path.Combine(root, "game.db");
             Owner = owners.Acquire("auction-cancel", () => { });
             Repository = new(path);
             var catalog = new ItemCatalog(null!, null!, null!, 0);
-            catalog.PrefillTemplates(Templates);
+            catalog.PrefillTemplates(name is null ? Templates : Templates.ToDictionary(pair => pair.Key, pair => pair.Value with { Name = name! }));
+            Mailbox = new(Repository, catalog, new GoldLimitCatalog("[gold limit from level]\n0 400000000\n[/gold limit from level]"),
+                new EpicPieceCatalog("[piece list]\n60000 70001\n[/piece list]"));
             Service = new AuctionService(Repository, new AuctionCategoryResolver(catalog), catalog,
                 new EpicPieceCatalog("[piece list]\n60000 70001\n[/piece list]"),
                 AuctionPackets.ItemEntrySnapshot, AuctionPackets.ItemCoreFromEntry);
@@ -351,7 +436,14 @@ internal static class AuctionCancelTests
             return AuctionCancelRequest.Parse(body);
         }
 
-        /// <summary>插入一条机器人挂牌（seller 为 NULL），用于「不是本人」的用例。</summary>
+        /// <summary>插入已存在的历史分类挂牌，不把旧分类伪装成当前上架入口可新增的记录。</summary>
+        public void SeedHistorical(ItemCore core)
+        {
+            Repository.InsertListings([new(Character.Id, Character.Name, core.ItemId, (byte)core.Kind, core.Count,
+                AuctionPackets.ItemEntrySnapshot(core), 100, 100, Now, Now + 86_400)]);
+            ListingId = (int)QueryLong("SELECT max(listing_id) FROM auction_listings");
+        }
+
         public void SeedRobotListing()
         {
             SeedRobot();
@@ -392,7 +484,17 @@ internal static class AuctionCancelTests
             return Convert.ToInt64(command.ExecuteScalar());
         }
 
-        public long InventoryCount() => QueryLong("SELECT count(*) FROM character_inventory_items");
+        public MailboxEntry Mail() => Repository.LoadMailbox(Owner, Character.Id, Now).Entries.Single();
+        public string Snapshot() => AuctionBuyTests.Dump(Path.Combine(root, "game.db"));
+        public AccountOwners.Lease ReplaceOwner() => owners.Acquire(Owner.Account, () => { });
+        public void Execute(string sql)
+        {
+            using var db = Open();
+            using var command = db.CreateCommand();
+            command.CommandText = sql;
+            command.ExecuteNonQuery();
+        }
+
 
         SqliteConnection Open()
         {
@@ -409,6 +511,7 @@ internal static class AuctionCancelTests
         /// <summary>样本装备：`[free]` 可自由交易，商店价 5000（与取消无关，只是让模板完整）。</summary>
         static readonly Dictionary<int, ItemTemplate> Templates = new()
         {
+            [900001] = new(900001, ItemKind.Rune, 0, 1, 0, 1, 1, 0, 1, "[free]", 65535, 0, "历史符文"),
             [SampleTemplate] = new(SampleTemplate, ItemKind.Equipment, 15, 1, 45, 1, 1, 0, 1, "[free]", 65535, 0, "残缺的牛皮背心")
             {
                 ShopPrice = new(5_000, 1_000, [], null)

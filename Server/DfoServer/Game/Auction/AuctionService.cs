@@ -70,8 +70,8 @@ internal interface IAuctionListingStore
     bool AuctionCouponActive(long sellerCharacterId, long now);
 
     /// <summary>
-    /// 取消上架提交：**挂牌置为已下架 + 道具还回背包 + 背包审计在同一个外层事务内**，事务由本方法拥有。
-    /// 与 <see cref="RegisterListing"/> 同形，但方向相反：先写背包（发放实例）再更新挂牌状态；
+    /// 取消上架提交：**挂牌置为已下架 + 返物邮件及托管审计在同一个外层事务内**，事务由本方法拥有。
+    /// 先在写事务内重读并复核冻结内容，再条件下架及托管返物；库存只复核资格，不写入；
     /// 任一失败都抛异常 ⇒ 事务不提交 ⇒ 挂牌仍是 state=0、道具没有凭空多出来，**不会出现「挂牌没了但道具也没回来」**。
     /// 在事务内还要复核「这行仍是当前角色的、且 state=0」，避免并发取消把一件道具还两次。
     /// </summary>
@@ -197,7 +197,7 @@ internal static class AuctionRegisterErrors
 ///
 /// 两个方向的物品快照编解码都在装配处注入（`itemEntrySnapshot` / `itemCoreSnapshot`）：
 /// 上架把物品核心编码成挂牌保存的 123B 条目（不存核心 JSON、不改表结构），
-/// 取消则把同一份条目**逐字段读回**核心，再交给既有的发放入口还回背包。
+/// 取消则把同一份条目逐字段读回核心，再交给既有系统邮件托管入口。
 /// 解码入口要额外接收**物品种类**：条目字节里没有 Kind 字段（挂牌表单独一列存它），因此由调用方传入。
 /// </summary>
 internal sealed class AuctionService(IAuctionListingStore store, AuctionCategoryResolver categories,
@@ -505,19 +505,7 @@ internal sealed class AuctionService(IAuctionListingStore store, AuctionCategory
     /// <summary>按挂牌 id 读一行（只读）：没有这一行时返回 null，由 <see cref="PlanCancel"/> 决定怎么拒绝。</summary>
     public AuctionListing? FindListing(int listingId) => listingId <= 0 ? null : store.LoadListing(listingId);
 
-    /// <summary>
-    /// **只读规划**取消上架：校验挂牌属于当前角色且在售，把挂牌保存的物品快照读回物品核心，
-    /// 交给既有的发放入口（<see cref="InventoryRewardGrantService.TryGrantCore"/>）产出「道具还回背包」的库存计划。
-    ///
-    /// 三条不能省的判定：
-    ///   ① **属于当前角色**（`seller_character_id`）—— 否则任何人都能取消别人的挂牌并把道具发给别人；
-    ///   ② **仍在售**（`state = 0`）—— 已取消/已成交/已下架的行不能再取消一次，否则一件道具会被还两次；
-    ///   ③ **背包放得下** —— 由现有发放入口判定（`Reject(17)`），失败时**不动挂牌状态**：
-    ///      道具留在挂牌上（还能再取消），绝不出现「挂牌没了、道具也没回来」。
-    ///
-    /// 锁内不做资源解析之外的事：这里读模板目录、读一行挂牌（只读 SQL）与角色快照，
-    /// 不写库、不发包、不等待网络；提交在 <see cref="Cancel"/>，事务由仓储拥有。
-    /// </summary>
+    /// <summary>锁外校验挂牌、恢复完整核心并规划系统返物邮件；容量留待领取时检查。</summary>
     public AuctionCancelDecision PlanCancel(Character character, AuctionListing? listing, AuctionCancelRequest request, long now)
     {
         if (request.ListingId <= 0)
@@ -557,24 +545,31 @@ internal sealed class AuctionService(IAuctionListingStore store, AuctionCategory
             // 快照读不回来就**不能**把挂牌置为已下架：否则道具真的没了。
             return AuctionCancelDecision.Reject(AuctionCancelError.Unavailable, "挂牌物品快照不可用：" + error.Message);
         }
-        var grant = InventoryRewardGrantService.TryGrantCore(character, core, template, pieces, DateTimeOffset.FromUnixTimeSeconds(now));
-        if (grant.Plan is null)
+        if (core.ItemId != listing.ItemTemplateId || (byte)core.Kind != listing.ItemKind || core.Count != listing.ItemCount)
+            return AuctionCancelDecision.Reject(AuctionCancelError.Unavailable, "挂牌模板、种类或数量与条目核心不一致");
+        bool legacyRune = core.Kind == ItemKind.Consumable && template.Kind == ItemKind.Rune;
+        var normalized = InventoryKindCompatibility.Normalize(core, template);
+        try { normalized.Validate(); }
+        catch (InvalidDataException error)
         {
-            // 复用背包模块自己的判定（背包满、格子不可用、实例不可回存…），不在这里另写一套放置规则。
-            return AuctionCancelDecision.Reject(AuctionCancelError.InventoryRejected,
-                $"背包拒绝放回（错误码 {grant.Error}）：模板 {listing.ItemTemplateId} × {core.Count}");
+            return AuctionCancelDecision.Reject(AuctionCancelError.Unavailable, "挂牌核心不可用：" + error.Message);
         }
-        // 审计动作名与上架对应（inventory_audit_log.action_name），并带上规划资格：写事务内还会再核一次。
-        var inventory = new InventoryPlan(grant.Plan.Before, grant.Plan.After, "auction_cancel", new(character));
+        if (normalized.Kind is not (ItemKind.Equipment or ItemKind.Talisman or ItemKind.GuildMedal) && !normalized.IsStackable ||
+            CurrencyWallet.RewardKind(core.ItemId) is not null || pieces.ByPiece.ContainsKey(core.ItemId) || template.AccountMaterial is not null ||
+            normalized.IsExpired(now) || !legacyRune && normalized.Count > template.StackLimit || template.IsPremiumService && !template.HasAcquisitionEffect)
+            return AuctionCancelDecision.Reject(AuctionCancelError.InventoryRejected, "挂牌核心不满足原返物合法性，保留挂牌待处理");
+        string text = $"- 取消物品上架 -\n您已取消[{template.Name}]的上架，系统将返还您的上架物品。";
+        if (AuctionCustodyMail.TextTooLong(SystemSender, text) is { } overlong)
+            return AuctionCancelDecision.Reject(AuctionCancelError.Unavailable, overlong);
+        var inventory = new InventoryPlan(character.Inventory, character.Inventory, "auction_cancel", new(character));
+        var mail = new AuctionCustodyMail($"auction:cancel:{listing.ListingId}", character.Id, true,
+            // 普通实体无附属详情；保留历史种类，让邮件领取沿既有归一及旧符文拆堆规则处理。
+            SystemSender, text, 0, [new InventoryItem(0, new(InventoryListType.Main, 0), core)], now, null);
         return AuctionCancelDecision.Ok(new(listing.ListingId, listing.ItemTemplateId, listing.ItemKind,
-            listing.ItemCount, core.Count, listing.ExpiresAtUnix, inventory));
+            listing.ItemCount, core.Count, listing.ExpiresAtUnix, inventory, listing.ItemEntry.ToImmutableArray(), mail));
     }
 
-    /// <summary>
-    /// 提交取消上架：挂牌置为已下架 + 道具还回背包 + 背包审计在**同一个外层事务**里
-    /// （由 <see cref="IAuctionListingStore.CancelListing"/> 拥有），任一步失败整体回滚，
-    /// 返回的 <c>Character</c> 是提交后的权威快照。
-    /// </summary>
+    /// <summary>在唯一外层事务中复核挂牌、下架及投递返物邮件，失败整体回滚。</summary>
     public AuctionListingCancelResult Cancel(AccountOwners.Lease owner, Character character, AuctionCancelPlan plan) =>
         store.CancelListing(owner, character, plan);
 
@@ -619,9 +614,9 @@ internal sealed class AuctionService(IAuctionListingStore store, AuctionCategory
 
     static string SellerMailText(string itemName, int count, long totalPrice, long proceeds, long deposit) =>
         $"您在拍卖行上架的[{itemName}] {count}个已被拍下。\n\n" +
-        $"成交价: + {totalPrice} 金币\n\n" +
-        $"押金: + {deposit} 金币\n\n" +
-        $"手续费: - {totalPrice - proceeds} 金币\n\n" +
+        $" 成交价: + {totalPrice} 金币\n\n" +
+        $" 押金: + {deposit} 金币\n\n" +
+        $" 手续费: - {totalPrice - proceeds} 金币\n\n" +
         $"拍卖[{itemName}]共获得 {proceeds + deposit} 金币。";
 
     /// <summary>
@@ -732,7 +727,7 @@ internal sealed class AuctionService(IAuctionListingStore store, AuctionCategory
         if (TransferBlocked(core, template) is { } transferError)
             return AuctionBuyDecision.Reject(AuctionBuyError.Unavailable, transferError);
         core = StackableTradePolicy.AfterTransfer(core, template);
-        var itemText = $"恭喜您成功竞拍到[{template.Name}]。";
+        var itemText = $"- 恭喜您成功竞拍到[{template.Name}]。";
         var overlong = AuctionCustodyMail.TextTooLong(SystemSender, itemText);
         if (overlong is not null)
             return AuctionBuyDecision.Reject(AuctionBuyError.Unavailable, overlong);
@@ -868,7 +863,7 @@ internal sealed class AuctionService(IAuctionListingStore store, AuctionCategory
             : ImmutableArray<byte>.Empty;
 
         var custody = ImmutableArray.CreateBuilder<AuctionCustodyMail>();
-        var itemText = $"恭喜您成功竞拍到[{template.Name}]。";
+        var itemText = $"- 恭喜您成功竞拍到[{template.Name}]。";
         var overlong = AuctionCustodyMail.TextTooLong(SystemSender, itemText);
         if (overlong is not null)
             return AuctionBuyDecision.Reject(AuctionBuyError.Unavailable, overlong);

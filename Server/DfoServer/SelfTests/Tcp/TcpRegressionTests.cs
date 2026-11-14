@@ -11,6 +11,8 @@ internal static class TcpRegressionTests
         {
             AuctionBuyTests.Run();
             AuctionDepositTests.Run();
+            AuctionCancelTests.Run();
+            AuctionCommitTests.Run();
             return Task.CompletedTask;
         }),
         ("revised-beast", RevisedBeastTcpTests.RunAsync),

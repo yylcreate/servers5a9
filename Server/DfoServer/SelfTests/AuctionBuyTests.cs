@@ -282,8 +282,8 @@ internal static class AuctionBuyTests
         That(goldMail.RecipientId == f.Seller.Id && goldMail.Gold == 22_800 && goldMail.Attachments == 0 &&
             goldMail.SenderName == AuctionService.SystemSender,
             "★ 卖方所得托管邮件：收件人是卖方、金币 22800（成交价 × 95%）、无附件、发件人是拍卖行");
-        That(itemMail.Text == "恭喜您成功竞拍到[残缺的牛皮背心]。" &&
-            goldMail.Text == "您在拍卖行上架的[残缺的牛皮背心] 1个已被拍下。\n\n成交价: + 24000 金币\n\n押金: + 0 金币\n\n手续费: - 1200 金币\n\n拍卖[残缺的牛皮背心]共获得 22800 金币。",
+        That(itemMail.Text == "- 恭喜您成功竞拍到[残缺的牛皮背心]。" &&
+            goldMail.Text == "您在拍卖行上架的[残缺的牛皮背心] 1个已被拍下。\n\n 成交价: + 24000 金币\n\n 押金: + 0 金币\n\n 手续费: - 1200 金币\n\n拍卖[残缺的牛皮背心]共获得 22800 金币。",
             "持久化买方竞拍正文、卖方五段账目；历史押金0不凭空退款，文案净额与托管金币一致");
         That(mails.All(mail => mail.State == 1 && mail.Expires is null),
             "两封托管都是未读、无期限（托管 ≠ 入账：不受邮箱容量与期限限制）");
@@ -394,22 +394,19 @@ internal static class AuctionBuyTests
             "185和334全购累加超int.MaxValue在规划期拒绝，合法账本值不溢出或截断");
 
         int textId = limits.AddListing(limits.Seller.Id, limits.Seller.Name, SampleTemplate, 1, 100);
-        string name = new('甲', 100);
+        string name = new string('甲', 99) + "A";
         limits.Catalog.PrefillTemplates(new Dictionary<int, ItemTemplate>
         {
             [SampleTemplate] = Templates[SampleTemplate] with { Name = name }
         });
         var within = limits.Plan(textId).Options!;
-        That(CharacterName.Encoding.GetByteCount(within.Custody.Single(row => row.Gold > 0).Text) == 510,
-            "分段正文按CP936计510字节仍完整保留物品名，不按字符数误拒中文");
-        limits.Catalog.PrefillTemplates(new Dictionary<int, ItemTemplate>
-        {
-            [SampleTemplate] = Templates[SampleTemplate] with { Name = name + "A" }
-        });
-        That(limits.Plan(textId).Error == AuctionBuyError.Unavailable &&
-            limits.Service.PlanBuyApiece(limits.Buyer, limits.Service.FindListing(textId),
-                new(100, 1, textId, checked((uint)(limits.Now + 86_400)), SampleTemplate), limits.Now).Error == AuctionBuyError.Unavailable,
-            "两个物品名共增加2字节使正文512字节，185和334规划拒绝，不截断或进入扣款事务");
+        That(CharacterName.Encoding.GetByteCount(within.Custody.Single(row => row.Gold > 0).Text) == 511,
+            "含新增三行缩进的正文按CP936计511字节，完整保留中文物品名");
+        int textOverflow = limits.AddListing(limits.Seller.Id, limits.Seller.Name, SampleTemplate, 1, 106);
+        That(limits.Plan(textOverflow).Error == AuctionBuyError.Unavailable &&
+            limits.Service.PlanBuyApiece(limits.Buyer, limits.Service.FindListing(textOverflow),
+                new(106, 1, textOverflow, checked((uint)(limits.Now + 86_400)), SampleTemplate), limits.Now).Error == AuctionBuyError.Unavailable,
+            "实收从95变100使最终正文512字节，185和334规划拒绝，不截断或进入扣款事务");
     }
 
     /// <summary>回滚与幂等：条件更新0行、押金或内容陈旧、托管插入失败、幂等键冲突。</summary>
@@ -463,6 +460,23 @@ internal static class AuctionBuyTests
             That(old.SourceDepositGold == 1_234 && rejected.Error == AuctionBuyError.StalePlan && deposit.Snapshot() == snapshot,
                 $"押金规划后变化时整体拒绝，部分成交={partial}也冻结原账本，不提前动余量或资产");
         }
+
+        using var cancelRace = new Fixture();
+        int partialId = cancelRace.AddListing(cancelRace.Seller.Id, cancelRace.Seller.Name, StackTemplate, 5, 1_000);
+        var seller = cancelRace.Seller;
+        var oldCancel = cancelRace.Service.PlanCancel(seller, cancelRace.Service.FindListing(partialId), new(0, partialId, 0), cancelRace.Now).Options!;
+        var partialPlan = cancelRace.Service.PlanBuyApiece(cancelRace.Buyer, cancelRace.Service.FindListing(partialId),
+            new(2_000, 2, partialId, checked((uint)(cancelRace.Now + 86_400)), StackTemplate), cancelRace.Now).Options!;
+        var bought = cancelRace.Service.Buy(cancelRace.BuyerOwner, cancelRace.Buyer, partialPlan);
+        That(bought.Character is not null && cancelRace.Service.FindListing(partialId)!.ItemCount == 3, "真实334部分成交后仍在售且余量为3");
+        string beforeCancel = cancelRace.Snapshot();
+        That(cancelRace.Service.Cancel(cancelRace.SellerOwner, seller, oldCancel).Error == AuctionCancelError.StalePlan &&
+            cancelRace.Snapshot() == beforeCancel, "部分成交不改卖方revision，旧取消仍必须因条目/数量变化拒绝、整库零变化");
+        var remaining = cancelRace.Service.PlanCancel(seller, cancelRace.Service.FindListing(partialId), new(0, partialId, 0), cancelRace.Now).Options!;
+        var cancelled = cancelRace.Service.Cancel(cancelRace.SellerOwner, seller, remaining);
+        That(cancelled.MailId > 0 && cancelRace.Repository.LoadMailbox(cancelRace.SellerOwner, seller.Id, cancelRace.Now).Entries
+            .Single(mail => mail.Id == cancelled.MailId).Attachments.Single().Item.Core.Count == 3,
+            "重新规划只托管剩余3件，已经成交的2件不重复返还");
 
         // ③ 托管插入失败 ⇒ 连买方扣款一起回滚（跨账号资产不允许出现半成品）。
         using var failure = new Fixture();
@@ -710,9 +724,9 @@ internal static class AuctionBuyTests
             firstPlan.TotalPrice == 2_000 && firstPlan.SellerProceeds == 1_900,
             "拆分购买 2/5：总价 2000、卖方实收 1900、挂牌余量 3");
         That(firstPlan.SourceDepositGold == 7_000 &&
-            firstPlan.Custody.Single(mail => mail.Gold == 0).Text == "恭喜您成功竞拍到[粗布腰带随机礼盒]。" &&
+            firstPlan.Custody.Single(mail => mail.Gold == 0).Text == "- 恭喜您成功竞拍到[粗布腰带随机礼盒]。" &&
             firstPlan.Custody.Single(mail => mail.Gold > 0).Text ==
-                "您在拍卖行上架的[粗布腰带随机礼盒] 2个已被拍下。\n\n成交价: + 2000 金币\n\n押金: + 0 金币\n\n手续费: - 100 金币\n\n拍卖[粗布腰带随机礼盒]共获得 1900 金币。" &&
+                "您在拍卖行上架的[粗布腰带随机礼盒] 2个已被拍下。\n\n 成交价: + 2000 金币\n\n 押金: + 0 金币\n\n 手续费: - 100 金币\n\n拍卖[粗布腰带随机礼盒]共获得 1900 金币。" &&
             firstPlan.Custody.All(mail => mail.SenderName == AuctionService.SystemSender),
             "334部分成交仅描述本笔2件，押金未退、税后款1900，两封均系统发件人");
         var firstCommit = f.Service.Buy(f.BuyerOwner, f.Buyer, firstPlan);
@@ -821,7 +835,7 @@ internal static class AuctionBuyTests
     }
 
     /// <summary>整库逐表 dump：任何一个字节的变化都会让「零副作用」断言失败。</summary>
-    static string Dump(string path)
+    internal static string Dump(string path)
     {
         using var db = Open(path);
         using var command = db.CreateCommand();
