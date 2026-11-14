@@ -14,6 +14,7 @@ internal static partial class FormalDungeonTcpTests
     public static async Task RunParticularHellAsync(ServerOptions source, string root, TcpTestResources resources)
     {
         var clock = new EntryCountClock();
+        var initialDay = clock.Now;
         await using var fixture = new TcpTestFixture(source, Path.Combine(root, "particular-hell"), resources: resources, clock: clock);
         await fixture.StartAsync();
         var dungeons = SelfTestCatalogs.Dungeons(resources.Archive);
@@ -38,8 +39,11 @@ internal static partial class FormalDungeonTcpTests
                     { Experience = growth.GetLevelStartExperience(95) }, resources.Learning)
             });
             var items = resources.ItemResources;
-            var inventory = new InventoryService(items.Items, items.GoldLimits, items.EpicPieces);
-            return InventoryService.Commit(repository, owner, character, inventory.Grant(character, [new(required.ItemId, checked(required.Count * 7))]));
+            var grant = InventoryRewardGrantService.TryGrantBatch(character,
+                [new(required.ItemId, checked(required.Count * 6)), new(10161611, 1)],
+                items.Items, items.GoldLimits, items.EpicPieces, utcNow: clock.Now);
+            That(grant.Accepted, "魔界TCP夹具按真实堆叠上限和测试时钟发放材料");
+            return InventoryService.Commit(repository, owner, character, grant);
         }
         var first = Create("Rift316A");
         var second = Create("Rift316B");
@@ -68,7 +72,7 @@ internal static partial class FormalDungeonTcpTests
             }
             SelectMap(peer, incompleteHellQuest: false);
             string before = State();
-            peer.Send(16, request); peer.Expect(1, 16, [0, 9, 0, 0]); peer.Barrier();
+            peer.Send(16, request); peer.Expect(1, 16, [0, 246, 0, 0]); peer.Barrier();
             That(State() == before && peer.ParticularHellUsed == 3 && Materials(first.Id) == required.Count * 4,
                 "有材料的第四次真实TCP入场拒绝，角色、次数、材料、疲劳和尝试号不变化");
         }
@@ -130,6 +134,9 @@ internal static partial class FormalDungeonTcpTests
             That(peer.ParticularHellUsed == used && Used(peer.Id) == used &&
                 Materials(peer.Id) == required.Count * materialPortions,
                 "832/833在正式入场扣料后发布，与当前角色真实已提交账本和材料一致");
+            if (clock.Now == initialDay)
+                That(ItemCount(peer.Id, required.ItemId) == required.Count * (7 - used) && ItemCount(peer.Id, 10161611) == 0,
+                    "真实TCP首次优先单张结晶且不扣精炼石，后续整笔回退精炼石，次数逐次提交");
         }
         void ValidateCounts(TcpPeer peer, WirePacket[] packets)
         {
@@ -164,9 +171,10 @@ internal static partial class FormalDungeonTcpTests
         }
         long Used(ushort id) => Convert.ToInt64(fixture.Query(
             "SELECT daily_used FROM character_dungeon_incount WHERE character_id=$p0 AND dungeon=316", id).Single()[0]);
-        long Materials(ushort id) => Convert.ToInt64(fixture.Query(
+        long Materials(ushort id) => ItemCount(id, required.ItemId) + ItemCount(id, 10161611) * required.Count;
+        long ItemCount(ushort id, int itemId) => Convert.ToInt64(fixture.Query(
             "SELECT coalesce(sum(json_extract(item_core,'$.Value')),0) FROM character_inventory_items WHERE character_id=$p0 AND json_extract(item_core,'$.ItemId')=$p1",
-            id, required.ItemId).Single()[0]);
+            id, itemId).Single()[0]);
         string State() => string.Join("\n", new[] { "characters", "character_inventory_items", "character_fatigue", "character_dungeon_incount", "character_dungeon_state" }
             .Select(table => fixture.Snapshot($"SELECT * FROM {table} ORDER BY 1,2")));
     }

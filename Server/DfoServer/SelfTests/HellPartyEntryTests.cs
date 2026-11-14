@@ -66,8 +66,20 @@ internal static partial class HellPartyEntryTests
                 3 => "[hell freepass exception item]", 4 => "[/hell freepass exception item]", _ => throw new InvalidDataException()
             });
         }
-        That(Parse([1001, 1, 1002, 2], [49, 1001]).SequenceEqual([new OrdinaryHellPassCost(1002, 2), new(490009324, 1)]),
-            "普通通行证保留二元组费用，例外未明时不启用该物品，历史深渊票独立支持一张");
+        var parsed = Parse([1001, 1, 1002, 2], [49, 1001]);
+        That(parsed.Length == 3 && parsed[0].ExceptionScopes.SequenceEqual([49]) && !parsed[0].AllowsWorldMap(39) &&
+            parsed[1] == new OrdinaryHellPassCost(1002, 2) && parsed[2] == new OrdinaryHellPassCost(490009324, 1),
+            "保留例外原始二元组，未知物品仍保守拒绝，历史票独立支持一张");
+        var scoped = Parse([10161613, 1], [49, 10161613])[0];
+        foreach (int world in new[] { 1, 6, 10, 15, 17, 19, 21, 22, 23, 24, 25, 32, 39 })
+            That(scoped.AllowsWorldMap(world), "斗鬼仅在已证正范围参与费用选择");
+        foreach (int world in new[] { -1, 0, 33, 40, 49, 50, 128 })
+            That(!scoped.AllowsWorldMap(world), "未知、哈林及未来world不因编号大小或非49而放行斗鬼");
+        That(!Parse([10161613, 1], [50, 10161613])[0].AllowsWorldMap(39), "未知例外声明不套用已证49合同");
+        That(!Parse([10161613, 1])[0].AllowsWorldMap(39), "斗鬼缺少已证例外对时不猜测资源适配");
+        foreach (int[] unknown in new int[][] { [0, 10161613], [-1, 10161613], [49, 10161613, 50, 10161613] })
+            That(!Parse([10161613, 1], unknown)[0].AllowsWorldMap(39),
+                "未知零值、负值及混合例外仍可解析但不启用受限券，不升级为全表错误");
         foreach (int[] invalid in new int[][] { [1001], [1001, 0], [1001, 1, 1001, 1] })
             Reject<InvalidDataException>(() => Parse(invalid), "普通通行证拒绝截断、零费用和重复编号，不能免费放行");
         Reject<InvalidDataException>(() => Parse([1001, 1], [49]), "例外二元组不完整时不得忽略其限制");
@@ -83,16 +95,16 @@ internal static partial class HellPartyEntryTests
             new(5, new(InventoryListType.Main, 124), new(legacy, ItemKind.Material, 3)),
             new(6, new(InventoryListType.Main, 125), new(3330, ItemKind.Material, 30))] };
         OrdinaryHellPassCost[] candidates = [new(legacy, 1), new(1002, 2)];
-        var first = HellPartyEntryCost.OrdinaryPass(before, candidates, pieces, now);
+        var first = HellPartyEntryCost.OrdinaryPass(before, candidates, 39, pieces, now);
         That(first.Ticket == new HellPartyTicket(1002, 2) && first.Plan is { } payment &&
             !payment.After.Items.Any(item => item.Core.ItemId == 1002) &&
             payment.After.Items.Contains(expired) && payment.After.Items.Contains(locked) && payment.After.Items.Contains(cargo) &&
             payment.After.Items.Single(item => item.Core.ItemId == 3330).Core.Count == 30 && before.Items.Length == 6,
             "按实际有效背包槽选择完整通行证费用，不消费过期、锁定、仓库票或邀请函，规划不改原快照");
-        var second = HellPartyEntryCost.OrdinaryPass(first.Plan!.After, candidates, pieces, now);
+        var second = HellPartyEntryCost.OrdinaryPass(first.Plan!.After, candidates, 39, pieces, now);
         That(second.Ticket == new HellPartyTicket(legacy, 1) && second.Plan!.After.Items.Single(item => item.Position.Index == 124).Core.Count == 2,
             "前一费用组合耗尽后正常使用下一有效通行证，历史票仅扣一张");
-        That(HellPartyEntryCost.OrdinaryPass(before with { Items = [expired, locked, cargo] }, candidates, pieces, now).Plan is null,
+        That(HellPartyEntryCost.OrdinaryPass(before with { Items = [expired, locked, cargo] }, candidates, 39, pieces, now).Plan is null,
             "只有无效或仓库通行证时不能规划免邀请函入场");
     }
 
@@ -139,6 +151,7 @@ internal static partial class HellPartyEntryTests
                 passFixture.Session.End(); passFixture.Owner.Dispose();
             }
         }
+        RunScopedPass(towns, pvf, characters, items, quests, skills);
         Console.WriteLine($"PASS {Count-checks} 普通通行证入场与同事务回滚断言");
     }
 
@@ -151,9 +164,9 @@ internal static partial class HellPartyEntryTests
         That(template.Kind == ItemKind.Quest, "普通表内8247保持任务物品模板，正常发放不能改造为材料");
         var declared = items.Items.OrdinaryHellPasses();
         int[] expectedQuestIds = [8247, 2682582, 2749403, 2749501, 2749535, 2749911, 10002090, 10002197, 10002586, 490000338];
-        That(declared.Length == 64 && declared.All(row => row.Count == 1) && !declared.Any(row => row.ItemId == 10161613) &&
+        That(declared.Length == 65 && declared.All(row => row.Count == 1) && declared.Single(row => row.ItemId == 10161613).ExceptionScopes.SequenceEqual([49]) &&
             declared.Where(row => items.Items.Get(row.ItemId).Kind == ItemKind.Quest).Select(row => row.ItemId).Order().SequenceEqual(expectedQuestIds.Order()),
-            "普通目录只增加明确表内十项任务票，保留原材料和历史票，例外限制仍不猜测");
+            "普通目录保留十项任务票、原材料和历史票，斗鬼保留49范围声明");
         var growth = global::DfoServer.Testing.SelfTestCatalogs.Growth(pvf, skills);
         var dungeons = global::DfoServer.Testing.SelfTestCatalogs.Dungeons(pvf);
         var rooms = global::DfoServer.Testing.SelfTestCatalogs.Rooms(pvf);

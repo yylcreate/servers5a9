@@ -14,8 +14,9 @@ internal static partial class PartyDungeonTcpTests
         var (done, position) = DungeonEntryCostTests.Selection(resources.Towns, 316);
         done.UnionWith(resources.Quests.All.Select(quest => quest.Id));
         byte difficulty = definition.TryGetDesignatedDifficulty(out byte designated) ? designated : (byte)0;
+        That(fixture.UtcNow == now, "组队抵料发放与次数账本使用同一测试时刻");
         using var group = new Coop(fixture, resources, "particular", position, [.. done], 95, 2,
-            rewards: [new(required.ItemId, required.Count * 5)]);
+            rewards: [new(required.ItemId, required.Count * 4), new(10161611, 1)], rewardNow: fixture.UtcNow);
         var period = DungeonIncountPolicy.Period(now);
         int completedRounds = 0;
         for (int member = 0; member < group.Peers.Length; member++)
@@ -25,9 +26,12 @@ internal static partial class PartyDungeonTcpTests
         string before = fixture.Snapshot();
         group.Peers[0].Send(16, Coop.Selection(316, 0, difficulty));
         var rejected = group.All();
-        That(rejected[0].Any(packet => packet is { Kind: 1, Opcode: 16, Body: [0, 9, 0, 0] }) &&
-            rejected.All(rows => rows.All(packet => packet.Opcode is not (28 or 29))) && fixture.Snapshot() == before,
-            "316队员次数已满时整队拒绝，未给队长扣材料、疲劳、次数或尝试号");
+        That(rejected[0].Any(packet => packet is { Kind: 1, Opcode: 16, Body: [0, 246, 0, 1] }),
+            "316队员次数已满时整队拒绝并指明失败队员槽1");
+        That(rejected.All(rows => rows.All(packet => packet.Opcode is not (28 or 29))),
+            "316队员次数已满时不向全队发布副本入场包");
+        That(fixture.Snapshot() == before,
+            "316队员次数已满时未给队长扣材料、疲劳、次数或尝试号");
         fixture.Sql("UPDATE character_dungeon_incount SET daily_used=1 WHERE character_id=$p0 AND dungeon=316", group.Peers[1].Id);
         group.Peers[0].Send(16, Coop.Selection(316, 0, difficulty));
         var entry = group.All(); group.ReadEntry(entry); Counts(entry, 2, 4);
@@ -57,6 +61,8 @@ internal static partial class PartyDungeonTcpTests
                 That(pair is [{ Kind: 0, Opcode: 832, Body.Length: 264 }, { Kind: 0, Opcode: 833, Body.Length: 8 }] &&
                     Used(group.Peers[member].Id) == used && Materials(group.Peers[member].Id) == required.Count * portions,
                     "316组队入场或F10按全队同事务各扣一次材料并以832/833投影已提交次数");
+                That(ItemCount(group.Peers[member].Id, 10161611) == 0 && ItemCount(group.Peers[member].Id, required.ItemId) == required.Count * portions,
+                    "整队首次各扣结晶不扣精炼石，F10券耗尽后才回退原材料");
                 foreach (var packet in pair) group.Peers[member].ValidateServiceDayNotice(packet);
             }
         }
@@ -88,8 +94,9 @@ internal static partial class PartyDungeonTcpTests
         }
         long Used(ushort id) => Convert.ToInt64(fixture.Query(
             "SELECT daily_used FROM character_dungeon_incount WHERE character_id=$p0 AND dungeon=316", id).Single()[0]);
-        long Materials(ushort id) => Convert.ToInt64(fixture.Query(
+        long Materials(ushort id) => ItemCount(id, required.ItemId) + ItemCount(id, 10161611) * required.Count;
+        long ItemCount(ushort id, int itemId) => Convert.ToInt64(fixture.Query(
             "SELECT coalesce(sum(json_extract(item_core,'$.Value')),0) FROM character_inventory_items WHERE character_id=$p0 AND json_extract(item_core,'$.ItemId')=$p1",
-            id, required.ItemId).Single()[0]);
+            id, itemId).Single()[0]);
     }
 }
