@@ -21,7 +21,8 @@ internal sealed partial class InventoryCashShopService
             var source = catalog.Get(product.ItemId);
             var definition = packages.Get(product.ItemId);
             if (!source.AllowsUse(character.Level, character.Job) || !InventoryMoveService.RequiredSkillSatisfied(character, source) ||
-                !definition.Available || !definition.AllowsFirstGrowType(character.GrowType) || definition.PackageRewards.IsDefaultOrEmpty)
+                !definition.Available || !definition.AllowsFirstGrowType(character.GrowType) ||
+                definition.PackageRewards.IsDefaultOrEmpty && definition.PackageSelections.IsDefaultOrEmpty)
                 return false;
             int expires = source.Expiration.Resolve(now, shopExpiration, ignoreUsablePeriod);
             if (expires != 0 && expires <= now.ToUnixTimeSeconds())
