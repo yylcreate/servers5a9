@@ -35,6 +35,12 @@ internal static class TcpRegressionTests
         ("fiendwar-raid-flow", FiendwarRaidTcpTests.RunAsync),
         ("fiendwar-board-rules", (_, _, resources) => FiendwarBattlefieldTests.RunBoardProjectionAsync(resources.Archive)),
         ("fiendwar-facility-rules", (_, _, resources) => FiendwarBattlefieldTests.RunFacilitiesAsync(resources.Archive)),
+        ("fiendwar-neutral-rules", (_, _, resources) =>
+        {
+            FiendwarBattlefieldTests.RunNeutralRules(resources.Archive);
+            return Task.CompletedTask;
+        }),
+        ("fiendwar-neutral-entry", FiendwarNeutralTcpTests.RunAsync),
         ("fiendwar-native-area-entry", FiendwarAreaEntryTcpTests.RunAsync),
         ("battle-pass-fiendwar-team-death", FiendwarRaidTcpTests.RunBattlePassTeamDeathAsync),
         ("battle-pass-fiendwar-team-boundary", FiendwarRaidTcpTests.RunBattlePassTeamBoundaryAsync),
@@ -835,6 +841,7 @@ internal static class TcpRegressionTests
         "fiendwar-reward-rules",
         "fiendwar-board-rules",
         "fiendwar-facility-rules",
+        "fiendwar-neutral-rules",
         "fiendwar-recovery-movie",
         "fiendwar-shared-limits",
         "fiendwar-quota-consumption",

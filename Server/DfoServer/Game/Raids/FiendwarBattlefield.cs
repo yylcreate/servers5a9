@@ -127,6 +127,7 @@ internal sealed class FiendwarBattlefield(FiendwarScript script, FiendwarPacing 
     {
         if (!script.Areas.TryGetValue(area, out var definition) || definition.DungeonId <= 0)
             throw new ArgumentOutOfRangeException(nameof(area));
+        var previous = source.Areas.TryGetValue(area, out var existing) ? existing : new FiendwarAreaState();
         var actions = ImmutableArray.CreateBuilder<FiendwarInstruction>();
         foreach (string role in definition.Roles)
         {
@@ -136,8 +137,22 @@ internal sealed class FiendwarBattlefield(FiendwarScript script, FiendwarPacing 
             if (source.Symbols.ContainsKey(symbol)) actions.Add(new(FiendwarOp.SetSymbol,
                 symbol is "[radar state]" or "[battery state]" ? 1 : 0, Key: symbol));
         }
-        actions.Add(new(FiendwarOp.SetDungeon, definition.DungeonId, Key: "clear"));
-        return Apply(source, new(), now, actions.ToImmutable(), (area, new()));
+
+        // 同格敌军与中立怪并存时(enemy_monster)优先出战敌军，单次通关只清除本次击败的一侧并保留占领与剩余中立怪。
+        FiendwarAreaState updated = previous.Enemy is not null
+            ? previous with { Enemy = null, Warning = false }
+            : previous with { Monster = null, Warning = false };
+        if (previous.Enemy is not null)
+        {
+            actions.Add(new(FiendwarOp.ResetTimer, area, Key: "move_enemy"));
+            actions.Add(new(FiendwarOp.ResetTimer, area, Key: "warning_enemy"));
+        }
+
+        // 普通战场区域不写死 clear，避免同格残留中立怪或后续重新刷怪/移动进图被 AllowsFiendwarEntry 拦截。
+        if (script.Guide || definition.Roles.Any(static role => role != "[ally area]"))
+            actions.Add(new(FiendwarOp.SetDungeon, definition.DungeonId, Key: "clear"));
+
+        return Apply(source, new(), now, actions.ToImmutable(), (area, updated));
     }
 
     public FiendwarFieldChange Apply(FiendwarFieldState source, FiendwarFieldEvent signal, DateTimeOffset now) =>
