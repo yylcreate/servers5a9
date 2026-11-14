@@ -34,8 +34,9 @@ internal static partial class FormalDungeonTcpTests
                 });
                 var items = resources.ItemResources;
                 var inventory = new InventoryService(items.Items, items.GoldLimits, items.EpicPieces);
-                created = InventoryService.Commit(repository, owner, created, inventory.Grant(created,
-                    [new(10161613, 2), new(3330, 60), new(10305821, 4)]));
+                var grant = inventory.Grant(created, [new(10161613, 2), new(3330, 60), new(10305821, 4)]);
+                That(grant.Accepted, "受限券TCP夹具必须成功发放真实门票及回退材料");
+                created = InventoryService.Commit(repository, owner, created, grant);
             }
             using var peer = Open(fixture);
             peer.Select(created.Slot, prepared: true, resumeTown: true, room: false);

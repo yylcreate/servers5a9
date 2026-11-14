@@ -14,8 +14,9 @@ internal static partial class PartyDungeonTcpTests
         var (done, position) = DungeonEntryCostTests.Selection(resources.Towns, 316);
         done.UnionWith(resources.Quests.All.Select(quest => quest.Id));
         byte difficulty = definition.TryGetDesignatedDifficulty(out byte designated) ? designated : (byte)0;
+        That(fixture.UtcNow == now, "组队抵料发放与次数账本使用同一测试时刻");
         using var group = new Coop(fixture, resources, "particular", position, [.. done], 95, 2,
-            rewards: [new(required.ItemId, required.Count * 4), new(10161611, 1)]);
+            rewards: [new(required.ItemId, required.Count * 4), new(10161611, 1)], rewardNow: fixture.UtcNow);
         var period = DungeonIncountPolicy.Period(now);
         int completedRounds = 0;
         for (int member = 0; member < group.Peers.Length; member++)

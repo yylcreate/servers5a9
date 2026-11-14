@@ -39,9 +39,11 @@ internal static partial class FormalDungeonTcpTests
                     { Experience = growth.GetLevelStartExperience(95) }, resources.Learning)
             });
             var items = resources.ItemResources;
-            var inventory = new InventoryService(items.Items, items.GoldLimits, items.EpicPieces);
-            return InventoryService.Commit(repository, owner, character, inventory.Grant(character,
-                [new(required.ItemId, checked(required.Count * 5)), new(10161611, 2)]));
+            var grant = InventoryRewardGrantService.TryGrantBatch(character,
+                [new(required.ItemId, checked(required.Count * 6)), new(10161611, 1)],
+                items.Items, items.GoldLimits, items.EpicPieces, utcNow: clock.Now);
+            That(grant.Accepted, "魔界TCP夹具按真实堆叠上限和测试时钟发放材料");
+            return InventoryService.Commit(repository, owner, character, grant);
         }
         var first = Create("Rift316A");
         var second = Create("Rift316B");
@@ -132,9 +134,9 @@ internal static partial class FormalDungeonTcpTests
             That(peer.ParticularHellUsed == used && Used(peer.Id) == used &&
                 Materials(peer.Id) == required.Count * materialPortions,
                 "832/833在正式入场扣料后发布，与当前角色真实已提交账本和材料一致");
-            if (clock.Now == initialDay && used <= 2)
-                That(ItemCount(peer.Id, required.ItemId) == required.Count * 5 && ItemCount(peer.Id, 10161611) == 2 - used,
-                    "真实TCP前两次优先结晶，精炼石保持不变，次数仍逐次提交");
+            if (clock.Now == initialDay)
+                That(ItemCount(peer.Id, required.ItemId) == required.Count * (7 - used) && ItemCount(peer.Id, 10161611) == 0,
+                    "真实TCP首次优先单张结晶且不扣精炼石，后续整笔回退精炼石，次数逐次提交");
         }
         void ValidateCounts(TcpPeer peer, WirePacket[] packets)
         {
