@@ -20,7 +20,12 @@ internal static partial class FormalDungeonTcpTests
         {
             bool allowed = dungeon is 190 or 310;
             var (done, position) = DungeonEntryCostTests.Selection(resources.Towns, dungeon);
+            var area = resources.Towns.Areas[(position.Town, position.Area)];
+            var world = resources.Towns.DungeonMaps[area.DungeonWorldMap!.Value];
+            That(!done.Overlaps(world.HellLegendQuests), "普通深渊夹具不移除城镇和边界必需前置任务");
             done.UnionWith(resources.Quests.All.Select(quest => quest.Id));
+            // 本组验证普通深渊抵料；沿已有普通掉落夹具策略，不完成独立星空前置。
+            done.ExceptWith(world.HellLegendQuests);
             Character created;
             using (var owner = new AccountOwners().Acquire(fixture.Options.DevelopmentAccount, () => { }))
             {
