@@ -99,7 +99,7 @@ internal static class NativeChannelTcpTests
         peer.Expect(1, 692, [1]);
     }
 
-    static async Task<TcpClient> Connect(int port)
+    internal static async Task<TcpClient> Connect(int port)
     {
         var client = new TcpClient { NoDelay = true };
         try { await client.ConnectAsync(IPAddress.Loopback, port).WaitAsync(TimeSpan.FromSeconds(3)); return client; }
@@ -116,7 +116,7 @@ internal static class NativeChannelTcpTests
         body.CopyTo(frame, 13);
         return frame;
     }
-    static async Task Send(TcpClient peer, uint token) => await peer.GetStream().WriteAsync(Frame(token));
+    internal static async Task Send(TcpClient peer, uint token) => await peer.GetStream().WriteAsync(Frame(token));
     static async Task Closed(TcpClient peer)
     {
         try
