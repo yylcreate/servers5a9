@@ -45,7 +45,8 @@ internal sealed partial class GameSession
             PreviousQuests = previous,
             PreviousSkillSwitchInventory = expected.SkillSwitchInventory
         };
-        var change = new InventoryResult(true, 0, plan.Inventory) { WholeListRefresh = true, Receipt = receipt };
+        var change = new InventoryResult(true, 0, plan.Inventory)
+        { WholeListRefresh = plan.CustodySource == AuctionCustodySource.Entity, Receipt = receipt };
         return (result, change);
     });
 

@@ -609,7 +609,7 @@ internal static class ServerRuntime
         var auctionCategories = new Game.Auction.AuctionCategoryResolver(itemResources.Items);
         var auctions = new Game.Auction.AuctionService(repository, auctionCategories,
             itemResources.Items, itemResources.EpicPieces, Network.Builders.AuctionPackets.ItemEntrySnapshot,
-            Network.Builders.AuctionPackets.ItemCoreFromEntry);
+            Network.Builders.AuctionPackets.ItemCoreFromEntry, itemResources.GoldLimits);
         if (options.AuctionSeedCount > 0)
         {
             // 建库与迁移由上面的 CharacterRepository 构造完成，种子在开始监听之前写入。

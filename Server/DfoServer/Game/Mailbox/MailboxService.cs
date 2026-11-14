@@ -22,11 +22,13 @@ internal sealed class MailboxService(IMailboxStore store, ItemCatalog items, Gol
     public static int Day(DateTimeOffset now) => int.Parse(now.UtcDateTime.AddHours(2).ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture));
 
     public MailboxRecipient? FindRecipient(string name) => store.FindMailRecipient(name);
-    public MailboxPage Open(AccountOwners.Lease owner, ushort characterId, DateTimeOffset now)
+    public MailboxPage Open(AccountOwners.Lease owner, Character character, DateTimeOffset now) => owner.Execute(() =>
     {
-        store.ExpireMailbox(owner, characterId, now.ToUnixTimeSeconds());
-        return store.LoadMailbox(owner, characterId, now.ToUnixTimeSeconds());
-    }
+        store.ExpireMailbox(owner, character.Id, now.ToUnixTimeSeconds());
+        // 只在正常打开/入城的完整列表边界调整本金封；领取ACK不能替换客户端正在引用的邮件对象。
+        store.RebalanceAuctionGoldMails(owner, character, Math.Max(1, new CurrencyService(goldLimits).CarryLimit(character)), now.ToUnixTimeSeconds());
+        return store.LoadMailbox(owner, character.Id, now.ToUnixTimeSeconds());
+    });
 
     public MailboxError PlanSend(Character character, string account, MailboxSendRequest request, DateTimeOffset now, out MailboxSendPlan? plan)
     {
@@ -258,7 +260,8 @@ internal sealed class MailboxService(IMailboxStore store, ItemCatalog items, Gol
             return MailboxError.InventoryFull;
         var after = grant.Plan!.After with { Gold = checked((uint)(grant.Plan.After.Gold + gold)) };
         plan = new(new(character.Inventory, after, "mail_claim", grant.Plan.CharacterPrecondition ?? new(character)), claims, received, goldMails.ToImmutable(),
-            now.ToUnixTimeSeconds(), results.ToImmutable());
+            now.ToUnixTimeSeconds(), results.ToImmutable())
+        { GoldChunkLimit = Math.Max(1, new CurrencyService(goldLimits).CarryLimit(character)) };
         return MailboxError.None;
     }
     public MailboxResult Claim(AccountOwners.Lease owner, Character character, MailboxClaimPlan plan) => store.ClaimMail(owner, character, plan);

@@ -166,6 +166,8 @@ internal sealed partial class CharacterRepository
         command.CommandText = "DELETE FROM item_purchase_counts WHERE account=$account AND character_id=$id";
         command.ExecuteNonQuery();
         // 发给其他角色的邮件保留发送者快照；本角色收件邮箱连同历史和托管资产一并清理。
+        command.CommandText = "DELETE FROM auction_gold_deliveries WHERE recipient_id=$id AND recipient_account=$account";
+        command.ExecuteNonQuery();
         command.CommandText = "DELETE FROM mailbox_audit_log WHERE mail_id IN (SELECT mail_id FROM mailbox_messages WHERE recipient_id=$id AND recipient_account=$account)";
         command.ExecuteNonQuery();
         command.CommandText = "DELETE FROM mailbox_attachments WHERE mail_id IN (SELECT mail_id FROM mailbox_messages WHERE recipient_id=$id AND recipient_account=$account)";
@@ -196,7 +198,7 @@ internal sealed partial class CharacterRepository
     static void RequireDeletionDependencies(SqliteConnection db, SqliteTransaction tx)
     {
         var affected = DeletionTables.Concat(["characters", "cube_premium", "item_making_skill_info", "character_inventory_items", "character_inventory_slots",
-            "inventory_avatar_details", "inventory_creature_details", "mailbox_messages", "mailbox_attachments", "mailbox_audit_log",
+            "inventory_avatar_details", "inventory_creature_details", "mailbox_messages", "mailbox_attachments", "mailbox_audit_log", "auction_gold_deliveries",
             "shop_purchase_counts", "item_purchase_counts", "account_completed_quests", "account_pvp_private_characters", "account_adventure_representatives",
             // ON DELETE SET NULL保留眩惑本周名额，不能加入按角色删除的表清单。
             "account_dazzlement_tower_bindings",

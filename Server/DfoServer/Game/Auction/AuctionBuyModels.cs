@@ -245,6 +245,9 @@ internal sealed record AuctionCustodyMail(
     long Created,
     long? Expires)
 {
+    // 仅新余额本金使用延续账本；每个来源只投一封活跃邮件，领取后在原事务续封。
+    public long PrincipalGold { get; init; }
+    public int PrincipalChunkLimit { get; init; }
     /// <summary>
     /// 邮件表对发件人名（29 字节）与正文（511 字节）都有字节上限。**在规划期就校验**：
     /// 超限时按「数据不可用」拒绝并把是哪一段写进日志，而不是让那次托管投递在事务里抛出去
@@ -300,6 +303,8 @@ internal sealed record AuctionBuyPlan(
     public ImmutableArray<byte> SourceItemEntry { get; init; } = [];
     /// <summary>规划时该行实收的押金；部分成交也冻结原额，提交时不得沿用陈旧账本。</summary>
     public int SourceDepositGold { get; init; }
+    public AuctionCustodySource CustodySource { get; init; }
+    public AuctionPriceCurrency PriceCurrency { get; init; }
     public int PurchaseCount { get; init; }
     public int EffectivePurchaseCount => PurchaseCount > 0 ? PurchaseCount : ItemCount;
     public int RemainingCount => ItemCount - EffectivePurchaseCount;

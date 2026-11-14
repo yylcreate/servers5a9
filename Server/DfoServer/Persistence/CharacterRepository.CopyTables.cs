@@ -195,6 +195,7 @@ internal sealed partial class CharacterRepository
         "inventory_audit_log",
         "mailbox_audit_log",
         "mailbox_messages",
+        "auction_gold_deliveries",
         "marriage_active_members",
         "marriage_records",
         "quest_eligibility_mail_dispatches",

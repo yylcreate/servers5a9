@@ -1093,7 +1093,9 @@ CREATE TABLE auction_listings(
   expires_at_unix INTEGER NOT NULL CHECK(expires_at_unix>=posted_at_unix),
   settled_at_unix INTEGER,
   -- deposit_gold: 挂牌阶段收取的保证金（金币，逐行记录）。取消上架不退还、到期未售按此金额原额退还。
-  deposit_gold INTEGER NOT NULL DEFAULT 0 CHECK(deposit_gold BETWEEN 0 AND 2147483647)
+  deposit_gold INTEGER NOT NULL DEFAULT 0 CHECK(deposit_gold BETWEEN 0 AND 2147483647),
+  custody_source INTEGER NOT NULL DEFAULT 0 CHECK(custody_source IN (0,1)),
+  price_currency INTEGER NOT NULL DEFAULT 0 CHECK(price_currency=custody_source)
 );
 CREATE INDEX auction_listings_expiry ON auction_listings(state,expires_at_unix);
 CREATE INDEX auction_listings_seller ON auction_listings(seller_character_id,state);
@@ -2745,3 +2747,21 @@ CREATE TABLE account_seen_notices(
     account TEXT NOT NULL REFERENCES accounts(account_id),
     notice_id INTEGER NOT NULL CHECK(notice_id BETWEEN 0 AND 127),
     PRIMARY KEY(account,notice_id));
+
+CREATE TABLE auction_gold_deliveries(
+    source_key TEXT PRIMARY KEY,
+    recipient_id INTEGER NOT NULL,
+    recipient_account TEXT NOT NULL,
+    total_gold INTEGER NOT NULL CHECK(total_gold BETWEEN 1 AND 2147483647),
+    claimed_gold INTEGER NOT NULL DEFAULT 0 CHECK(claimed_gold>=0),
+    pending_gold INTEGER NOT NULL CHECK(pending_gold BETWEEN 0 AND 2147483647),
+    remaining_gold INTEGER NOT NULL CHECK(remaining_gold>=0),
+    voided_gold INTEGER NOT NULL DEFAULT 0 CHECK(voided_gold>=0),
+    active_mail_id INTEGER UNIQUE REFERENCES mailbox_messages(mail_id) DEFERRABLE INITIALLY DEFERRED,
+    revision INTEGER NOT NULL DEFAULT 0 CHECK(revision>=0),
+    FOREIGN KEY(recipient_id,recipient_account) REFERENCES characters(id,account) ON DELETE CASCADE,
+    CHECK(total_gold=claimed_gold+pending_gold+remaining_gold+voided_gold),
+    CHECK((pending_gold>0 AND active_mail_id IS NOT NULL) OR
+          (pending_gold=0 AND remaining_gold=0 AND active_mail_id IS NULL))
+);
+CREATE INDEX auction_gold_deliveries_recipient ON auction_gold_deliveries(recipient_id,recipient_account);

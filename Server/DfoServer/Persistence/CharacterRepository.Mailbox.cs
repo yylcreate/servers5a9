@@ -132,7 +132,7 @@ internal sealed partial class CharacterRepository
                     throw new InvalidDataException("邮件附件所有权失配或同时存在真实库存槽位");
                 attachments.Add(new(checked((uint)reader.GetInt64(0)), item));
             }
-        return entry with { Attachments = attachments.ToImmutable() };
+        return entry with { Attachments = attachments.ToImmutable(), GoldSource = ReadAuctionGoldSource(db, tx, id) };
     }
 
     public ImmutableArray<MailboxClaim> LoadMailClaims(AccountOwners.Lease owner, ushort characterId, ImmutableArray<uint> ids, long now) => owner.Execute(() =>
@@ -251,6 +251,7 @@ internal sealed partial class CharacterRepository
         var current = ReadClaims(db, tx, expected.Id, ids, now);
         if (current.Length != plan.Claims.Length || current.Where((claim, index) =>
             claim.Mail.Revision != plan.Claims[index].Mail.Revision || claim.Mail.Gold != plan.Claims[index].Mail.Gold ||
+            claim.Mail.GoldSource != plan.Claims[index].Mail.GoldSource ||
             !claim.Mail.Attachments.SequenceEqual(plan.Claims[index].Mail.Attachments)).Any())
             return MailboxResult.Reject(MailboxError.MailMissing);
         if (plan.Items.Any(item => item.IsExpired(now)))
@@ -270,6 +271,7 @@ internal sealed partial class CharacterRepository
                 throw new InvalidOperationException("邮件附件领取失去资格");
         }
         var successes = plan.Results.Where(change => change.Error == MailboxError.None).ToLookup(change => change.MailId);
+        bool continuedGold = false;
         foreach (var group in current.GroupBy(claim => claim.Mail.Id))
         {
             var mail = group.First().Mail;
@@ -282,6 +284,8 @@ internal sealed partial class CharacterRepository
             command.CommandText = "UPDATE mailbox_messages SET gold=$gold,state=CASE WHEN state=3 THEN 3 ELSE 2 END,revision=revision+1 WHERE mail_id=$mail AND revision=$revision";
             if (command.ExecuteNonQuery() != 1)
                 throw new InvalidOperationException("邮件领取版本已变化");
+            if (plan.GoldMails.Contains(mail.Id))
+                continuedGold |= ContinueAuctionGold(db, tx, owner, expected.Id, mail, plan.GoldChunkLimit, plan.Now);
             AuditMail(db, tx, mail.Id, owner.Account, expected.Id, owner.Generation, "claim", plan.Now,
                 new { Claims = successes[mail.Id].Select(change => change.ClaimId).ToArray(), Gold = plan.GoldMails.Contains(mail.Id) ? mail.Gold : 0,
                     Items = mail.Attachments.Where(attachment => incoming.ContainsKey(attachment.Item.Uid)).Select(attachment => attachment.Item).ToArray() });
@@ -291,8 +295,10 @@ internal sealed partial class CharacterRepository
             DeleteHeldItem(db, tx, owner.Account, expected.Id, item.Uid);
         // 原成功附件已真实入包并完成原认领/审计；来源随本笔原事务一起提交。
         ApplyBattlePassUndefeatedSongMail(db, tx, owner.Account, expected.Id, plan, DateTimeOffset.FromUnixTimeSeconds(now));
+        var continuedRecipient = continuedGold ? FindMailRecipientById(db, tx, expected.Id) : null;
         tx.Commit();
-        return new(MailboxError.None, character) { Claimed = plan.Results };
+        return new(MailboxError.None, character) { Claimed = plan.Results,
+            Recipient = continuedRecipient };
     });
 
     // force：仅供开发 GM 强制删除（state=0）。跳过「未领取资产」「已过期」两条常规限制，
@@ -337,6 +343,7 @@ internal sealed partial class CharacterRepository
             ushort next = state == 2 && mail.State == 3 ? (ushort)3 : state;
             if (next == mail.State)
                 continue;
+            if (state == 0 && force) VoidAuctionGold(db, tx, owner, characterId, mail, now);
             bool voidExpired = state == 0 && !force && mail.Attachments.Length != 0;
             if (voidExpired)
                 VoidExpiredMailAttachments(db, tx, owner.Account, characterId, mail, now);
@@ -345,6 +352,8 @@ internal sealed partial class CharacterRepository
             command.Parameters.AddWithValue("$state", next);
             command.CommandText = voidExpired
                 ? "UPDATE mailbox_messages SET state=$state,gold=0,revision=revision+1 WHERE mail_id=$mail AND gold=0"
+                : state == 0 && force && mail.GoldSource is not null
+                ? "UPDATE mailbox_messages SET state=$state,gold=0,revision=revision+1 WHERE mail_id=$mail"
                 : "UPDATE mailbox_messages SET state=$state,revision=revision+1 WHERE mail_id=$mail";
             if (command.ExecuteNonQuery() != 1)
                 throw new InvalidOperationException(voidExpired ? "过期附件邮件状态已变化" : "邮件状态已变化");
@@ -401,6 +410,7 @@ internal sealed partial class CharacterRepository
         {
             AuditMail(db, tx, mail.Id, owner.Account, characterId, owner.Generation, "gm-delete", now,
                 new { mail.State, mail.Gold, mail.Attachments });
+            VoidAuctionGold(db, tx, owner, characterId, mail, now);
             command.Parameters.Clear();
             command.Parameters.AddWithValue("$mail", mail.Id);
             command.CommandText = "UPDATE mailbox_attachments SET claimed=1,item_uid=NULL WHERE mail_id=$mail AND claimed=0";
