@@ -40,7 +40,8 @@ internal static partial class FormalDungeonTcpTests
             }
             using var peer = Open(fixture);
             peer.Select(created.Slot, prepared: true, resumeTown: true, room: false);
-            SelectMap(peer, incompleteHellQuest: false);
+            SelectMap(peer, incompleteHellQuest: false,
+                daybreakRemaining: dungeon is 291100308 or 7191 ? (byte)2 : null);
             byte[] request = Selection(dungeon == 7539 ? (byte)2 : (byte)4);
             BinaryPrimitives.WriteUInt32LittleEndian(request, (uint)dungeon);
             BinaryPrimitives.WriteUInt32LittleEndian(request.AsSpan(16), 0);

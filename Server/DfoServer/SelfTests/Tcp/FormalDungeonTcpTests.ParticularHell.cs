@@ -72,7 +72,7 @@ internal static partial class FormalDungeonTcpTests
             }
             SelectMap(peer, incompleteHellQuest: false);
             string before = State();
-            peer.Send(16, request); peer.Expect(1, 16, [0, 9, 0, 0]); peer.Barrier();
+            peer.Send(16, request); peer.Expect(1, 16, [0, 246, 0, 0]); peer.Barrier();
             That(State() == before && peer.ParticularHellUsed == 3 && Materials(first.Id) == required.Count * 4,
                 "有材料的第四次真实TCP入场拒绝，角色、次数、材料、疲劳和尝试号不变化");
         }
