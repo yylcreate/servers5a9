@@ -66,7 +66,22 @@ internal static partial class FormalDungeonTcpTests
             if (i == 1) f.Sql("UPDATE character_fatigue SET used=maximum-3,remaining=3 WHERE character_id=$p0",role.Id);
             admissionRoles.Add((admissionAccount,role.Id));
         }
-        await f.StartAsync();
+        var countRoles = new List<(string Account,ushort Id)>();
+        foreach (string tag in new[] { "s5", "p1", "p2" })
+        {
+            string acc = "hope-" + tag;
+            using var owner = new AccountOwners().Acquire(acc, () => { });
+            var seed = CharacterCreation.Prepare("Hope" + tag, resources.Characters.Get(0), position, position, resources.Learning.Get);
+            var repository = new CharacterRepository(f.Database, resources.Quests);
+            var role = repository.Create(owner, seed with
+            {
+                Level = 95, AcceptedStoryLevel = 95, CompletedQuests = done.ToArray(),
+                InitialLearning = SkillPointLedger.Synchronize(0, 0, 95, seed.InitialLearning with
+                    { Experience = resources.Growth.GetLevelStartExperience(95) }, resources.Learning)
+            });
+            countRoles.Add((acc, role.Id));
+        }
+        await f.StartAsync(startupTimeout: TimeSpan.FromMinutes(3));
         That(DfoServer.Network.Management.DevelopmentGmClient.TryExecute(f.Options.GmPort,"infinite-fatigue off",out var mode) &&
             mode == "OK {\"infiniteFatigue\":false}","显式关闭默认开发无限疲劳，验证真实扣费");
         var entry = new byte[25];BinaryPrimitives.WriteUInt32LittleEndian(entry,8523);entry[4]=hope.Difficulty;entry[9]=255;entry[10]=255;
@@ -258,8 +273,9 @@ internal static partial class FormalDungeonTcpTests
         int ack = Array.FindIndex(returned,p => p is {Kind:1,Opcode:72,Body:[1,1,2]});
         int state = Array.FindIndex(returned,p => p is {Kind:0,Opcode:3,Body:[1,_,_,0]});
         int townNotice = Array.FindIndex(returned,p => p is {Kind:0,Opcode:24});
-        That(ack >= 0 && state > ack && townNotice > state && returned.All(p => p.Opcode is not (28 or 29)),
-            "希望次数耗尽再次挑战必须确认回城并结束旧场景，不能静默丢弃72");
+        That(ack >= 0 && state > ack && townNotice > state && returned.All(p => p.Opcode is not (28 or 29)) &&
+            returned.Any(p => p is {Kind:0,Opcode:550} && p.Body.SequenceEqual(new byte[]{0x4B,0x21,0,0,0,0})),
+            "希望次数耗尽再次挑战必须确认回城并补发实际550(0/0)且结束旧场景，不能静默丢弃72");
         That(CountState() == countsBeforeRetry &&
             f.Snapshot("SELECT * FROM character_dungeon_state WHERE character_id=$p0",created.Id) == attemptBeforeRetry &&
             f.Snapshot("SELECT * FROM character_operation_hope_reward_receipts WHERE character_id=$p0",created.Id) == rewardsBeforeRetry,
@@ -268,7 +284,7 @@ internal static partial class FormalDungeonTcpTests
         peer.Send(1598,[]);peer.Expect(1,1598,[1,0,0,0,0]);
         peer.Send(15,Build(w=>w.Write((uint)8523)));peer.Expect(1,15,[1]);
         QuestLifecycleTcpTests.DrainNotifications(peer);
-        peer.Send(16,entry);peer.Expect(1,16,[0,9,0,0]);peer.Barrier();
+        peer.Send(16,entry);peer.Expect(1,16,[0,246,0,0]);peer.Barrier();
         That(CountState() == countsBeforeRetry,"返回选图仍拒绝已耗尽次数，不绕过准入");
         peer.Send(132);peer.Expect(1,132,[1]);QuestLifecycleTcpTests.DrainNotifications(peer);
         f.Sql("UPDATE character_dungeon_incount SET daily_used=0,weekly_used=0 WHERE character_id=$p0 AND dungeon=$p1",
@@ -291,12 +307,177 @@ internal static partial class FormalDungeonTcpTests
             f.Query("SELECT town,area FROM characters WHERE id=$p0",created.Id) is [[54L,1L]],
             "希望领奖返城后黑市→灰色墓地及黑市→中央竞技场主线通路均可往返，完成位保持");
 
-        void DrainDeath(List<WirePacket> notices)
+        byte[] Hope550(byte daily, byte weekly) => [0x4B, 0x21, 0, 0, daily, weekly];
+        WirePacket[] SingleHope550(WirePacket[] packets) =>
+            packets.Where(packet => packet is { Kind: 0, Opcode: 550 } && U32(packet.Body, 0) == 8523).ToArray();
+        void ClearSoloHope(TcpPeer client, ushort activeQuest, byte[] runInfo, byte[] runMap)
         {
-            peer.SendBarrier();
+            int runOrdinal = runInfo[7];
+            var runMaze = hope.Mazes[runOrdinal];
+            var runPath = RouteFor(runMaze, activeQuest, new(runMap[0], runMap[1]), false);
+            for (int at = 0; at < runPath.Count; at++)
+            {
+                Load(client); QuestLifecycleTcpTests.DrainNotifications(client);
+                foreach (int offset in Enumerable.Range(0, runMap[18]).Select(i => 19 + 22 * i)
+                    .Where(offset => runMap[offset + 13] != 9 && runMap[offset + 21] == 0).OrderBy(offset => runMap[offset + 13] == 3))
+                {
+                    client.Send(39, Death(U16(runMap, offset + 6), client.Id, runMap[offset + 12]));
+                    client.Expect(0, 38);
+                    DrainDeathFor(client, []);
+                }
+                if (at + 1 == runPath.Count) break;
+                var next = runPath[at + 1];
+                var move = new byte[100];
+                move[0] = checked((byte)next.X);
+                move[1] = checked((byte)next.Y);
+                client.Send(45, move);
+                client.Expect(1, 45, [1]);
+                runMap = client.Expect(0, 29).Body;
+            }
+            client.Send(46, DungeonSettlementProtocolTests.Report(client.Id, 99));
+            PartyDungeonTcpTests.Drain(client);
+            client.Send(69); PartyDungeonTcpTests.Drain(client);
+            client.Send(70); PartyDungeonTcpTests.Drain(client);
+            client.Send(71, [0, 0]); PartyDungeonTcpTests.Drain(client);
+        }
+
+        // #1257：完整 3 次单人希望（入场 HUD + 42 返城 + 72{1,1} 选图 + 72{1,0} 回城 + 4次拒绝 + 重连）真实 NOTI 550 验证。
+        using (var solo = Open(f, countRoles[0].Account))
+        {
+            solo.Select(prepared: true, resumeTown: true, room: false);
+            Bytes(solo.EnterCounts.Single(body => U32(body, 0) == 8523), Hope550(3, 3), "选角入城初始化希望 550 为 3/3");
+
+            // 第1次：入场 550=3/3（HUD 3-1=2/3），42 回城 550=2/2（世界地图 2/3）。
+            solo.Send(1598, []); solo.Expect(1, 1598, [1, 0, 0, 0, 0]);
+            solo.Send(15, Build(w => w.Write((uint)8523))); solo.Expect(1, 15, [1]);
+            PartyDungeonTcpTests.Drain(solo);
+            solo.Send(16, entry);
+            var enter1 = PartyDungeonTcpTests.Drain(solo);
+            That(SingleHope550(enter1).Single().Body.SequenceEqual(Hope550(3, 3)) &&
+                f.Query("SELECT daily_used,weekly_used FROM character_dungeon_incount WHERE character_id=$p0 AND dungeon=$p1",
+                    countRoles[0].Id, incountRow.CountKey) is [[1L, 1L]],
+                "第1次希望入场数据库记1/1，副本内550保持3/3使HUD显示2/3");
+            Load(solo); PartyDungeonTcpTests.Drain(solo);
+            solo.Send(42);
+            var exit1 = PartyDungeonTcpTests.Drain(solo);
+            That(exit1.Any(p => p is { Kind: 1, Opcode: 42, Body: [1] }) &&
+                SingleHope550(exit1).Single().Body.SequenceEqual(Hope550(2, 2)),
+                "第1次42离场回城550刷新为实际剩余2/2");
+
+            // 第2次：入场 550=2/2（HUD 2-1=1/3），通关后72{1,1}选其他副本 550=1/1 且在 27 之前送达。
+            solo.Send(1598, []); solo.Expect(1, 1598, [1, 0, 0, 0, 0]);
+            solo.Send(15, Build(w => w.Write((uint)8523))); solo.Expect(1, 15, [1]);
+            PartyDungeonTcpTests.Drain(solo);
+            solo.Send(16, entry);
+            var enter2 = PartyDungeonTcpTests.Drain(solo);
+            That(SingleHope550(enter2).Single().Body.SequenceEqual(Hope550(2, 2)) &&
+                f.Query("SELECT daily_used,weekly_used FROM character_dungeon_incount WHERE character_id=$p0 AND dungeon=$p1",
+                    countRoles[0].Id, incountRow.CountKey) is [[2L, 2L]],
+                "第2次希望入场数据库记2/2，副本内550为2/2使HUD显示1/3");
+            ushort q2 = U16(enter2.Single(p => p is { Kind: 1, Opcode: 31 }).Body, 1);
+            var info2 = enter2.Single(p => p is { Kind: 0, Opcode: 28 }).Body;
+            var map2 = enter2.Single(p => p is { Kind: 0, Opcode: 29 }).Body;
+            ClearSoloHope(solo, q2, info2, map2);
+            solo.Send(72, [2, 1]); solo.Expect(1, 72, [1, 2, 1]);
+            solo.Send(72, [1, 1]);
+            var otherSel = PartyDungeonTcpTests.Drain(solo);
+            int idx550 = Array.FindIndex(otherSel, p => p is { Kind: 0, Opcode: 550 } && U32(p.Body, 0) == 8523);
+            int idx27 = Array.FindIndex(otherSel, p => p is { Kind: 0, Opcode: 27 });
+            That(idx550 >= 0 && idx27 > idx550 && otherSel[idx550].Body.SequenceEqual(Hope550(1, 1)),
+                "第2次72{1,1}选择其他副本离场在NOTI 27之前发送实际550(1/1)");
+            solo.Send(132); solo.Expect(1, 132, [1]); PartyDungeonTcpTests.Drain(solo);
+
+            // 第3次：入场 550=1/1（HUD 1-1=0/3 耗尽色），通关后72{1,0}按回城确认且 550=0/0。
+            solo.Send(1598, []); solo.Expect(1, 1598, [1, 0, 0, 0, 0]);
+            solo.Send(15, Build(w => w.Write((uint)8523))); solo.Expect(1, 15, [1]);
+            PartyDungeonTcpTests.Drain(solo);
+            solo.Send(16, entry);
+            var enter3 = PartyDungeonTcpTests.Drain(solo);
+            That(SingleHope550(enter3).Single().Body.SequenceEqual(Hope550(1, 1)) &&
+                f.Query("SELECT daily_used,weekly_used FROM character_dungeon_incount WHERE character_id=$p0 AND dungeon=$p1",
+                    countRoles[0].Id, incountRow.CountKey) is [[3L, 3L]],
+                "第3次希望入场数据库记3/3，副本内550为1/1使HUD显示0/3");
+            ushort q3 = U16(enter3.Single(p => p is { Kind: 1, Opcode: 31 }).Body, 1);
+            var info3 = enter3.Single(p => p is { Kind: 0, Opcode: 28 }).Body;
+            var map3 = enter3.Single(p => p is { Kind: 0, Opcode: 29 }).Body;
+            ClearSoloHope(solo, q3, info3, map3);
+            solo.Send(72, [2, 0]); solo.Expect(1, 72, [1, 2, 0]);
+            solo.Send(72, [1, 0]);
+            var retryRet = PartyDungeonTcpTests.Drain(solo);
+            That(retryRet.Any(p => p is { Kind: 1, Opcode: 72, Body: [1, 1, 2] }) &&
+                retryRet.Any(p => p is { Kind: 0, Opcode: 24 }) &&
+                SingleHope550(retryRet).Single().Body.SequenceEqual(Hope550(0, 0)),
+                "第3次72{1,0}回城确认后550刷新为0/0");
+
+            // 第4次入场拒绝。
+            solo.Send(1598, []); solo.Expect(1, 1598, [1, 0, 0, 0, 0]);
+            solo.Send(15, Build(w => w.Write((uint)8523))); solo.Expect(1, 15, [1]);
+            PartyDungeonTcpTests.Drain(solo);
+            solo.Send(16, entry);
+            solo.Expect(1, 16, [0, 246, 0, 0]);
+            PartyDungeonTcpTests.Drain(solo);
+            solo.Send(132); solo.Expect(1, 132, [1]); PartyDungeonTcpTests.Drain(solo);
+        }
+        using (var relog = Open(f, countRoles[0].Account))
+        {
+            relog.Select(prepared: true, resumeTown: true, room: false);
+            Bytes(relog.EnterCounts.Single(body => U32(body, 0) == 8523), Hope550(0, 0),
+                "3次用尽重连城镇550保持实际0/0");
+        }
+
+        // #1257：组队希望真实 TCP 入场(550=3/3)与离场(550=2/2)。
+        using (var pLeader = Open(f, countRoles[1].Account))
+        using (var pMember = Open(f, countRoles[2].Account))
+        {
+            pLeader.Select(prepared: true, resumeTown: true, room: false);
+            pMember.Select(prepared: true, resumeTown: true, room: false);
+            PartyDungeonTcpTests.Drain(pLeader); PartyDungeonTcpTests.Drain(pMember);
+            foreach (var member in new[] { pLeader, pMember })
+            {
+                member.Send(2, Build(w =>
+                {
+                    w.Write((byte)5); w.Write(0x0100007fu); w.Write(0x0100007fu);
+                    w.Write((ushort)(31100 + (ReferenceEquals(member, pLeader) ? 0 : 1))); w.Write(512u);
+                }));
+                PartyDungeonTcpTests.Drain(member);
+            }
+            pLeader.Send(10, Build(w => { w.Write(pMember.Id); w.Write((byte)0); w.Write(0u); w.Write(new byte[6]); }));
+            PartyDungeonTcpTests.Drain(pLeader); PartyDungeonTcpTests.Drain(pMember);
+            pMember.Send(11, Build(w => { w.Write(pLeader.Id); w.Write((byte)0); w.Write(0u); }));
+            var pJoinedM = PartyDungeonTcpTests.Drain(pMember);
+            var pJoinedL = PartyDungeonTcpTests.Drain(pLeader);
+            That(pJoinedM.Any(packet => packet is { Kind: 0, Opcode: 9 }) && pJoinedL.Any(packet => packet is { Kind: 0, Opcode: 9 }),
+                "组队希望双方确认已加入同一队伍");
+
+            pLeader.Send(1598, []); pLeader.Expect(1, 1598, [1, 0, 0, 0, 0]);
+            pLeader.Send(15, Build(w => w.Write((uint)8523)));
+            PartyDungeonTcpTests.Drain(pLeader); PartyDungeonTcpTests.Drain(pMember);
+            pLeader.Send(16, entry);
+            var pEnterL = PartyDungeonTcpTests.Drain(pLeader);
+            var pEnterM = PartyDungeonTcpTests.Drain(pMember);
+            That(SingleHope550(pEnterL).Single().Body.SequenceEqual(Hope550(3, 3)) &&
+                SingleHope550(pEnterM).Single().Body.SequenceEqual(Hope550(3, 3)),
+                "组队希望第1次入场双方均收到进入前550(3/3，HUD显示2/3)");
+            pLeader.Send(42);
+            var pExitL = PartyDungeonTcpTests.Drain(pLeader);
+            var pStayM = PartyDungeonTcpTests.Drain(pMember);
+            That(SingleHope550(pExitL).Single().Body.SequenceEqual(Hope550(2, 2)) &&
+                !SingleHope550(pStayM).Any(),
+                "组队希望仅队长离场回城时队长刷新实际550(2/2)，仍在图内的队员不提前刷新");
+            pMember.Send(42);
+            var pExitM = PartyDungeonTcpTests.Drain(pMember);
+            That(SingleHope550(pExitM).Single().Body.SequenceEqual(Hope550(2, 2)),
+                "组队希望队员随后离场回城也刷新实际550(2/2)");
+        }
+
+        void DrainDeath(List<WirePacket> notices) => DrainDeathFor(peer, notices);
+
+        void DrainDeathFor(TcpPeer client, List<WirePacket> notices)
+        {
+            client.SendBarrier();
             for (int read = 0; read < 64; read++)
             {
-                var packet = peer.Read();
+                var packet = client.Read();
                 if (packet is { Kind: 1, Opcode: 1347 }) { Bytes(packet.Body, [1], "希望死亡投影完成屏障"); return; }
                 That(packet.Kind == 0 || packet is { Kind: 1, Opcode: 33 }, "希望死亡只允许通知及已确认的单任务进度ACK");
                 notices.Add(packet);
@@ -304,21 +485,24 @@ internal static partial class FormalDungeonTcpTests
             throw new InvalidDataException("希望死亡通知超过有界数量");
         }
 
-        List<DungeonPoint> Route(DungeonPoint start,bool met)
+        List<DungeonPoint> RouteFor(OperationHopeMaze targetMaze, ushort targetQuest, DungeonPoint start, bool met)
         {
-            var queue=new Queue<(DungeonPoint Point,bool Met,List<DungeonPoint> Path)>();
-            var seen=new HashSet<(DungeonPoint,bool)>();queue.Enqueue((start,met,[]));
-            while(queue.TryDequeue(out var node))
+            var queue = new Queue<(DungeonPoint Point, bool Met, List<DungeonPoint> Path)>();
+            var seen = new HashSet<(DungeonPoint, bool)>(); queue.Enqueue((start, met, []));
+            while (queue.TryDequeue(out var node))
             {
-                var current=maze.Layout.MapSpecification!.Single(row=>row.Position==node.Point);
-                bool hit=node.Met || maze.MissionMaps[quest].Contains(current.Id);
-                if(!seen.Add((node.Point,hit)))continue;
-                var path=node.Path.Append(node.Point).ToList();
-                if(hit && OperationHopePlan.IsDeclaredTerminal(hope,ordinal,current.Id))return path;
-                foreach(var next in maze.Layout.MapSpecification!)
-                    if(OperationHopePlan.IsDeclaredTransition(hope,ordinal,node.Point,next.Position))queue.Enqueue((next.Position,hit,path));
+                var current = targetMaze.Layout.MapSpecification!.Single(row => row.Position == node.Point);
+                bool hit = node.Met || targetMaze.MissionMaps[targetQuest].Contains(current.Id);
+                if (!seen.Add((node.Point, hit))) continue;
+                var path = node.Path.Append(node.Point).ToList();
+                if (hit && OperationHopePlan.IsDeclaredTerminal(hope, targetMaze.Layout.SourceOrdinal, current.Id)) return path;
+                foreach (var next in targetMaze.Layout.MapSpecification!)
+                    if (OperationHopePlan.IsDeclaredTransition(hope, targetMaze.Layout.SourceOrdinal, node.Point, next.Position))
+                        queue.Enqueue((next.Position, hit, path));
             }
             throw new InvalidDataException("真实希望迷宫没有经过本次任务目标的终点路线");
         }
+
+        List<DungeonPoint> Route(DungeonPoint start, bool met) => RouteFor(maze, quest, start, met);
     }
 }

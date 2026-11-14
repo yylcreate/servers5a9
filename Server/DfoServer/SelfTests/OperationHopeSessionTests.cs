@@ -33,6 +33,7 @@ internal static class OperationHopeSessionTests
         int before = Count;
         var resources = new Resources(towns,pvf,characters,items);
         VerifyFatigueAdmission(resources,pvf);
+        VerifyIncountHudProjection(resources);
         VerifyHopeRewards(pvf,items,resources);
         using (var f = new Fixture(resources))
         {
@@ -636,5 +637,54 @@ internal static class OperationHopeSessionTests
         public void Sql(string sql) { using var db = new SqliteConnection("Data Source="+Path+";Pooling=False"); db.Open(); using var command = db.CreateCommand(); command.CommandText = sql; command.ExecuteNonQuery(); }
         public long Number(string sql) { using var db = new SqliteConnection("Data Source="+Path+";Pooling=False"); db.Open(); using var command = db.CreateCommand(); command.CommandText = sql; return Convert.ToInt64(command.ExecuteScalar()); }
         public void Dispose() { Owner.Dispose(); if (!preserveDirectory && Directory.Exists(root)) TestFiles.DeleteDirectory(root,true); }
+    }
+
+    static void VerifyIncountHudProjection(Resources resources)
+    {
+        var hopeRow = resources.Incounts.Find(8523) ?? throw new InvalidDataException("希望缺少次数行");
+        That(hopeRow.Limit == 3 && hopeRow.WeeklyLimit == 3 && resources.Incounts.WeeklyResetDay(8523) == 1,
+            "希望次数行保持日3周3且周一06:00重置");
+        // 非希望保持扣次后实际剩余；希望进入时下发进入前等效剩余（+1 后交由 0084FFD0 的 esi - 1 显示）。
+        That(DungeonIncountPolicy.EntryViews(hopeRow, new(1, 1), false).Single() == new DungeonEnterCount(8523, 2, 2) &&
+            DungeonIncountPolicy.EntryViews(hopeRow, new(1, 1), true).Single() == new DungeonEnterCount(8523, 3, 3) &&
+            DungeonIncountPolicy.EntryViews(hopeRow, new(2, 2), true).Single() == new DungeonEnterCount(8523, 2, 2) &&
+            DungeonIncountPolicy.EntryViews(hopeRow, new(3, 3), true).Single() == new DungeonEnterCount(8523, 1, 1) &&
+            DungeonIncountPolicy.EntryViews(hopeRow, new(1, 2), true).Single() == new DungeonEnterCount(8523, 2, 2) &&
+            DungeonIncountPolicy.EntryViews(hopeRow, new(1, 3), true).Single() == new DungeonEnterCount(8523, 1, 1) &&
+            DungeonIncountPolicy.EntryViews(hopeRow, new(1, 1, 1, 1), true).Single() == new DungeonEnterCount(8523, 4, 4) &&
+            DungeonIncountPolicy.EntryViews(hopeRow, new(4, 4, 1, 1), true).Single() == new DungeonEnterCount(8523, 1, 1),
+            "希望EntryViews精确区分首次/二次/三次/跨日周约束/追加券与非希望副本");
+
+        // 2026-10-27 为周二（业务日），经过周三日切与下周一 06:00 周重置，验证进/退场回执次数与重连一致。
+        var clock = new HopeClock(new DateTimeOffset(2026, 10, 27, 12, 0, 0, TimeSpan.FromHours(8)).ToUniversalTime());
+        using var f = new Fixture(resources, clock: clock);
+        That(f.Session.EnterCountsFor(8523).Single() == new DungeonEnterCount(8523, 3, 3), "初始城镇希望550为3/3");
+
+        That(f.Session.BeginOperationHope(resources.Hope, resources.Dungeons, _ => 0), "周二第1次抽签");
+        var run1 = f.Enter();
+        That(f.Usage() == new DungeonIncountUsage(1, 1) &&
+            run1.EnterCounts.Single() == new DungeonEnterCount(8523, 3, 3),
+            "周二第1次入场已扣为1/1，但副本内550保持3/3使HUD显示2/3");
+        var exit1 = f.Session.ReturnFromFormalDungeon() ?? throw new InvalidOperationException("第1次放弃回城失败");
+        That(exit1.EnterCounts.Single() == new DungeonEnterCount(8523, 2, 2) &&
+            f.Session.EnterCountsFor(8523).Single() == new DungeonEnterCount(8523, 2, 2),
+            "第1次离场回城550刷新为实际剩余2/2");
+
+        // 跨至周三 06:00：日已用归零，周已用仍为1（周剩余2）。
+        clock.Now = new DateTimeOffset(2026, 10, 28, 6, 0, 0, TimeSpan.FromHours(8)).ToUniversalTime();
+        That(f.Session.EnterCountsFor(8523).Single() == new DungeonEnterCount(8523, 3, 2), "跨至周三06:00后日恢复3、周剩余2");
+        That(f.Session.BeginOperationHope(resources.Hope, resources.Dungeons, _ => 0), "周三第2次抽签");
+        var run2 = f.Enter();
+        That(f.Usage() == new DungeonIncountUsage(1, 2) &&
+            run2.EnterCounts.Single() == new DungeonEnterCount(8523, 2, 2),
+            "跨日第2次入场550按周约束下发2/2使HUD显示1/3");
+        var exit2 = f.Session.ReturnFromFormalDungeon() ?? throw new InvalidOperationException("第2次放弃回城失败");
+        That(exit2.EnterCounts.Single() == new DungeonEnterCount(8523, 2, 1), "第2次离场后550日2周1");
+
+        // 跨至下周一 05:59 仍属同一周（06:00 后周重置）。
+        clock.Now = new DateTimeOffset(2026, 11, 2, 5, 59, 0, TimeSpan.FromHours(8)).ToUniversalTime();
+        That(f.Session.EnterCountsFor(8523).Single() == new DungeonEnterCount(8523, 3, 1), "周一05:59尚未跨希望周界，周剩余仍为1");
+        clock.Now = new DateTimeOffset(2026, 11, 2, 6, 0, 0, TimeSpan.FromHours(8)).ToUniversalTime();
+        That(f.Session.EnterCountsFor(8523).Single() == new DungeonEnterCount(8523, 3, 3), "周一06:00跨希望周界后日周恢复3/3");
     }
 }

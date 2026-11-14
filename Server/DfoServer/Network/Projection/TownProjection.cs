@@ -745,10 +745,20 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
             await quests.RefreshAsync(context, receipt.Character, CanSend);
         if (context.Premiums is { } premiums) await premiums.StaminaAsync(receipt.Character, CanSend);
         if (mailbox is not null) await mailbox.RestoreAsync(context, CanSend);
+        await PublishExitEnterCountsAsync(context, receipt.EnterCounts, CanSend);
         Join(context, CanSend);
         // 先安装城镇场景，再启动本阶段演出，避免24重建场景清掉刚收到的601/587。
         if (receipt.RaidBattleChange is not null && CanSend()) context.Session.PublishRaidCombat();
         RaidCombatProjection.RestoreStatusForScene(context, CanSend);
+    }
+
+    internal static async Task PublishExitEnterCountsAsync(GameConnectionContext context,
+        System.Collections.Immutable.ImmutableArray<DungeonEnterCount> counts, Func<bool> guard)
+    {
+        if (counts.IsDefaultOrEmpty) return;
+        foreach (var count in counts)
+            await context.Notify(NotiPacketType.DUNGEON_ENTER_COUNT_INFO, DungeonEnterCountPackets.Remaining(count),
+                "dungeon_enter_count_after_exit", guard);
     }
 
     internal static async Task RestoreFreeConsumablesAsync(GameConnectionContext context,

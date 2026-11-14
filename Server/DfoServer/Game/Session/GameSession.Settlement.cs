@@ -650,7 +650,8 @@ internal sealed partial class GameSession
         CurrentDungeonSelection = new(++dungeonSelectionId, SelectionEpoch, Selected!.Id, Selected.Position, Selected.Position);
         SetState(SessionPhase.MapSelect);
         return new(Selected, owner.Generation, SelectionEpoch, dungeonSelectionId)
-        { ConsumableCooldowns = returning.ConsumableCooldowns, ConsumableEffects = returning.ConsumableEffects };
+        { ConsumableCooldowns = returning.ConsumableCooldowns, ConsumableEffects = returning.ConsumableEffects,
+            EnterCounts = returning.EnterCounts };
     });
 
     public FormalDungeonReceipt? RetryFormalDungeon(FormalDungeonReceipt expected, DungeonCatalog dungeons,

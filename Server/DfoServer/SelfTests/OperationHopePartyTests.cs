@@ -146,9 +146,9 @@ internal static class OperationHopePartyTests
                     entry.Select(n=>n.Scene!.Entry.Maze.SourceOrdinal).Distinct().Count()==1 &&
                     entry.Select(n=>n.Scene!.Entry.Hope!.Acceptance.AcceptanceId).Distinct().Count()==size,
                     "同一物理迷宫和实例，逐人保留独立任务接取身份");
-                That(entry.All(n=>n.Scene!.EntryFatigueCharged==4 && n.Scene.EnterCounts.Length>0) &&
+                That(entry.All(n=>n.Scene!.EntryFatigueCharged==4 && n.Scene.EnterCounts.Single() == new DungeonEnterCount(8523, 3, 3)) &&
                     Scalar("SELECT count(*) FROM character_active_main_quests WHERE quest_id BETWEEN 6171 AND 6179")==size,
-                    "每人首区域扣4疲劳并发布实际次数与原任务："+JsonSerializer.Serialize(entry.Select(n=>new{
+                    "每人首区域扣4疲劳并发布进入前550（3/3，使HUD显示2/3）与原任务："+JsonSerializer.Serialize(entry.Select(n=>new{
                         n.Scene!.EntryFatigueCharged,Counts=n.Scene.EnterCounts.Length,Tasks=n.Scene.Character.ActiveMainQuests.Length})));
                 var instance=sessions[0].PartyDungeon!;
                 var maze=hope.Mazes[entry[0].Scene!.Entry.Maze.SourceOrdinal];
@@ -231,19 +231,31 @@ internal static class OperationHopePartyTests
                 That(State()==original && sessions.All(s=>s.Phase==SessionPhase.Settlement && ReferenceEquals(s.PartyDungeon,instance)),
                     "退出失败保留位置、资产、个人任务与原实例");
                 Sql("DROP TRIGGER fail_hope_exit");
-                That(instance.ResultSelection(sessions[0]).Length==size && sessions.All(s=>s.PartyDungeon is null &&
-                    s.Selected!.ActiveMainQuests.All(q=>!hope.Missions.ContainsKey(q.QuestId))),"成功全队选图只清理各自本次任务，允许下一次入场");
+                var resultSelections = instance.ResultSelection(sessions[0]);
+                That(resultSelections.Length==size &&
+                    resultSelections.All(n => n.Selection!.EnterCounts.Single() == new DungeonEnterCount(8523, 2, 2)) &&
+                    sessions.All(s=>s.PartyDungeon is null &&
+                    s.Selected!.ActiveMainQuests.All(q=>!hope.Missions.ContainsKey(q.QuestId))),"成功全队选图携带实际剩余550(2/2)并只清理各自本次任务，允许下一次入场");
                 if(size==2 && !hidden)
                 {
-                    That(sessions[0].BeginPartyOperationHope(hope,dungeons,_=>0) && Enter().Length==size,"退出后可开始下一次真实希望实例");
+                    That(sessions[0].BeginPartyOperationHope(hope,dungeons,_=>0),"第2次全队抽签");
+                    var secondEntry = Enter();
+                    That(secondEntry.Length==size && secondEntry.All(n => n.Scene!.EnterCounts.Single() == new DungeonEnterCount(8523, 2, 2)),
+                        "退出后第2次真实希望实例下发进入前550(2/2，HUD显示1/3)");
                     var loading=sessions[0].PartyDungeon!;
                     That(loading.CompleteLoading(sessions[0]).Length==0,"退队边界保留未齐加载屏障");
-                    That(service.Depart(sessions[1]).Error==0 && sessions[1].Selected!.ActiveMainQuests.All(q=>!hope.Missions.ContainsKey(q.QuestId)) &&
+                    var memberDepart = service.Depart(sessions[1]);
+                    That(memberDepart.Error==0 &&
+                        memberDepart.DungeonNotices.Single(n => n.Kind == PartyDungeonNoticeKind.Departure).Travel!.EnterCounts.Single() == new DungeonEnterCount(8523, 1, 1) &&
+                        sessions[1].Selected!.ActiveMainQuests.All(q=>!hope.Missions.ContainsKey(q.QuestId)) &&
                         sessions[0].Selected!.ActiveMainQuests.Any(q=>hope.Missions.ContainsKey(q.QuestId)) &&
                         ReferenceEquals(sessions[0].PartyDungeon,loading) && sessions[0].Phase==SessionPhase.Dungeon,
-                        "加载中退队只清自己的本次任务，幸存者任务及实例保留并释放加载屏障");
-                    That(service.Depart(sessions[0]).Error==0 && sessions[0].Selected!.ActiveMainQuests.All(q=>!hope.Missions.ContainsKey(q.QuestId)),
-                        "最后一人退队仍清理自己的本次接取");
+                        "加载中退队只清自己的本次任务并带出实际550(1/1)，幸存者任务及实例保留并释放加载屏障");
+                    var lastDepart = service.Depart(sessions[0]);
+                    That(lastDepart.Error==0 &&
+                        lastDepart.DungeonNotices.Single(n => n.Kind == PartyDungeonNoticeKind.Departure).Travel!.EnterCounts.Single() == new DungeonEnterCount(8523, 1, 1) &&
+                        sessions[0].Selected!.ActiveMainQuests.All(q=>!hope.Missions.ContainsKey(q.QuestId)),
+                        "最后一人退队仍清理自己的本次接取并带出实际550(1/1)");
                 }
 
                 DungeonPoint[] Route(DungeonPoint start,bool met)

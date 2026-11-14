@@ -20,6 +20,7 @@ internal sealed record TownTravelReceipt(Character Character, long Generation, l
     public DateTimeOffset? BattlePassMissionAt { get; init; }
     public System.Collections.Immutable.ImmutableArray<DfoServer.Game.Inventory.Models.ConsumableStateUpdate> ConsumableCooldowns { get; init; } = [];
     public System.Collections.Immutable.ImmutableArray<DfoServer.Game.Inventory.Models.ConsumableStateUpdate> ConsumableEffects { get; init; } = [];
+    public System.Collections.Immutable.ImmutableArray<DfoServer.Game.Dungeons.DungeonEnterCount> EnterCounts { get; init; } = [];
 }
 
 internal static class TownTravel

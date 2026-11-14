@@ -330,16 +330,20 @@ internal sealed partial class GameSession
         DfoServer.Game.Raids.AntonRaidBattleChange? raidChange = null;
         var consumableStates = (Cooldowns: System.Collections.Immutable.ImmutableArray<ConsumableStateUpdate>.Empty,
             Effects: System.Collections.Immutable.ImmutableArray<ConsumableStateUpdate>.Empty);
+        ImmutableArray<DungeonEnterCount> exitCounts = [];
         if (formalDungeon is { } dungeon)
         {
             if (dungeon.Run.Return(dungeon.Run.Snapshot.Identity, Guid.NewGuid()).Outcome != DungeonRunOutcome.Accepted)
                 throw new InvalidOperationException("组队退场不能结束已复核的实例");
+            bool isHope = dungeon.Entry.Hope is not null;
+            uint dungeonId = dungeon.Entry.DungeonId;
             dungeon.Ground.ExpireRun();
             raidChange = ReleaseCurrentRaidDungeon();
             ReleaseCurrentEvildomWarDungeon();
             formalDungeon = null;
             CrossConsumableCooldownBoundary(ConsumableMaintenance.Town);
             consumableStates = RestoreAfterFreeConsumables(dungeon);
+            if (isHope) exitCounts = [.. EnterCountsFor(dungeonId)];
         }
         CancelDungeonContinuation();
         pendingQuestReplay = null;
@@ -355,10 +359,10 @@ internal sealed partial class GameSession
         {
             PartyDungeonExitKind.ResultReturn or PartyDungeonExitKind.EvildomWarRetreat or PartyDungeonExitKind.FiendwarKeyRecovery => new PartyDungeonNotice(PartyDungeonNoticeKind.ResultReturn, member, members,
                 Travel: new(committed, owner.Generation, SelectionEpoch) { RaidBattleChange = raidChange,
-                    ConsumableCooldowns = consumableStates.Cooldowns, ConsumableEffects = consumableStates.Effects }),
+                    ConsumableCooldowns = consumableStates.Cooldowns, ConsumableEffects = consumableStates.Effects, EnterCounts = exitCounts }),
             _ => new PartyDungeonNotice(prepared.Kind == PartyDungeonExitKind.SelectionReturn ? PartyDungeonNoticeKind.SelectionReturn :
                 prepared.Kind == PartyDungeonExitKind.ResultSelection ? PartyDungeonNoticeKind.ResultSelection : PartyDungeonNoticeKind.Selection,
-                member, members, Selection: new(committed, owner.Generation, SelectionEpoch, dungeonSelectionId), RaidBattleChange: raidChange)
+                member, members, Selection: new(committed, owner.Generation, SelectionEpoch, dungeonSelectionId) { EnterCounts = exitCounts }, RaidBattleChange: raidChange)
         };
     });
 

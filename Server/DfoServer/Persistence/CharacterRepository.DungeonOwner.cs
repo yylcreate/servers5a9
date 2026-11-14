@@ -303,7 +303,7 @@ internal sealed partial class CharacterRepository : IPartyDungeonStore
                 var character = CommitDungeonEntryInTransaction(db, tx, r.Owner, r.Expected, r.NextObjectKey, r.Charge, out fatigue[i], counted?.Usage);
                 memberships[i] = character.GuildMembership!;
                 result[i] = new(character.Character, r.Charge.Dimension is null && counted is not null && count is { Increment: true, Row: { } row }
-                    ? [.. DungeonIncountPolicy.Views(row, counted.Usage)] : []);
+                    ? [.. DungeonIncountPolicy.EntryViews(row, counted.Usage, r.Charge.Hope is not null)] : []);
             }
             var frozenMemberships = System.Collections.Immutable.ImmutableArray.CreateRange(memberships);
             CommitEvildomWarEntryInTransaction(db, tx, reservations, result);
