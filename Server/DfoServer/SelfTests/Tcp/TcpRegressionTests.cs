@@ -179,6 +179,7 @@ internal static class TcpRegressionTests
         ("town", TownProtocolTcpTests.RunAsync),
         ("raid-npc-travel", RaidChannelLandingTcpTests.RunNpcTravelAsync),
         ("party-dungeon", PartyDungeonTcpTests.RunAsync),
+        ("party-reinvite", PartyDungeonTcpTests.RunReinviteAsync),
         ("helper-hell-rotation", PartyDungeonTcpTests.RunHelperHellAsync),
         ("guild-dungeon-party", PartyDungeonTcpTests.RunGuildPartyBuffAsync),
         ("adventurer-benefits", PartyDungeonTcpTests.RunAdventurerBenefitsAsync),

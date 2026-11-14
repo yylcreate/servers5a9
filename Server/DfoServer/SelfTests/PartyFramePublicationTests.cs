@@ -135,7 +135,7 @@ internal static class PartyFramePublicationTests
     static async Task CheckRemovalAsync(CharacterRepository repository, TownCatalog towns)
     {
         int index = 0;
-        foreach (string mode in new[] { "current", "rejoin", "epoch", "owner" })
+        foreach (string mode in new[] { "current", "rejoin", "double-leave", "epoch", "owner" })
         {
             var owners = new AccountOwners();
             using var sourceOwner = owners.Acquire("kick-source-" + mode, () => { });
@@ -155,13 +155,18 @@ internal static class PartyFramePublicationTests
             var context = new GameConnectionContext(new(1, System.Net.IPAddress.Loopback, stream, stop), targetOwner, target, sender);
             var held = sender.Send(0, 2, [1], "held");
             await stream.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            var notice = parties.Leave(source, 1).Notices.Single(n => n.Kind == PartyNoticeKind.Removed);
-            TestCheck.That(notice.RemovalReason == PartyRemovalReason.Kicked && notice.Recipient.Slot == 1,
+            var notice = (mode == "double-leave" ? parties.Leave(target) : parties.Leave(source, 1))
+                .Notices.Single(n => n.Kind == PartyNoticeKind.Removed);
+            TestCheck.That(notice.RemovalReason == (mode == "double-leave" ? PartyRemovalReason.None : PartyRemovalReason.Kicked) && notice.Recipient.Slot == 1,
                 "已提交移除保留原目标槽与原因");
             PartyProjection.Notice(context, notice);
-            TestCheck.That(sender.PendingBytes == 62, "阻塞帧和踢人两帧完整计入既有发送预算");
+            TestCheck.That(sender.PendingBytes == (mode == "double-leave" ? 44 : 62), "阻塞帧和实际移除通知完整计入既有发送预算");
             var drained = sender.DrainAsync();
-            if (mode == "rejoin")
+            if (mode == "double-leave")
+                TestCheck.That(parties.Leave(source).Accepted && parties.Current(source) is null &&
+                    parties.Invite(source, target, 3).Accepted && parties.Respond(target, source.Selected!.Id, 4, true).Accepted,
+                    "队员原Removed排队期间，原队长最后退队删除旧队伍，再以同一双方会话重建");
+            else if (mode == "rejoin")
                 TestCheck.That(parties.Invite(source, target, 3).Accepted &&
                     parties.Respond(target, source.Selected!.Id, 4, true).Accepted, "踢人通知出队前目标合法重新入队");
             else if (mode == "epoch")
