@@ -41,7 +41,7 @@ internal static class CreatureSystemTcpTests
             var created = repository.Create(owner, candidate with { Inventory = candidate.Inventory with { Items = candidate.Inventory.Items
                 .Add(new(0, CreatureRules.EquippedSlot, new(63032, ItemKind.Creature, 0)) { Creature = new() { Satiety = 10 } })
                 .Add(new(0, new(InventoryListType.Pet, 189), new(24, ItemKind.CreatureConsumable, 2)))
-                .Add(new(0, new(InventoryListType.Pet, 190), new(25, ItemKind.CreatureConsumable, 1)))
+                .Add(new(0, new(InventoryListType.Pet, 190), new(25, ItemKind.CreatureConsumable, 2)))
                 .Add(new(0, new(InventoryListType.Pet, 191), new(10005895, ItemKind.CreatureConsumable, 2)))
                 .Add(new(0, new(InventoryListType.Pet, 192), new(490004549, ItemKind.CreatureConsumable, 2))) } });
             id = created.Id;
@@ -61,8 +61,10 @@ internal static class CreatureSystemTcpTests
         using (var peer = Open(fixture))
         {
             peer.Select();
-            peer.Expect(0, 101, [.. Build(writer => writer.Write(peer.Id)), .. Name(CreatureRules.DefaultName(belz.Name))]);
-            That(ReadPet().Creature!.Name == CreatureRules.DefaultName(belz.Name), "旧空名宠物选角后按CRE名称持久化并通知");
+            peer.Barrier();
+            That(ReadPet().Creature!.Name == "" &&
+                fixture.Query("SELECT count(*) FROM inventory_audit_log WHERE action_name='creature_normalize' AND character_id=$p0", peer.Id) is [[0L]],
+                "资源名非空的旧空名宠物选角不补名或额外保存");
             peer.Send(101, Build(writer => writer.Write(peer.Id)));
             peer.Expect(0, 104, Build(writer => writer.Write(peer.Id))); peer.Barrier();
             byte[] message = [3, 0, 0, .. Build(writer => writer.Write((int)peer.Id)), .. Name("你好")];
@@ -71,7 +73,7 @@ internal static class CreatureSystemTcpTests
             peer.Send(100, [190, 0, 7, .. Name("小伙伴")]);
             peer.Expect(1, 100, [1, 190, 0, 7]);
             peer.Expect(0, 101, [.. Build(writer => writer.Write(peer.Id)), .. Name("小伙伴")]); peer.Barrier();
-            That(ReadPet().Uid == uid && ReadPet().Creature!.Name == "小伙伴" && Count(190) == 0,
+            That(ReadPet().Uid == uid && ReadPet().Creature!.Name == "小伙伴" && Count(190) == 1,
                 "真实100消费源换名卡，同UID名称及详情原子保存");
             foreach (uint check in new uint[] { 0x5306, 0x23FF })
             {
@@ -110,6 +112,11 @@ internal static class CreatureSystemTcpTests
             That(ReadPet().Uid == uid && ReadPet().Creature is { Level: 4, Satiety: 40, Name: "小伙伴" } &&
                 ReadPet().Creature!.Experience == catalog.ExperienceAtLevel(4),
                 "重新连接保留胶囊经验、宠物名称和饱食，不自动再消费道具");
+            peer.Send(100, [190, 0, 7, .. Name("")]);
+            peer.Expect(1, 100, [1, 190, 0, 7]);
+            peer.Expect(0, 101, [.. Build(writer => writer.Write(peer.Id)), .. Name("")]); peer.Barrier();
+            That(ReadPet().Uid == uid && ReadPet().Creature!.Name == "" && Count(190) == 0,
+                "空白改名真实消费一次卡并通知空DSTR，不重新填入CRE名");
             string before = State();
             fixture.Sql("CREATE TRIGGER pet_feed_abort AFTER INSERT ON inventory_audit_log WHEN NEW.action_name='creature_feed' " +
                 "BEGIN SELECT RAISE(ABORT,'pet rollback'); END");
@@ -117,6 +124,12 @@ internal static class CreatureSystemTcpTests
             peer.Closed();
             That(State() == before && Count(189) == 1, "饲料与宠物详情已写后的SQL错误整笔回滚，无先行成功ACK");
             fixture.Sql("DROP TRIGGER pet_feed_abort");
+        }
+        using (var peer = Open(fixture))
+        {
+            peer.Select(); peer.Barrier();
+            That(ReadPet().Uid == uid && ReadPet().Creature!.Name == "" && Count(190) == 0,
+                "清除自定义名后重新连接保持空名和已提交扣卡");
         }
         using (var peer = Open(fixture))
         {

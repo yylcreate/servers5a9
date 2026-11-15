@@ -63,10 +63,10 @@ internal static partial class MailboxTcpTests
                     reader.ReadByte();
                     string name = CharacterName.Encoding.GetString(reader.ReadBytes(reader.ReadInt32()));
                     reader.ReadByte();
-                    That(name.Length > 0 && name == CreatureRules.DefaultName(itemResources.Creatures.Get(63022)!.Name) &&
+                    That(name.Length == 0 &&
                         fixture.Query("SELECT json_extract(detail,'$.Name') FROM inventory_creature_details WHERE item_uid=$p0", petUid)
                             is [[string stored]] && stored == name,
-                        "新授予宠物邮件领取的105含非空资源名，名称与持久化详情一致");
+                        "新授予宠物邮件领取的105保持未改名空串，名称与持久化详情一致");
                 }
                 That(reader.BaseStream.Position == reader.BaseStream.Length, "领取宠物详情字段完整对齐");
             }
