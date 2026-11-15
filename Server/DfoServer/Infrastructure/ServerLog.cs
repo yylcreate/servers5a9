@@ -70,6 +70,9 @@ internal sealed class ServerLog(string directory, TextWriter? output = null, boo
                 return $"Database schema: v{Value("Version")} (OK).";
             if (stage == "Command registration")
                 return $"Command registration: OK; commands={Value("Commands")}.";
+            if (stage == "Guild level recovery")
+                return $"Guild level recovered. guild={Value("GuildId")} tier={Value("Tier")} " +
+                    $"previous_level={Value("PreviousLevel")} level={Value("Level")} experience={Value("Experience")}.";
             if (stage == "PVF archive") stage = "Script.pvf";
             return Value("State") == "starting" ? $"Loading {stage}..." : $"{stage}: OK ({Value("ElapsedMs")} ms).";
         }

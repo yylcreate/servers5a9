@@ -226,6 +226,9 @@ internal static class ServerRuntime
         var imageCommunication = ImageCommunicationCatalog.Load(pvf, towns);
         // 公会参数（建会花费、仓库格数、等级经验曲线）：数值只从 PVF 读，业务层不写死常数。
         var guildParameters = new GameWorld.Guilds.GuildParameterCatalog(pvf);
+        foreach (var repair in repository.RepairGuildLevels(guildParameters))
+            log.Write("startup", new { Stage = "Guild level recovery", State = "complete", repair.GuildId,
+                repair.Tier, repair.PreviousLevel, repair.Level, repair.Experience });
         var guildDungeons = new GameWorld.Guilds.GuildDungeonCatalog(pvf);
         var titleService = new Game.Titles.TitleAchievementService(titleCatalog, quests, itemResources.Items, itemResources.GoldLimits, itemResources.EpicPieces);
         var titleProjection = new TitleProjection(titleService);

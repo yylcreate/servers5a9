@@ -12,6 +12,10 @@ internal static class GuildPanelTcpTests
     public static async Task RunAsync(ServerOptions source, string root, TcpTestResources resources)
     {
         int before = Count;
+        GuildLevelRecoveryTests.RunCore();
+        GuildParameterTests.RunCore();
+        GuildExperienceGiftTests.RunCore();
+        GuildNpcTests.RunCore();
         await using var fixture = new TcpTestFixture(source, Path.Combine(root, "guild-panel"), resources: resources);
         var repository = new CharacterRepository(fixture.Database);
         var owners = new AccountOwners();
@@ -44,8 +48,11 @@ internal static class GuildPanelTcpTests
             INSERT INTO guild_members(guild_id,character_id,grade,member_memo,joined_at_unix,last_login_unix)
             SELECT 71,id,4,'中文成员备注',1600000000,1700000000 FROM characters WHERE id BETWEEN 1001 AND 1130;
             INSERT INTO guild_dungeon_progress(guild_id,dungeon_id,clear_count,last_clear_unix) VALUES(71,8500,34,1700000000);
+            UPDATE guilds SET level=50 WHERE guild_id=71;
             """, masterId, peerId);
         await fixture.StartAsync();
+        That(repository.GuildMembershipOf(masterId) is { Tier: 0, Level: 1, Experience: 0 },
+            "真实启动在选角前将旧库初级50级按原档位与零经验恢复为1级");
         using (var master = Open(fixture))
         using (var peer = Open(fixture, "20001"))
         using (var outsider = Open(fixture, "20002"))
@@ -237,13 +244,17 @@ internal static class GuildPanelTcpTests
         ushort count = reader.ReadUInt16();
         reader.ReadByte();
         string notice = ReadText(reader);
-        reader.ReadBytes(3);
+        That(reader.ReadByte() == 1, "NOTI70旧等级字段不再发送越界50级");
+        reader.ReadBytes(2);
         reader.ReadUInt32();
         reader.ReadUInt32();
         string master = ReadText(reader), displayMaster = ReadText(reader);
         That(name == "成员公会" && count == members && notice == "公会公告" &&
             master == "PanelMaster" && displayMaster == master && reader.ReadUInt16() == online,
             "NOTI70使用数据库真实公会信息与当前在线人数，不发送虚构刷新成功包");
+        reader.BaseStream.Position = body.Length - 29;
+        That(reader.ReadUInt32() == 0 && reader.ReadUInt32() == 1 && reader.ReadUInt64() == 0,
+            "真实TCP成长尾与修复后存档一致，保留初级档位及零累计经验");
     }
 
     static string ReadText(BinaryReader reader) => CharacterName.Encoding.GetString(reader.ReadBytes(reader.ReadInt32()));
