@@ -6,6 +6,13 @@
 
 ## 命令
 
+`prepare-nen-emperor-cooldowns current.pvf new-output`修复固定念皇36900至36925从NPC供体继承的
+`[no cooltime]`及旧名称`[key cooltime]`覆盖，只删除这两段。生成器首次建立念皇时也执行同一清理。
+技能学习等级、装备、外观、输出系数、AI和KEY保持，真人共享SKL保持；二觉月华万象沿原技能180秒冷却。
+输出逐资源before守卫及其他固定支援的无冷却审计，不重新发现或扫描副本地图。
+测试入口`--nen-cooldowns before.pvf after.pvf report.json`检查26模板、其他固定支援和供体/技能/AI/KEY保持；
+再以`audit-profile-delta`核对最终写包及非目标raw。此修复无需新DLL，正在运行的客户端须重新加载更新后的PVF才生效。
+
 `prepare-support-buff-boost current.pvf new-output`在当前168个基础/变体模板上增加15%有效BUFF。
 三奶只调整主BUFF五列和一觉两列；光兵仅调整烈日气息抗性/防御/双速及念气罩HP，光之兵刃完全保持原值。
 已有百分比归一按`(100 + 当前百分比) * 1.15 - 100`替换，负归一同样适用；缺少补正的列从零起算。
