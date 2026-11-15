@@ -75,6 +75,7 @@ internal sealed class TalismanHandler(InventoryTalismanService service, Inventor
         Func<byte[], (Func<Character, InventoryResult> Plan, Func<InventoryCommitReceipt, byte[]> Reply,
             Func<InventorySlot[]> Preload, string Detail)> parse)
     {
+        bool isCompound = (CmdPacketType)packet.Opcode == CmdPacketType.COMPOUND_RUNE;
         // 装卸只是搬移已有实例；1681与14共用正文及解析器，但不会播放获得提示。
         var updateType = (CmdPacketType)packet.Opcode is CmdPacketType.EQUIP_RUNE or CmdPacketType.REMOVE_RUNE
             ? NotiPacketType.UPDATE_ITEM_LIST_NOT_NOTICE : NotiPacketType.UPDATE_ITEM_LIST;
@@ -107,7 +108,7 @@ internal sealed class TalismanHandler(InventoryTalismanService service, Inventor
         {
             await context.Reply((CmdPacketType)packet.Opcode, TalismanPackets.Failure(result.Error), "talisman_rejected", Guard);
             if (capture.Selected is { } rejected)
-                await context.Notify(updateType,
+                await context.Notify(isCompound ? NotiPacketType.UPDATE_ITEM_LIST_NOT_NOTICE : updateType,
                     InventoryPackets.Delta(rejected.Inventory, InventoryListType.Talisman, TalismanSlots()), "talisman_rejected_restore", Guard);
             return CommandResult.Handled;
         }
@@ -122,7 +123,9 @@ internal sealed class TalismanHandler(InventoryTalismanService service, Inventor
                 InventoryPackets.Delta(committed.Character.Inventory, InventoryListType.Talisman, preload, index: committed.Index),
                 "talisman_result_preload", Guard);
         await context.Reply((CmdPacketType)packet.Opcode, action.Reply(committed), "talisman_committed", Guard);
-        await projection.RefreshAsync(context, result);
+        // 合成的普通预载已保留首次获得语义；ACK后整组静默，避免清槽重建再次播报。
+        await projection.RefreshAsync(context, result,
+            suppressMoveNoticeList: isCompound ? InventoryListType.Talisman : null);
         // 随机重锻可能抽回原孔色；通用差量不含值未变的目标，ACK 仍会归还客户端预留。
         if ((CmdPacketType)packet.Opcode == CmdPacketType.TALISMAN_REFINE)
         {

@@ -499,62 +499,200 @@ internal static class TalismanTcpTests
             role = InventoryService.Commit(compoundRepo, owner, role,
                 new CurrencyService(resources.ItemResources.GoldLimits).Grant(role, CurrencyKind.Gold, compoundGold));
             var compoundCharacter = role.Id;
+            // 当前转职合成不升档；预备每个合法候选的普通堆，保证产物并入未参与扣料的已有堆。
+            var mergePool = Enumerable.Range(0, 7)
+                .Select(grade => (Grade: (byte)grade, Ids: catalog.RuneCandidates((byte)grade)
+                    .Where(id => catalog.Rune(id)!.AllowsUse(95, 0, 1)).ToArray()))
+                .First(row => row.Ids.Length is > 0 and < 140 &&
+                    compoundCosts.TryGet(0, 1, row.Grade, out int count, out _, out _, out _) && count == 3);
+            That(compoundCosts.TryGet(0, 1, mergePool.Grade, out _, out int mergeGold, out _, out _),
+                "当前转职符文合成费用来自实际资源");
+            var mergeRole = compoundRepo.Create(owner, new("RuneMerge", resources.Towns.Room, resources.Towns.InitialReturn)
+                { Job = 0, Level = 95, GrowType = 1, AcceptedStoryLevel = 1, Skills = resources.Characters.Get(0).Skills });
+            mergeRole = InventoryService.Commit(compoundRepo, owner, mergeRole,
+                compoundService.Grant(mergeRole, mergePool.Ids.Select(id => new InventoryReward(id, 2)).ToArray()));
+            var markedMaterial = new InventoryItem(0, default,
+                InventoryRewardGrantService.Create(catalog.Get(mergePool.Ids[0]), 5) with { Extension119 = 0x5A });
+            mergeRole = InventoryService.Commit(compoundRepo, owner, mergeRole,
+                InventoryRewardGrantService.TryGrantItems(mergeRole, [markedMaterial], catalog,
+                    resources.ItemResources.GoldLimits, resources.ItemResources.EpicPieces));
+            mergeRole = InventoryService.Commit(compoundRepo, owner, mergeRole,
+                new CurrencyService(resources.ItemResources.GoldLimits).Grant(mergeRole, CurrencyKind.Gold, checked(mergeGold * 2)));
+            var mergeMaterial = mergeRole.Inventory.Items.Single(item => item.Core.Extension119 == 0x5A);
+            var compoundStone = catalog.TalismanCandidates((byte)catalog.Get(stone).Rarity)
+                .First(id => catalog.Talisman(id)!.AllowsUse(95, 0, 1));
+            That(compoundCosts.TryGet(1, 1, catalog.Get(compoundStone).Rarity,
+                    out int stoneCount, out int stoneGold, out _, out _) && stoneCount == 3,
+                "当前转职护石合成按三枚独立实例结算");
+            var stoneRole = compoundRepo.Create(owner, new("StoneMix", resources.Towns.Room, resources.Towns.InitialReturn)
+                { Job = 0, Level = 95, GrowType = 1, AcceptedStoryLevel = 1, Skills = resources.Characters.Get(0).Skills });
+            stoneRole = InventoryService.Commit(compoundRepo, owner, stoneRole,
+                compoundService.Grant(stoneRole, Enumerable.Range(0, stoneCount).Select(_ => new InventoryReward(compoundStone, 1)).ToArray()));
+            stoneRole = InventoryService.Commit(compoundRepo, owner, stoneRole,
+                new CurrencyService(resources.ItemResources.GoldLimits).Grant(stoneRole, CurrencyKind.Gold, stoneGold));
+            var stoneSources = stoneRole.Inventory.Items.Where(item => item.Position.List == InventoryListType.Talisman)
+                .OrderBy(item => item.Position.Index).ToArray();
             await compoundFixture.StartAsync();
-            using var peer = Open(compoundFixture);
-            peer.Select();
-            var page = peer.SpecialContainers[4].Body;
-            That(page[0] == 46 && U16(page, 1) == 3, "合成夹具的三枚符文登录后全部落在护石页");
-            var materialSlots = new short[3];
-            for (int index = 0; index < 3; index++)
+            using (var peer = Open(compoundFixture))
             {
-                short slot = BinaryPrimitives.ReadInt16LittleEndian(page.AsSpan(3 + index * 123));
-                That(slot is >= 70 and < 210 && materials.Contains((int)U32(page, 3 + index * 123 + 2)),
-                    "三枚符文材料落在符文页");
-                materialSlots[index] = slot;
+                peer.Select();
+                var page = peer.SpecialContainers[4].Body;
+                That(page[0] == 46 && U16(page, 1) == 3, "合成夹具的三枚符文登录后全部落在护石页");
+                var materialSlots = new short[3];
+                for (int index = 0; index < 3; index++)
+                {
+                    short slot = BinaryPrimitives.ReadInt16LittleEndian(page.AsSpan(3 + index * 123));
+                    That(slot is >= 70 and < 210 && materials.Contains((int)U32(page, 3 + index * 123 + 2)),
+                        "三枚符文材料落在符文页");
+                    materialSlots[index] = slot;
+                }
+                peer.Send(1658, Compound(0, 0, 0, materialSlots));
+                var compoundPreload = peer.Expect(0, 14).Body;
+                var compoundAck = peer.Expect(1, 1658);
+                That(compoundAck.Body is [1, _, _, _, _, _, _, _], "合成成功回执带成功标志");
+                var productSlot = U16(compoundAck.Body, 1);
+                uint product = U32(compoundAck.Body, 3);
+                var preloaded = Enumerable.Range(0, U16(compoundPreload, 1))
+                    .Select(index => (Slot: (int)U16(compoundPreload, 3 + index * 123),
+                        Id: U32(compoundPreload, 3 + index * 123 + 2), Count: U32(compoundPreload, 3 + index * 123 + 6)))
+                    .ToDictionary(entry => entry.Slot);
+                That(compoundPreload[0] == 46 && materialSlots.All(slot => preloaded.ContainsKey(slot)),
+                    "合成回执前的预载覆盖全部材料格，客户端重画时不再把材料画回背包");
+                // 扣空的两格必须是清空条目；第三格留两枚。产物并入材料格时按回执槽位与合并后数量断言。
+                That(materialSlots.Take(2).All(slot => slot == productSlot
+                        ? preloaded[slot].Id == product && preloaded[slot].Count == 1
+                        : preloaded[slot].Id == uint.MaxValue) &&
+                    (materialSlots[2] == productSlot
+                        ? preloaded[materialSlots[2]].Id == product && preloaded[materialSlots[2]].Count == compoundCount
+                        : preloaded[materialSlots[2]].Id == (uint)materials[2] &&
+                            preloaded[materialSlots[2]].Count == compoundCount - 1) &&
+                    preloaded.Values.All(entry => materialSlots.Any(slot => entry.Slot == slot) ||
+                        entry.Slot == productSlot && entry.Id == product),
+                    "预载材料格按提交后状态下发：扣空为清空条目、未扣完保留剩余数量，产物槽携带回执同一实例");
+                CompoundTail(peer, compoundPreload, compoundGold, 0,
+                    productSlot == materialSlots[2] ? materialSlots[2] : null);
+                // 前两格扣空后不再有行；第三格留两枚，产物并入时合并为三枚，否则另占一行。
+                That(compoundFixture.Query("PRAGMA integrity_check") is [["ok"]] &&
+                    Convert.ToInt64(compoundFixture.Query(
+                        "SELECT COUNT(*) FROM character_inventory_slots WHERE character_id=$p0 AND list_type=46 AND slot_index<210",
+                        compoundCharacter)[0][0]) == (materialSlots[2] == productSlot ? 1 : 2) &&
+                    Convert.ToInt64(compoundFixture.Query(
+                        "SELECT json_extract(i.item_core,'$.Value') FROM character_inventory_slots s " +
+                        "JOIN character_inventory_items i ON i.item_uid=s.item_uid " +
+                        "WHERE s.character_id=$p0 AND s.list_type=46 AND s.slot_index=$p1",
+                        compoundCharacter, materialSlots[2])[0][0]) ==
+                        (materialSlots[2] == productSlot ? compoundCount : compoundCount - 1),
+                    "合成夹具只留下产物与第三格的两枚余量，前两枚材料格释放");
             }
-            peer.Send(1658, Compound(0, 0, 0, materialSlots));
-            var compoundPreload = peer.Expect(0, 14).Body;
-            var compoundAck = peer.Expect(1, 1658);
-            That(compoundAck.Body is [1, _, _, _, _, _, _, _], "合成成功回执带成功标志");
-            var productSlot = U16(compoundAck.Body, 1);
-            uint product = U32(compoundAck.Body, 3);
-            var preloaded = Enumerable.Range(0, U16(compoundPreload, 1))
-                .Select(index => (Slot: (int)U16(compoundPreload, 3 + index * 123),
-                    Id: U32(compoundPreload, 3 + index * 123 + 2), Count: U32(compoundPreload, 3 + index * 123 + 6)))
-                .ToDictionary(entry => entry.Slot);
-            That(compoundPreload[0] == 46 && materialSlots.All(slot => preloaded.ContainsKey(slot)),
-                "合成回执前的预载覆盖全部材料格，客户端重画时不再把材料画回背包");
-            // 扣空的两格必须是清空条目；第三格留两枚。产物并入材料格时按回执槽位与合并后数量断言。
-            That(materialSlots.Take(2).All(slot => slot == productSlot
-                    ? preloaded[slot].Id == product && preloaded[slot].Count == 1
-                    : preloaded[slot].Id == uint.MaxValue) &&
-                (materialSlots[2] == productSlot
-                    ? preloaded[materialSlots[2]].Id == product && preloaded[materialSlots[2]].Count == compoundCount
-                    : preloaded[materialSlots[2]].Id == (uint)materials[2] &&
-                        preloaded[materialSlots[2]].Count == compoundCount - 1) &&
-                preloaded.Values.All(entry => materialSlots.Any(slot => entry.Slot == slot) ||
-                    entry.Slot == productSlot && entry.Id == product),
-                "预载材料格按提交后状态下发：扣空为清空条目、未扣完保留剩余数量，产物槽携带回执同一实例");
-            peer.SendBarrier();
-            var tail = new List<WirePacket>();
-            WirePacket packet;
-            while ((packet = peer.Read()) is not { Kind: 1, Opcode: 1347 }) tail.Add(packet);
-            That(tail.Count > 0 && tail.All(item => item is { Kind: 0, Opcode: 14 }) &&
-                tail.Any(item => item.Body[0] == 46),
-                "合成回执后只补发金币与护石页差量，材料格由预载先行清空");
-            peer.Barrier();
-            // 前两格扣空后不再有行；第三格留两枚，产物并入时合并为三枚，否则另占一行。
-            That(compoundFixture.Query("PRAGMA integrity_check") is [["ok"]] &&
-                Convert.ToInt64(compoundFixture.Query(
-                    "SELECT COUNT(*) FROM character_inventory_slots WHERE character_id=$p0 AND list_type=46 AND slot_index<210",
-                    compoundCharacter)[0][0]) == (materialSlots[2] == productSlot ? 1 : 2) &&
-                Convert.ToInt64(compoundFixture.Query(
-                    "SELECT json_extract(i.item_core,'$.Value') FROM character_inventory_slots s " +
-                    "JOIN character_inventory_items i ON i.item_uid=s.item_uid " +
-                    "WHERE s.character_id=$p0 AND s.list_type=46 AND s.slot_index=$p1",
-                    compoundCharacter, materialSlots[2])[0][0]) ==
-                    (materialSlots[2] == productSlot ? compoundCount : compoundCount - 1),
-                "合成夹具只留下产物与第三格的两枚余量，前两枚材料格释放");
+
+            var mergeSource = new[] { mergeMaterial.Position.Index, mergeMaterial.Position.Index, mergeMaterial.Position.Index };
+            string beforeFailure;
+            using (var peer = Open(compoundFixture))
+            {
+                peer.Select(mergeRole.Slot);
+                beforeFailure = CompoundSnapshot();
+                peer.Send(1658, Compound(0, 2, 0, mergeSource));
+                peer.Expect(1, 1658, Failure(InventoryTalismanService.Rejection));
+                var restore = peer.Expect(0, 1681).Body;
+                That(restore[0] == 46 && U16(restore, 1) == 216 && restore.Length == 3 + 216 * 123 &&
+                    U32(restore, 3 + mergeMaterial.Position.Index * 123 + 6) == 5,
+                    "合成业务拒绝在失败ACK后静默恢复全部216格及真实材料数量");
+                peer.Barrier();
+                That(CompoundSnapshot() == beforeFailure, "拒绝不改变库存、金币、revision或审计");
+                compoundFixture.Sql("CREATE TRIGGER fail_compound_notice BEFORE INSERT ON inventory_audit_log BEGIN SELECT RAISE(ABORT,'compound failure'); END");
+                try
+                {
+                    peer.Send(1658, Compound(0, 1, 0, mergeSource));
+                    peer.Closed();
+                    That(CompoundSnapshot() == beforeFailure, "合成SQL失败无预载或成功ACK，扣料、扣费与产物整笔回滚");
+                }
+                finally { compoundFixture.Sql("DROP TRIGGER fail_compound_notice"); }
+            }
+            byte[] merged;
+            using (var peer = Open(compoundFixture))
+            {
+                peer.Select(mergeRole.Slot);
+                That(CompoundItem(mergeRole.Id, mergeMaterial.Position.Index) == (mergeMaterial.Uid, mergeMaterial.Core),
+                    "失败重连保留原材料完整核心与UID");
+                var before = CompoundCounters(mergeRole.Id);
+                peer.Send(1658, Compound(0, 1, 0, mergeSource));
+                var preload = peer.Expect(0, 14).Body;
+                var ack = peer.Expect(1, 1658).Body;
+                That(ack is [1, _, _, _, _, _, _, 0], "当前转职符文成功回执不升档");
+                short target = (short)U16(ack, 1);
+                int id = (int)U32(ack, 3);
+                var oldStack = mergeRole.Inventory.Items.Single(item => item.Position.Index == target &&
+                    item.Position.List == InventoryListType.Talisman);
+                That(target != mergeMaterial.Position.Index && oldStack.Core.ItemId == id && oldStack.Core.Count == 2 &&
+                    CompoundItem(mergeRole.Id, target) == (oldStack.Uid, oldStack.Core with { Value = 3 }) &&
+                    CompoundItem(mergeRole.Id, mergeMaterial.Position.Index) == (mergeMaterial.Uid, mergeMaterial.Core with { Value = 2 }),
+                    "产物必并入未扣料的同模板堆加一，目标UID及其余完整核心、材料UID与余量守恒");
+                That(U16(preload, 1) == 2 && DeltaRow(preload, target).AsSpan(2, 8).SequenceEqual(Build(writer =>
+                    { writer.Write(id); writer.Write(3); })) &&
+                    U32(DeltaRow(preload, mergeMaterial.Position.Index), 6) == 2 &&
+                    DeltaRow(preload, mergeMaterial.Position.Index)[119] == 0x5A,
+                    "普通14预载保留首次真实加一及材料余量与扩展字段，不先静默吞掉增加");
+                merged = CompoundTail(peer, preload, mergeGold, mergeGold);
+                var after = CompoundCounters(mergeRole.Id);
+                That(after.Gold == mergeGold && after.Revision == before.Revision + 1 &&
+                    after.Items == before.Items + 2 && after.Currency == before.Currency + (mergeGold > 0 ? 1 : 0),
+                    "合成成功只提交一版角色、两格库存审计及实际金币扣费审计");
+            }
+            byte[] stoneProduct;
+            using (var peer = Open(compoundFixture))
+            {
+                peer.Select(mergeRole.Slot);
+                That(Enumerable.Range(0, U16(merged, 1)).All(index =>
+                    DeltaRow(peer.SpecialContainers[4].Body, (short)U16(merged, 3 + index * 123)).AsSpan()
+                        .SequenceEqual(merged.AsSpan(3 + index * 123, 123))),
+                    "成功重连回放完整符文核心及余量，与提交后的静默差量逐字一致");
+            }
+            using (var peer = Open(compoundFixture))
+            {
+                peer.Select(stoneRole.Slot);
+                peer.Send(1658, Compound(1, 1, 0, stoneSources.Select(item => item.Position.Index).ToArray()));
+                var preload = peer.Expect(0, 14).Body;
+                var ack = peer.Expect(1, 1658).Body;
+                That(ack is [1, _, _, _, _, _, _, 0] && U16(preload, 1) == stoneCount,
+                    "非堆叠护石三枚材料与产物完整预载后才回成功ACK");
+                short target = (short)U16(ack, 1);
+                var productItem = CompoundItem(stoneRole.Id, target);
+                That(productItem.Core.Kind == ItemKind.Talisman && productItem.Core.ItemId == (int)U32(ack, 3) &&
+                    stoneSources.All(item => item.Uid != productItem.Uid) &&
+                    stoneSources.All(item => item.Position.Index == target || U32(DeltaRow(preload, item.Position.Index), 2) == uint.MaxValue) &&
+                    U32(DeltaRow(preload, target), 6) == productItem.Core.Value &&
+                    U32(DeltaRow(preload, target), 114) == productItem.Core.Extension114.Value &&
+                    DeltaRow(preload, target)[118] == productItem.Core.Extension114.Flag,
+                    "护石使用真实新实例与完整品级种子，扣空源格清空；不把Value误作数量或由UID推断聊天次数");
+                CompoundTail(peer, preload, stoneGold, 0);
+                stoneProduct = DeltaRow(preload, target);
+            }
+            using (var peer = Open(compoundFixture))
+            {
+                peer.Select(stoneRole.Slot);
+                That(U16(peer.SpecialContainers[4].Body, 1) == 1 &&
+                    DeltaRow(peer.SpecialContainers[4].Body, (short)U16(stoneProduct, 0)).AsSpan().SequenceEqual(stoneProduct),
+                    "护石产物重连后完整核心逐字回放，三枚旧实例已被消费");
+            }
+
+            (long Uid, ItemCore Core) CompoundItem(ushort id, short slot)
+            {
+                var row = compoundFixture.Query("SELECT i.item_uid,i.item_core FROM character_inventory_items i " +
+                    "JOIN character_inventory_slots s USING(item_uid) WHERE s.character_id=$p0 AND s.list_type=46 AND s.slot_index=$p1", id, slot).Single();
+                return (Convert.ToInt64(row[0]), JsonSerializer.Deserialize<ItemCore>((string)row[1])!);
+            }
+            string CompoundSnapshot() => JsonSerializer.Serialize(compoundFixture.Query("SELECT * FROM character_inventory_items ORDER BY item_uid")) +
+                JsonSerializer.Serialize(compoundFixture.Query("SELECT * FROM character_inventory_slots ORDER BY item_uid")) +
+                JsonSerializer.Serialize(compoundFixture.Query("SELECT id,gold,revision FROM characters ORDER BY id")) +
+                JsonSerializer.Serialize(compoundFixture.Query("SELECT * FROM inventory_audit_log ORDER BY rowid")) +
+                JsonSerializer.Serialize(compoundFixture.Query("SELECT * FROM currency_audit_log ORDER BY rowid"));
+            (long Gold, long Revision, long Items, long Currency) CompoundCounters(ushort id)
+            {
+                var row = compoundFixture.Query("SELECT gold,revision," +
+                    "(SELECT count(*) FROM inventory_audit_log WHERE character_id=$p0)," +
+                    "(SELECT count(*) FROM currency_audit_log WHERE character_id=$p0) FROM characters WHERE id=$p0", id).Single();
+                return (Convert.ToInt64(row[0]), Convert.ToInt64(row[1]), Convert.ToInt64(row[2]), Convert.ToInt64(row[3]));
+            }
         }
 
         long Uid(int itemId) => Convert.ToInt64(fixture.Query(
@@ -593,6 +731,34 @@ internal static class TalismanTcpTests
             "SELECT json_extract(item_core,'$.Value') FROM character_inventory_items WHERE item_uid=$p0", materialUid)[0][0]);
         long SocketColors() => Convert.ToInt64(fixture.Query(
             "SELECT json_extract(item_core,'$.Extension114.Value') FROM character_inventory_items WHERE item_uid=$p0", stoneUid)[0][0]);
+    }
+
+    static byte[] DeltaRow(byte[] body, short slot)
+    {
+        int index = Enumerable.Range(0, U16(body, 1)).Single(index => U16(body, 3 + index * 123) == slot);
+        return body.AsSpan(3 + index * 123, 123).ToArray();
+    }
+
+    static byte[] CompoundTail(TcpPeer peer, byte[] preload, int cost, int remainingGold, short? unchangedSlot = null)
+    {
+        if (cost > 0)
+        {
+            var gold = peer.Expect(0, 14).Body;
+            That(gold[0] == 0 && U16(gold, 1) == 1 && U32(gold, 9) == remainingGold,
+                "合成ACK后金币仍用Main普通14发送真实余额");
+        }
+        // 产物并回被扣一枚的同模板材料堆时，原数量3→扣一再加一仍是3；预载保留，最终差量不重发零变化格。
+        var changed = Enumerable.Range(0, U16(preload, 1))
+            .Select(index => (short)U16(preload, 3 + index * 123)).Where(slot => slot != unchangedSlot).ToArray();
+        var occupied = changed.Where(slot => U32(DeltaRow(preload, slot), 2) != uint.MaxValue).ToArray();
+        if (occupied.Length > 0)
+            QuietDelta(peer, occupied.Select(slot => (slot, -1, 0)).ToArray());
+        var final = peer.Expect(0, 1681).Body;
+        That(final[0] == 46 && U16(final, 1) == changed.Length && final.Length == 3 + changed.Length * 123 &&
+            changed.Select((slot, index) => final.AsSpan(3 + index * 123, 123).SequenceEqual(DeltaRow(preload, slot))).All(same => same),
+            "ACK后仅静默回填真实变化格，完整123B核心及空条目与普通预载逐字一致");
+        peer.Barrier();
+        return final;
     }
 
     static (int Stone, int LegacyStone, int[] CampRunes, int LegacyRune) Pick(ItemCatalog catalog, PvfArchive pvf, TalismanRefineCost costs)
