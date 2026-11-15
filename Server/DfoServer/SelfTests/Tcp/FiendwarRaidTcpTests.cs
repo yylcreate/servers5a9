@@ -15,6 +15,14 @@ namespace DfoServer.Testing;
 
 internal static partial class FiendwarRaidTcpTests
 {
+    static uint[] FacilityIds(IEnumerable<WirePacket> frames) => frames
+        .Where(frame => frame is { Kind: 0, Opcode: 1530 }).SelectMany(frame =>
+        {
+            That(frame.Body.Length > 0 && frame.Body.Length == 1 + frame.Body[0] * 8,
+                "真实设施同步保留原生1530完整计数和八字节行");
+            return Enumerable.Range(0, frame.Body[0]).Select(index => U32(frame.Body, 1 + index * 8));
+        }).Where(id => id is >= 81 and <= 88).ToArray();
+
     // 轮转真实迷宫，确保每种人数都经过光、暗及核心原资源；不依赖随机碰巧抽到目标房。
     sealed class MazeCoverageRandom : Random
     {
@@ -145,12 +153,16 @@ internal static partial class FiendwarRaidTcpTests
         That(initialSymbols.Length == 1 + initialSymbols[0] * 8 &&
             Enumerable.Range(0, initialSymbols[0]).All(index => U32(initialSymbols, 1 + index * 8) != 102),
             "漩涡开战保留原生1530状态行，省略击杀全员的102零执行事件");
+        That(FacilityIds(started).Order().SequenceEqual(Enumerable.Range(81, 8).Select(id => (uint)id)),
+            "真实START之后首次完整同步八个设施状态");
         That(started.Any(packet => packet is { Kind: 0, Opcode: 1528 } && packet.Body[0] > 0),
             "正式开战即发布原生1528兵线与设施时钟");
         That(fixture.Query("SELECT raid_type,state FROM character_raid_runs WHERE character_id=$p0", peer.Id) is [[2L, 0L]],
             "漩涡费用与类型2生命周期共同提交");
         peer.Send(666);
-        That(Read("start replay").Any(packet => packet is { Kind: 1, Opcode: 666, Body: [1] }), "重复开战回放原成功");
+        var replayed = Read("start replay");
+        That(replayed.Any(packet => packet is { Kind: 1, Opcode: 666, Body: [1] }), "重复开战回放原成功");
+        That(FacilityIds(replayed).Length == 0, "重复开战回放不重复设施消息");
         That(fixture.Query("SELECT count(*) FROM character_raid_runs WHERE character_id=$p0", peer.Id) is [[1L]], "重复开战不新增账本");
 
         int area = 2;

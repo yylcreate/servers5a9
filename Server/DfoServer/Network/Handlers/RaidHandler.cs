@@ -192,6 +192,7 @@ internal sealed partial class RaidHandler(ServerLog log, RaidCatalog catalog, Ra
                                 {
                                     if (!RejoinCurrent()) return false;
                                     context.FiendwarTimers = context.FiendwarTimers.Clear();
+                                    context.ResetFiendwarFacilityDisplay();
                                     // 仅捕获的历史水位被抑制；排队后新事件仍由最新Notice正常发布。
                                     var field = view.Fiendwar!;
                                     context.FiendwarEventDisplayInstance = field.Instance;

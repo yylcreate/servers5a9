@@ -140,7 +140,11 @@ internal static class RaidProjection
         if (party.Type == 2 && receipt.Battle is { } fiendwarInitial && recipient.Session.CurrentRaidBattle(recipient) is { } fiendwarBattle)
         {
             context.Sender.Post(0, (ushort)NotiPacketType.START_FIEND_WAR, [], "fiendwar_started", Guard,
-                () => context.FiendwarTimers = context.FiendwarTimers.Clear());
+                () =>
+                {
+                    context.FiendwarTimers = context.FiendwarTimers.Clear();
+                    context.ResetFiendwarFacilityDisplay();
+                });
             RaidCombatProjection.PostFiendwarSnapshot(context, fiendwarBattle, fiendwarInitial,
                 () => Guard() && recipient.Session.CanPublishRaidBattle(recipient, fiendwarInitial));
         }
