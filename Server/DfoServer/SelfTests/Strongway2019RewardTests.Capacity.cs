@@ -16,7 +16,7 @@ internal static partial class Strongway2019RewardTests
     public static void RunFullInventoryResources(ItemResources resources)
     {
         int before = Count;
-        using var fixture = new Fixture();
+        using var fixture = new Fixture(resources.Items);
         var now = DateTimeOffset.Parse("2026-11-04T06:00:00+08:00");
         var mailbox = new MailboxService(fixture.Repository, resources.Items, resources.GoldLimits, resources.EpicPieces);
         var current = fixture.Repository.LoadCharacter(fixture.Owner, fixture.First.Slot);

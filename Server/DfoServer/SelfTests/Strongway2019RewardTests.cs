@@ -24,6 +24,7 @@ internal static partial class Strongway2019RewardTests
         RejectionsAndRollback();
         PeriodBoundaries();
         MigrationAndSchema();
+        DirectDeliveryMigration();
         Console.WriteLine($"PASS {Count - before} 首期强者之路真实终点、账号奖励额度、邮件原子提交与回放断言");
     }
 
@@ -33,15 +34,15 @@ internal static partial class Strongway2019RewardTests
         var firstDay = DateTimeOffset.Parse("2026-11-04T06:00:00+08:00");
         var first = fixture.Clear(fixture.First.Slot, 5359, 490012735, firstDay);
         var awarded = fixture.Repository.CommitStrongway2019Reward(fixture.Owner, first);
-        That(awarded is { Granted: true, Duplicate: false, MailId: > 0 },
+        That(awarded is { Granted: true, Duplicate: false, MailId: 0, Delivery.Inventory.Changed: true },
             "5359真实通关在原子事务内获得一封490012735邮件并消耗账号额度");
-        var mail = fixture.Repository.LoadMailbox(fixture.Owner, first.Expected.Id, first.Created).Entries.Single();
-        That(mail.Id == awarded.MailId && mail.Attachments is [{ Item.Core: { ItemId: 490012735, Count: 1 } }] &&
+        That(awarded.Delivery!.Character.Inventory.Items is [{ Core: { ItemId: 490012735, Count: 1 }, Uid: > 0 }] &&
+            fixture.Repository.LoadMailbox(fixture.Owner, first.Expected.Id, first.Created).Entries.IsEmpty &&
             fixture.Repository.ReadStrongway2019RewardState(fixture.Owner, new(20261104, 20261104), Strongway2019RewardBucket.Challenge) == new Strongway2019RewardState(1, 1),
             "奖励附件为完整新物品，账号共享次数与邮件一起落库");
         string after = fixture.Snapshot();
         fixture.Repository.LoadCharacter(fixture.Owner, fixture.Second.Slot);
-        var replay = new CharacterRepository(fixture.Path).CommitStrongway2019Reward(fixture.Owner, first);
+        var replay = new CharacterRepository(fixture.Path, rewardItems: fixture.Items).CommitStrongway2019Reward(fixture.Owner, first);
         That(replay is { Granted: true, Duplicate: true } && replay.MailId == awarded.MailId && fixture.Snapshot() == after &&
             fixture.Repository.LoadMailbox(fixture.Owner, fixture.Second.Id, first.Created).Entries.IsEmpty,
             "仓储重建及切换同账号角色后重放原终点，只返回原收件人的邮件且不重复占额度");
@@ -55,7 +56,7 @@ internal static partial class Strongway2019RewardTests
         That(fixture.Repository.CommitStrongway2019Reward(fixture.Owner, sameDay) is { Granted: false, MailId: 0 } &&
             fixture.Snapshot() == after, "普通和简单跨角色共享账号日一次，不留下第二封邮件或额度");
         var matching = fixture.Match(fixture.Second.Slot, firstDay.AddMinutes(2));
-        That(fixture.Repository.CommitStrongway2019Reward(fixture.Owner, matching) is { Granted: true, Duplicate: false, MailId: > 0 } &&
+        That(fixture.Repository.CommitStrongway2019Reward(fixture.Owner, matching) is { Granted: true, Duplicate: false, MailId: 0, Delivery.Inventory.Changed: true } &&
             fixture.Repository.ReadStrongway2019RewardState(fixture.Owner, new(20261104, 20261104), Strongway2019RewardBucket.Matching) == new Strongway2019RewardState(1, 1),
             "5360胜利使用独立匹配额度，同日挑战已领奖仍可领490012737");
         var loss = fixture.Match(fixture.Second.Slot, firstDay.AddDays(1), victory: false);
@@ -66,18 +67,17 @@ internal static partial class Strongway2019RewardTests
             "匹配失败不发邮件、不占次日额度或追加周次数");
         var secondDay = fixture.Clear(fixture.First.Slot, 5363, 490012736, firstDay.AddDays(1));
         var secondAward = fixture.Repository.CommitStrongway2019Reward(fixture.Owner, secondDay);
-        That(secondAward is { Granted: true, MailId: > 0 } &&
-            fixture.Repository.LoadMailbox(fixture.Owner, fixture.First.Id, secondDay.Created).Entries.Any(value =>
-                value.Id == secondAward.MailId && value.Attachments is [{ Item.Core.ItemId: 490012736 }]),
+        That(secondAward is { Granted: true, MailId: 0, Delivery.Inventory.Changed: true } &&
+            secondAward.Delivery!.Character.Inventory.Items.Any(value => value.Core.ItemId == 490012736 && value.Core.Count == 1),
             "次日简单模式可领取自己的736奖励，仍累计普通共享周次数");
         var exhausted = fixture.Clear(fixture.Second.Slot, 5359, 490012735, firstDay.AddDays(2));
         string exhaustedBefore = fixture.Snapshot();
         That(fixture.Repository.CommitStrongway2019Reward(fixture.Owner, exhausted) is { Granted: false, MailId: 0 } &&
             fixture.Snapshot() == exhaustedBefore &&
-            new CharacterRepository(fixture.Path).ReadStrongway2019RewardState(fixture.Owner, new(20261106, 20261104), Strongway2019RewardBucket.Challenge) == new Strongway2019RewardState(0, 2),
+            new CharacterRepository(fixture.Path, rewardItems: fixture.Items).ReadStrongway2019RewardState(fixture.Owner, new(20261106, 20261104), Strongway2019RewardBucket.Challenge) == new Strongway2019RewardState(0, 2),
             "账号本周两次已用尽，换角色到第三天也不能领，重读不重置周额度");
         var nextWeek = fixture.Clear(fixture.Second.Slot, 5359, 490012735, firstDay.AddDays(7));
-        That(fixture.Repository.CommitStrongway2019Reward(fixture.Owner, nextWeek) is { Granted: true, MailId: > 0 } &&
+        That(fixture.Repository.CommitStrongway2019Reward(fixture.Owner, nextWeek) is { Granted: true, MailId: 0, Delivery.Inventory.Changed: true } &&
             fixture.Repository.ReadStrongway2019RewardState(fixture.Owner, new(20261111, 20261111), Strongway2019RewardBucket.Challenge) == new Strongway2019RewardState(1, 1),
             "下周三06点新周期可以领奖，旧周永久回执不被删除");
     }
@@ -129,8 +129,8 @@ internal static partial class Strongway2019RewardTests
         Reject<InvalidOperationException>(() => fixture.Repository.CommitStrongway2019Reward(stale, rollbackPlan),
             "旧owner generation即使持有真实终点也不能提交奖励");
         var awarded = fixture.Repository.CommitStrongway2019Reward(fixture.Owner, rollbackPlan);
-        That(awarded is { Granted: true, Duplicate: false, MailId: > 0 } &&
-            new CharacterRepository(fixture.Path).CommitStrongway2019Reward(fixture.Owner, rollbackPlan) is { Granted: true, Duplicate: true },
+        That(awarded is { Granted: true, Duplicate: false, MailId: 0, Delivery.Inventory.Changed: true } &&
+            new CharacterRepository(fixture.Path, rewardItems: fixture.Items).CommitStrongway2019Reward(fixture.Owner, rollbackPlan) is { Granted: true, Duplicate: true },
             "当前owner重试同一冻结终点成功，重建仓储只回放这一份邮件");
         Reject<InvalidOperationException>(() => fixture.Repository.CommitStrongway2019Reward(stale, rollbackPlan),
             "永久回执已存在也不能绕过旧owner generation检查");
@@ -144,13 +144,13 @@ internal static partial class Strongway2019RewardTests
         That(exit.Fact is null && exit.Run.ClearFact is null && exit.Terminal is { Reason: Strongway2019FinishReason.Exit, RewardParticipants.Length: 4 },
             "真实竞赛对侧退出冻结四名胜者，胜者不伪造个人ClearFact");
         var awarded = fixture.Repository.CommitStrongway2019Reward(fixture.Owner, exit);
-        That(awarded is { Granted: true, Duplicate: false, MailId: > 0 } &&
-            fixture.Repository.LoadMailbox(fixture.Owner, exit.Expected.Id, exit.Created).Entries.Single().Attachments is [{ Item.Core.ItemId: 490012737 }],
+        That(awarded is { Granted: true, Duplicate: false, MailId: 0, Delivery.Inventory.Changed: true } &&
+            awarded.Delivery!.Character.Inventory.Items is [{ Core.ItemId: 490012737 }],
             "权威退出胜利虽无ClearFact仍完整发匹配奖励，不丢胜队邮件");
         string before = fixture.Snapshot();
         That(exit.Run.Return(exit.Run.Scene.Identity, Guid.NewGuid()).Outcome == DungeonRunOutcome.Accepted &&
             exit.Run.Scene.Identity != exit.Identity, "退出胜者后续返城使Run epoch推进，奖励计划仍保留原冻结身份");
-        That(new CharacterRepository(fixture.Path).CommitStrongway2019Reward(fixture.Owner, exit) is { Granted: true, Duplicate: true } &&
+        That(new CharacterRepository(fixture.Path, rewardItems: fixture.Items).CommitStrongway2019Reward(fixture.Owner, exit) is { Granted: true, Duplicate: true } &&
             fixture.Snapshot() == before, "退出胜利永久回执重放不重复邮件或额度");
         using var other = new Fixture();
         var clear = other.Match(other.First.Slot, at);
@@ -161,7 +161,7 @@ internal static partial class Strongway2019RewardTests
         var copied = clear with { Fact = clear.Fact! with { } };
         Reject<InvalidDataException>(() => other.Repository.CommitStrongway2019Reward(other.Owner, copied),
             "匹配清图如附个人ClearFact也必须保留原Run引用");
-        That(other.Repository.CommitStrongway2019Reward(other.Owner, clear) is { Granted: true, MailId: > 0 },
+        That(other.Repository.CommitStrongway2019Reward(other.Owner, clear) is { Granted: true, MailId: 0, Delivery.Inventory.Changed: true },
             "真实终点胜利以固定竞赛终局鉴权并发匹配邮件");
     }
 
@@ -185,6 +185,11 @@ internal static partial class Strongway2019RewardTests
         {
             string first = JsonSerializer.Serialize(legacy.Repository.LoadCharacter(legacy.Owner, legacy.First.Slot));
             string second = JsonSerializer.Serialize(legacy.Repository.LoadCharacter(legacy.Owner, legacy.Second.Slot));
+            using (var rewind = new SqliteConnection("Data Source=" + legacy.Path + ";Pooling=False"))
+            {
+                rewind.Open();
+                DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(rewind);
+            }
             legacy.Sql("DROP TABLE account_strongway2019_rewards; PRAGMA user_version=176");
             var upgraded = new CharacterRepository(legacy.Path);
             That(legacy.Scalar("PRAGMA user_version") is long version && version == SqliteMigrations.CurrentVersion &&
@@ -208,6 +213,44 @@ internal static partial class Strongway2019RewardTests
         }
     }
 
+    static void DirectDeliveryMigration()
+    {
+        using var fixture = new Fixture();
+        var plan = fixture.Clear(fixture.First.Slot, 5359, 490012735, DateTimeOffset.Parse("2026-11-04T08:00:00+08:00"));
+        fixture.Repository.CommitStrongway2019Reward(fixture.Owner, plan);
+        // 合成旧版历史编号；回执不外键引用可删除的邮箱，验证升级不得重新发奖。
+        fixture.Sql("UPDATE account_strongway2019_rewards SET mail_id=7; UPDATE character_strongway2019_completions SET mail_id=7 WHERE state=1");
+        string assets = JsonSerializer.Serialize(fixture.Repository.LoadCharacter(fixture.Owner, fixture.First.Slot));
+        string[] tables = ["account_tag_evildom_runs", "account_imperial_arena_challenge_claims",
+            "account_strongway2019_rewards", "character_strongway2019_completions", "guild_dungeon_reward_receipts"];
+        using (var db = new SqliteConnection("Data Source=" + fixture.Path + ";Pooling=False"))
+        {
+            db.Open(); using var tx = db.BeginTransaction();
+            foreach (string table in tables) SqliteMigrations.ReplaceTableConstraint(db, tx, table, "mail_id>=0", "mail_id>0");
+            SqliteMigrations.Execute(db, tx, "PRAGMA user_version=213"); tx.Commit();
+        }
+        fixture.Sql("ALTER TABLE guild_dungeon_reward_receipts ADD COLUMN unknown INTEGER");
+        Reject<InvalidDataException>(() => new CharacterRepository(fixture.Path), "v213迁移末段遇未知结构整体拒绝");
+        That(fixture.Scalar("PRAGMA user_version") is 213L && tables.All(table =>
+            fixture.Scalar("SELECT instr(sql,'mail_id>=0') FROM sqlite_schema WHERE name='" + table + "'") is 0L) &&
+            JsonSerializer.Serialize(fixture.Repository.LoadCharacter(fixture.Owner, fixture.First.Slot)) == assets,
+            "迁移失败回滚此前五表约束与版本，完整资产不变");
+        fixture.Sql("ALTER TABLE guild_dungeon_reward_receipts DROP COLUMN unknown");
+        var upgraded = new CharacterRepository(fixture.Path, rewardItems: fixture.Items);
+        That(fixture.Scalar("PRAGMA user_version") is 214L && tables.All(table =>
+            fixture.Scalar("SELECT instr(sql,'mail_id>=0') FROM sqlite_schema WHERE name='" + table + "'") is long position && position > 0) &&
+            fixture.Scalar("SELECT mail_id FROM account_strongway2019_rewards") is 7L &&
+            JsonSerializer.Serialize(upgraded.LoadCharacter(fixture.Owner, fixture.First.Slot)) == assets,
+            "v213存量升级仅放宽直接入包编号，历史回执、UID及完整资产保持");
+        _ = new CharacterRepository(fixture.Path, rewardItems: fixture.Items);
+        That(upgraded.CommitStrongway2019Reward(fixture.Owner, plan) is { Duplicate: true, MailId: 7 } &&
+            JsonSerializer.Serialize(upgraded.LoadCharacter(fixture.Owner, fixture.First.Slot)) == assets,
+            "重开与历史奖励重放均不再次入包");
+        fixture.Sql("PRAGMA user_version=215");
+        Reject<InvalidDataException>(() => new CharacterRepository(fixture.Path), "拒绝未来版本，不反向改库");
+        That(fixture.Scalar("PRAGMA user_version") is 215L, "未来版本拒绝保留原版本");
+    }
+
     sealed class Fixture : IDisposable
     {
         internal const string Account = "strongway-reward";
@@ -219,11 +262,16 @@ internal static partial class Strongway2019RewardTests
         public Character First { get; }
         public Character Second { get; }
 
-        public Fixture()
+        public ItemCatalog Items { get; }
+
+        public Fixture(ItemCatalog? items = null)
         {
             Directory.CreateDirectory(directory);
             Path = System.IO.Path.Combine(directory, "game.db");
-            Repository = new(Path);
+            Items = items ?? new ItemCatalog(null!, new Dictionary<int, string>(), new Dictionary<int, string>(), 0);
+            if (items is null) Items.PrefillTemplates(new[] { 490012735, 490012736, 490012737 }.ToDictionary(id => id,
+                id => new ItemTemplate(id, ItemKind.Material, 0, 0, 0, 999, 0, 0, 0, "[account]", ushort.MaxValue, 0, "reward")));
+            Repository = new(Path, rewardItems: Items);
             Owner = Owners.Acquire(Account, () => { });
             First = Repository.Create(Owner, new("SWFirst", new(38, 1, 450, 234), null)
                 { Level = 95, DungeonState = new(256, 0, 0, 0, 0) });

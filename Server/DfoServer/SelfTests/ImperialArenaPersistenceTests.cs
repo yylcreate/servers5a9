@@ -28,7 +28,7 @@ internal static class ImperialArenaPersistenceTests
             var items = new ItemResources(pvf).Items;
             var catalog = new ImperialArenaCatalog(pvf, items);
             string path = Path.Combine(root, "game.db");
-            var repository = new CharacterRepository(path);
+            var repository = new CharacterRepository(path, rewardItems: items);
             var owners = new AccountOwners();
             using var owner = owners.Acquire("imperial-persistence", () => { });
             var position = new Location(48, 0, 200, 200);
@@ -96,14 +96,15 @@ internal static class ImperialArenaPersistenceTests
             }
             var hardPeriod = ImperialArenaPeriod.At(now.AddDays(1));
             var pending = Run(hardPeriod, 10000); Reward(pending, hardPeriod);
-            Sql("CREATE TRIGGER imperial_mail_abort BEFORE INSERT ON mailbox_messages BEGIN SELECT RAISE(ABORT,'imperial mail rollback'); END");
+            Sql("CREATE TRIGGER imperial_mail_abort BEFORE INSERT ON character_inventory_slots BEGIN SELECT RAISE(ABORT,'imperial mail rollback'); END");
             Reject<SqliteException>(() => repository.CompleteImperialArenaRuns(owner, pending), "困难统一邮件写入失败向上抛出");
             That(Number("SELECT count(*) FROM mailbox_messages") == 0 && Number("SELECT count(*) FROM account_imperial_arena_rewards WHERE mail_id=0") == 1 &&
                 Number("SELECT closed FROM account_imperial_arena_runs LIMIT 1") == 0, "邮件失败回滚附件、奖励邮箱引用及实例关闭状态");
             Sql("DROP TRIGGER imperial_mail_abort");
-            That(repository.CompleteImperialArenaRuns(owner, pending).Length == 1 && repository.CompleteImperialArenaRuns(owner, pending).IsEmpty &&
-                Number("SELECT count(*) FROM mailbox_messages") == 1, "困难结算重试仅投递一次且重开可恢复");
+            That(repository.CompleteImperialArenaDeliveries(owner, pending) is [{ Inventory.Changed: true, MailIds.IsEmpty: true }] && repository.CompleteImperialArenaDeliveries(owner, pending).IsEmpty &&
+                Number("SELECT count(*) FROM mailbox_messages") == 0, "困难结算重试仅投递一次且重开可恢复");
 
+            primary = repository.LoadCharacter(owner, primary.Slot);
             var eligible = Run(period, 80000, period.Week, complete: true);
             var challenge = repository.ReadImperialArenaChallenge(owner, catalog, period);
             That(challenge.InstanceId == eligible && challenge.Claimable && challenge.TargetMilliseconds == 240000, "只有本周有效完整成绩可领荣誉，缺上周名次时使用配置目标");
@@ -111,16 +112,16 @@ internal static class ImperialArenaPersistenceTests
             var core = InventoryRewardGrantService.Create(template, 1, now);
             var item = InventoryRewardGrantService.CreateItem(template, new(InventoryListType.Main, 9), core);
             var claim = new ImperialArenaChallengeClaim(primary, owner.Generation, 1, challenge, item, now.ToUnixTimeSeconds());
-            That(item.ExpireTime == now.AddDays(14).ToUnixTimeSeconds(), "每周荣誉邮件冻结真实14日道具期限");
+            That(item.ExpireTime == now.AddDays(14).ToUnixTimeSeconds(), "每周荣誉物品冻结真实14日道具期限");
             Sql("CREATE TRIGGER imperial_claim_abort BEFORE INSERT ON account_imperial_arena_challenge_claims BEGIN SELECT RAISE(ABORT,'imperial claim rollback'); END");
-            Reject<SqliteException>(() => repository.ClaimImperialArenaChallenge(owner, catalog, claim), "邮件创建后周资格插入故障触发整笔回滚");
-            That(Number("SELECT count(*) FROM mailbox_messages") == 1 && Number("SELECT count(*) FROM account_imperial_arena_challenge_claims") == 0 &&
+            Reject<SqliteException>(() => repository.ClaimImperialArenaChallenge(owner, catalog, claim), "奖励入包后周资格插入故障触发整笔回滚");
+            That(Number("SELECT count(*) FROM mailbox_messages") == 0 && Number("SELECT count(*) FROM account_imperial_arena_challenge_claims") == 0 &&
                 repository.ReadImperialArenaChallenge(owner, catalog, period).Claimable, "荣誉投递与领取资格原子回滚，仍可安全重试");
             Sql("DROP TRIGGER imperial_claim_abort");
             var claimed = repository.ClaimImperialArenaChallenge(owner, catalog, claim);
-            That(claimed.MailId != 0 && !claimed.Duplicate && repository.ClaimImperialArenaChallenge(owner, catalog, claim) is { Duplicate: true } duplicate &&
-                duplicate.MailId == claimed.MailId && Number("SELECT count(*) FROM mailbox_messages") == 2 &&
-                !repository.ReadImperialArenaChallenge(owner, catalog, period).Claimable, "周奖提交后重复请求返回原邮件，不重投或重开资格");
+            That(claimed.MailId == 0 && claimed.Delivery is { Inventory.Changed: true } && !claimed.Duplicate && repository.ClaimImperialArenaChallenge(owner, catalog, claim) is { Duplicate: true } duplicate &&
+                duplicate.MailId == claimed.MailId && Number("SELECT count(*) FROM mailbox_messages") == 0 &&
+                !repository.ReadImperialArenaChallenge(owner, catalog, period).Claimable, "周奖提交后重复请求返回原回执，不重发或重开资格");
 
             var previousPeriod = ImperialArenaPeriod.At(now.AddDays(-7));
             Run(previousPeriod, 90000, previousPeriod.Week, complete: true);
@@ -155,7 +156,7 @@ internal static class ImperialArenaPersistenceTests
                 Number("SELECT count(*) FROM account_imperial_arena_challenge_claims") == 1 &&
                 repository.ReadImperialArenaState(owner, deletePeriod).Configuration.IsEmpty,
                 "删主角先结清困难实例并清编队，账号每日资格及每周荣誉事实保留");
-            var reopened = new CharacterRepository(path);
+            var reopened = new CharacterRepository(path, rewardItems: items);
             That(!reopened.ReadImperialArenaChallenge(owner, catalog, period).Claimable && reopened.CompleteImperialArenaRuns(owner).IsEmpty,
                 "删角后重开库可读取周成绩且不会卡在不存在的固定收件人");
             That(Scalar("PRAGMA integrity_check") is "ok" && Scalar("SELECT count(*) FROM pragma_foreign_key_check") is 0L,

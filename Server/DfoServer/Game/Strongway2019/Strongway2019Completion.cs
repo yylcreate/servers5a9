@@ -3,7 +3,10 @@ using DfoServer.Game.Accounts;
 
 namespace DfoServer.Game.Strongway2019;
 
-internal sealed record Strongway2019Recovery(bool Changed, ImmutableArray<uint> MailIds);
+internal sealed record Strongway2019Recovery(bool Changed, ImmutableArray<uint> MailIds)
+{
+    public ImmutableArray<DfoServer.Game.Inventory.Models.ClearRewardDelivery> Deliveries { get; init; } = [];
+}
 
 // 只承载本活动服务端已鉴权终局；恢复不接收客户端资格或旧Run副本。
 internal interface IStrongway2019CompletionStore

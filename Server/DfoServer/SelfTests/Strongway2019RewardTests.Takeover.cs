@@ -86,10 +86,10 @@ internal static partial class Strongway2019RewardTests
                     "离线匹配胜者刷新只迁资格Period，保留原终局、收件人、附件和统计快照");
                 var recovery = typeof(CharacterRepository).GetMethod("RecoverStrongway2019Completion");
                 That(recovery is not null, "恢复结果必须明确统计是否变化，不能只以邮件数量判断");
-                var repo = new CharacterRepository(f.Path);
+                var repo = new CharacterRepository(f.Path, rewardItems: f.Items);
                 var firstRecovery = Invoke(recovery!, repo, [owner, ids[i]])!;
                 var mails = (ImmutableArray<uint>)firstRecovery.GetType().GetProperty("MailIds")!.GetValue(firstRecovery)!;
-                That((bool)firstRecovery.GetType().GetProperty("Changed")!.GetValue(firstRecovery)! && mails.Length == (i == 3 ? 0 : 1),
+                That((bool)firstRecovery.GetType().GetProperty("Changed")!.GetValue(firstRecovery)! && mails.IsEmpty && ((Strongway2019Recovery)firstRecovery).Deliveries.Length == (i == 3 ? 0 : 1),
                     "首次恢复真实新增统计，即使state2额度已满没有邮件也明确Changed");
                 var secondRecovery = Invoke(recovery!, repo, [owner, ids[i]])!;
                 That(!(bool)secondRecovery.GetType().GetProperty("Changed")!.GetValue(secondRecovery)! &&

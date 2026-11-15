@@ -133,12 +133,17 @@ internal sealed partial class CharacterRepository : IStrongway2019CompletionStor
             tx.Commit();
         }
         var result = ImmutableArray.CreateBuilder<uint>();
+        var deliveries = ImmutableArray.CreateBuilder<DfoServer.Game.Inventory.Models.ClearRewardDelivery>();
         foreach (var completion in pending)
         {
             var committed = DeliverStrongway2019Completion(owner, completion);
-            if (committed is { Granted: true, Duplicate: false }) result.Add(committed.MailId);
+            if (committed is { Granted: true, Duplicate: false })
+            {
+                if (committed.MailId != 0) result.Add(committed.MailId);
+                if (committed.Delivery is { } delivery) deliveries.Add(delivery);
+            }
         }
-        return new Strongway2019Recovery(changed, result.ToImmutable());
+        return new Strongway2019Recovery(changed || deliveries.Count > 0, result.ToImmutable()) { Deliveries = deliveries.ToImmutable() };
     });
 
     Strongway2019RewardCommit DeliverStrongway2019Completion(AccountOwners.Lease owner, Strongway2019StoredCompletion expected)
@@ -159,10 +164,9 @@ internal sealed partial class CharacterRepository : IStrongway2019CompletionStor
         if (reward == 0 || item.Uid != 0 || item.Core.ItemId != reward || !item.Core.IsStackable || item.Core.Count != 1 || item.IsExpired(saved.Created))
             throw new InvalidDataException("首期冻结附件与原模式不一致");
         item.ValidateDetails(allocating: true);
-        var delivery = new MailboxDelivery($"strongway2019:{owner.Account}:{(int)saved.Bucket}:{saved.Instance:N}", recipient,
-            "强者之路", "通关奖励，请领取附件。", 0, [item], saved.Created);
-        var (error, mail) = DeliverMailInTransaction(db, tx, delivery);
-        if (error != MailboxError.None || mail == 0) throw new InvalidOperationException("首期恢复邮件失败: " + error);
+        var granted = GrantClearRewardInTransaction(db, tx, owner, saved.Character, [item],
+            $"strongway2019:{owner.Account}:{(int)saved.Bucket}:{saved.Instance:N}", "强者之路", saved.Created);
+        uint mail = granted.MailId;
         using var command = db.CreateCommand(); command.Transaction = tx;
         AddStrongway2019CompletionParameters(command, saved); command.Parameters.AddWithValue("$mail", mail);
         command.CommandText = """
@@ -173,7 +177,7 @@ internal sealed partial class CharacterRepository : IStrongway2019CompletionStor
         command.ExecuteNonQuery();
         command.CommandText = "UPDATE character_strongway2019_completions SET state=1,mail_id=$mail WHERE account=$account AND instance_id=$instance AND state=0";
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("首期原冻结完成状态变化");
-        tx.Commit(); return new(mail, false, true);
+        tx.Commit(); return new(mail, false, true) { Delivery = granted };
     }
 
     static void RequireStrongway2019Completion(Strongway2019StoredCompletion saved, Strongway2019RewardPlan plan,

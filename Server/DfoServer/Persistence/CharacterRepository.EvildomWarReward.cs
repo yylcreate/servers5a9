@@ -118,7 +118,10 @@ internal sealed partial class CharacterRepository : IEvildomWarRewardStore
         };
     });
 
-    public ImmutableArray<uint> RecoverEvildomWarRewards(AccountOwners.Lease owner, ushort characterId) => owner.Execute(() =>
+    public ImmutableArray<uint> RecoverEvildomWarRewards(AccountOwners.Lease owner, ushort characterId) =>
+        [..RecoverEvildomWarDeliveries(owner, characterId).SelectMany(row => row.MailIds)];
+
+    public ImmutableArray<ClearRewardDelivery> RecoverEvildomWarDeliveries(AccountOwners.Lease owner, ushort characterId) => owner.Execute(() =>
     {
         var pending = new List<string>();
         using (var db = database.Open())
@@ -133,20 +136,22 @@ internal sealed partial class CharacterRepository : IEvildomWarRewardStore
             using (var reader = command.ExecuteReader()) while (reader.Read()) pending.Add(reader.GetString(0));
             tx.Commit();
         }
-        var recovered = ImmutableArray.CreateBuilder<uint>();
+        var recovered = ImmutableArray.CreateBuilder<ClearRewardDelivery>();
         foreach (string content in pending)
         {
             var snapshot = JsonSerializer.Deserialize<EvildomWarRewardSnapshot>(content)
                 ?? throw new InvalidDataException("魔界冻结奖励快照为空");
             snapshot.Validate();
-            recovered.AddRange(DeliverEvildomWarReward(owner, characterId, snapshot, content).MailIds);
+            var delivered = DeliverEvildomWarReward(owner, characterId, snapshot, content);
+            if (delivered.Character is { } character && delivered.Inventory is { } inventory)
+                recovered.Add(new(character, inventory, delivered.MailIds));
         }
         return recovered.ToImmutable();
     });
 
     // Delivered=true表示此前已提交；本次完成时为false，调用方据此识别幂等回放。
     sealed record StoredEvildomWarReward(bool Delivered, ImmutableArray<uint> MailIds, Character? Character = null,
-        ImmutableArray<InventorySlot> ChangedSlots = default)
+        ImmutableArray<InventorySlot> ChangedSlots = default, InventoryPlan? Inventory = null)
     {
         public ImmutableArray<InventorySlot> ChangedSlots { get; init; } = ChangedSlots.IsDefault ? [] : ChangedSlots;
     }
@@ -175,7 +180,18 @@ internal sealed partial class CharacterRepository : IEvildomWarRewardStore
             if (directPlan.Changed)
                 itemRead = ReadInventoryItemRevision(db, tx, owner.Account, characterId);
         }
+        ClearRewardDelivery? recoveredGrant = null;
+        if (plan is null)
+        {
+            recoveredGrant = GrantClearRewardInTransaction(db, tx, owner, characterId, snapshot.Items,
+                $"evildom-war:{snapshot.Completion.BattleId:N}:{characterId}", "魔界大战",
+                snapshot.Completion.Created.ToUnixTimeSeconds());
+            updatedCharacter = recoveredGrant.Character;
+            changedSlots = recoveredGrant.Inventory.ChangedSlots;
+            mailItems = [];
+        }
         var mails = ImmutableArray.CreateBuilder<uint>();
+        if (recoveredGrant is not null) mails.AddRange(recoveredGrant.MailIds);
         // 每封最多十件，所有邮件和最终回执处于同一事务，不截掉后续完整实例。
         foreach (var batch in mailItems.Chunk(10))
         {
@@ -196,7 +212,7 @@ internal sealed partial class CharacterRepository : IEvildomWarRewardStore
         tx.Commit();
         if (updatedCharacter is not null && itemRead is { } readRevision)
             RememberInventoryItems(updatedCharacter.Inventory, readRevision);
-        return new(false, result, updatedCharacter, changedSlots);
+        return new(false, result, updatedCharacter, changedSlots, recoveredGrant?.Inventory ?? plan?.Inventory);
     }
 
     static StoredEvildomWarReward? ReadEvildomWarReward(SqliteConnection db, SqliteTransaction tx, string account,

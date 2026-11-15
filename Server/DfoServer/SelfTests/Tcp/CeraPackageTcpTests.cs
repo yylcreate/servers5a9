@@ -9,7 +9,7 @@ using static DfoServer.Testing.TestCheck;
 
 namespace DfoServer.Testing;
 
-internal static class CeraPackageTcpTests
+internal static partial class CeraPackageTcpTests
 {
     public static async Task RunAsync(ServerOptions source, string root, TcpTestResources resources)
     {
@@ -122,6 +122,7 @@ internal static class CeraPackageTcpTests
             "固定礼包存档完整性");
         await RunOverflowAsync(source, root, resources);
         await CeraPackageAvatarOverflowTcpTests.RunAsync(source, root, resources);
+        await LegacyPackagesAsync(source, root, resources);
 
         ItemCore Core(int id) => InventoryRewardGrantService.Create(items.Items.Get(id), shopExpiration: true);
         string Snapshot() => JsonSerializer.Serialize(fixture.Query("SELECT revision,gold,revive_coins FROM characters")) +

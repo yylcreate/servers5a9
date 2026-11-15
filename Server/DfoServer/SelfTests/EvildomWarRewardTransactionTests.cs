@@ -18,7 +18,7 @@ internal static class EvildomWarRewardTransactionTests
     {
         int before = Count;
         string path = Path.Combine(root, "war-rewards.db");
-        var repository = new CharacterRepository(path, resources.Quests);
+        var repository = new CharacterRepository(path, resources.Quests, rewardItems: resources.ItemResources.Items);
         var owners = new AccountOwners();
         using var owner = owners.Acquire("warrewards", () => { });
         var candidate = CharacterCreation.Prepare("WarRewards", resources.Characters.Get(0),
@@ -134,9 +134,9 @@ internal static class EvildomWarRewardTransactionTests
                 Scalar("SELECT count(*) FROM character_evildom_war_rewards WHERE delivered=0") is 1L,
                 "失败回滚两封邮件和十二件附件，原完整抽样已持久冻结供重试");
             Sql("DROP TRIGGER reject_war_reward");
-            var reopened = new CharacterRepository(path, resources.Quests);
-            That(reopened.RecoverEvildomWarRewards(owner, session.Selected!.Id).Length == 2 &&
-                reopened.RecoverEvildomWarRewards(owner, session.Selected.Id).IsEmpty,
+            var reopened = new CharacterRepository(path, resources.Quests, rewardItems: resources.ItemResources.Items);
+            That(reopened.RecoverEvildomWarDeliveries(owner, session.Selected!.Id) is [{ Inventory.Changed: true, MailIds.IsEmpty: true }] &&
+                reopened.RecoverEvildomWarDeliveries(owner, session.Selected.Id).IsEmpty,
                 "重建仓储后无需旧Run，恢复原冻结完整资产且重复恢复不再交付");
             var receipt = session.CommitEvildomWarReward(policy, repository)!;
             var sourceMember = instance.Members.Single();
@@ -162,10 +162,10 @@ internal static class EvildomWarRewardTransactionTests
                 }
                 finally { otherSession.End(); }
             }
-            That(ReferenceEquals(receipt.Commit.Plan, frozen) && receipt.Commit.MailIds.Length == 2 &&
-                Scalar("SELECT count(*) FROM mailbox_attachments") is 12L &&
-                Scalar("SELECT count(*) FROM mailbox_messages WHERE expires_at IS NULL") is 2L,
-                "原计划恢复后全部附件分两封永久邮件同事务保存");
+            That(ReferenceEquals(receipt.Commit.Plan, frozen) && receipt.Commit.MailIds.IsEmpty && receipt.Commit.Character?.Inventory.Items.Count(item => item.Core.ItemId == talisman) == 12 &&
+                Scalar("SELECT count(*) FROM mailbox_attachments") is 0L &&
+                Scalar("SELECT count(*) FROM mailbox_messages WHERE expires_at IS NULL") is 0L,
+                "原计划恢复后十二件护石完整入包，旧Session按实际资产补装且不发邮件");
             string committed = Assets();
             var duplicate = reopened.CommitEvildomWarReward(owner, frozen);
             That(duplicate.Duplicate && duplicate.MailIds.SequenceEqual(receipt.Commit.MailIds) && Assets() == committed,

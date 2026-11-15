@@ -59,7 +59,7 @@ CREATE TABLE account_tag_evildom_runs(
   reward_json TEXT CHECK(reward_json IS NULL OR json_valid(reward_json)),
   cleared_at INTEGER CHECK(cleared_at IS NULL OR (typeof(cleared_at)='integer' AND cleared_at>=0)),
   elapsed_ms INTEGER CHECK(elapsed_ms IS NULL OR (typeof(elapsed_ms)='integer' AND elapsed_ms>=0)),
-  mail_id INTEGER CHECK(mail_id IS NULL OR (typeof(mail_id)='integer' AND mail_id>0)),
+  mail_id INTEGER CHECK(mail_id IS NULL OR (typeof(mail_id)='integer' AND mail_id>=0)),
   PRIMARY KEY(account,instance_id),UNIQUE(first,task_attempt),
   CHECK((clearance_receipt IS NULL AND clear_event IS NULL AND reward_json IS NULL AND cleared_at IS NULL AND elapsed_ms IS NULL AND mail_id IS NULL)
     OR (clearance_receipt IS NOT NULL AND clearance_receipt=instance_id AND clear_event IS NOT NULL AND reward_json IS NOT NULL AND cleared_at IS NOT NULL AND elapsed_ms IS NOT NULL AND mail_id IS NOT NULL)),
@@ -2010,7 +2010,7 @@ CREATE TABLE account_imperial_arena_runs(
 CREATE TABLE account_imperial_arena_challenge_claims(
   account TEXT NOT NULL,week INTEGER NOT NULL CHECK(week>=20000101),
   instance_id TEXT NOT NULL CHECK(length(instance_id)=32),
-  mail_id INTEGER NOT NULL CHECK(mail_id>0),
+  mail_id INTEGER NOT NULL CHECK(mail_id>=0),
   reward_json TEXT NOT NULL CHECK(json_valid(reward_json)),
   PRIMARY KEY(account,week),
   FOREIGN KEY(account,instance_id) REFERENCES account_imperial_arena_runs(account,instance_id)
@@ -2043,7 +2043,7 @@ CREATE TABLE guild_dungeon_reward_receipts(
   guild_id INTEGER NOT NULL CHECK(guild_id>0),instance_id TEXT NOT NULL CHECK(length(instance_id)=32),
   event_id TEXT NOT NULL CHECK(length(event_id)=32),dungeon_id INTEGER NOT NULL CHECK(dungeon_id>0),
   reward_json TEXT NOT NULL CHECK(json_valid(reward_json) AND json_type(reward_json)='object'),
-  mail_id INTEGER NOT NULL CHECK(mail_id>0),PRIMARY KEY(character_id,instance_id)
+  mail_id INTEGER NOT NULL CHECK(mail_id>=0),PRIMARY KEY(character_id,instance_id)
 );
 CREATE INDEX guild_dungeon_reward_instance ON guild_dungeon_reward_receipts(guild_id,instance_id);
 
@@ -2504,7 +2504,7 @@ CREATE TABLE account_strongway2019_rewards(
   created_at INTEGER NOT NULL CHECK(typeof(created_at)='integer' AND created_at>=0),
   reward_json TEXT NOT NULL CHECK(json_valid(reward_json) AND json_type(reward_json)='object'),
   fact_json TEXT NOT NULL CHECK(json_valid(fact_json) AND json_type(fact_json)='object'),
-  mail_id INTEGER NOT NULL CHECK(typeof(mail_id)='integer' AND mail_id>0),
+  mail_id INTEGER NOT NULL CHECK(typeof(mail_id)='integer' AND mail_id>=0),
   PRIMARY KEY(account,instance_id),
   UNIQUE(account,bucket,day),
   CHECK((bucket=0 AND dungeon_id IN(5359,5363)) OR (bucket=1 AND dungeon_id=5360))
@@ -2540,7 +2540,7 @@ CREATE TABLE character_strongway2019_completions(
   reward_json TEXT NOT NULL CHECK(json_valid(reward_json) AND json_type(reward_json)='object'),
   fact_json TEXT NOT NULL CHECK(json_valid(fact_json) AND json_type(fact_json)='object'),
   state INTEGER NOT NULL CHECK(typeof(state)='integer' AND state IN(0,1,2)),
-  mail_id INTEGER CHECK(mail_id IS NULL OR (typeof(mail_id)='integer' AND mail_id>0)),
+  mail_id INTEGER CHECK(mail_id IS NULL OR (typeof(mail_id)='integer' AND mail_id>=0)),
   PRIMARY KEY(account,instance_id),
   CHECK((state=1 AND mail_id IS NOT NULL) OR (state<>1 AND mail_id IS NULL)),
   CHECK((bucket=0 AND dungeon_id IN(5359,5363)) OR (bucket=1 AND dungeon_id=5360))

@@ -398,6 +398,7 @@ internal static class SqliteMigrations
         }),
         new(212, "角色共用每日练习次数", DungeonPracticeSchema.Upgrade),
         new(213, "金币寄售本金来源与延续托管", AuctionGoldSchema.Upgrade),
+        new(214, "通关奖励直接入包回执", ClearRewardDeliverySchema.Upgrade),
     ];
 
     static void UpgradeFatigueBattery209(SqliteConnection db, SqliteTransaction tx)
@@ -2842,7 +2843,7 @@ internal static class SqliteMigrations
             query.CommandText = "SELECT sql FROM sqlite_schema WHERE type='table' AND name=$table";
             query.Parameters.AddWithValue("$table",table);
             if (query.ExecuteScalar() is not string actual || NormalizeTable(actual,table) != NormalizeTable(AccountMaterialPickupSchema.Definition(
-                DungeonFrozenLootSchema.Definition(DungeonObjectKeySchema.Definition(expected, table), table), table),table))
+                DungeonFrozenLootSchema.Definition(DungeonObjectKeySchema.Definition(ClearRewardDeliverySchema.Definition(expected, table), table), table), table),table))
                 throw new InvalidDataException("关键表的约束或外键不是已确认结构: " + table);
         }
         PvpRatingSchema.ValidateIndex(db, tx);

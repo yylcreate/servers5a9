@@ -46,7 +46,8 @@ internal sealed class ImperialArenaProjection(IImperialArenaStore store, IImperi
         if (!commit.Plan.Reward.IsEmpty)
             await context.Notify(NotiPacketType.TAG_TOURNAMENT_NORMAL_REWARD, ImperialArenaPackets.Reward(commit.Plan.Reward),
                 "imperial_arena_round_reward", guard);
-        if (commit.MailId != 0)
+        await ClearRewardProjection.PublishAsync(context, commit.Delivery, guard);
+        if (commit.MailId != 0 && commit.Delivery is null)
             await context.Notify(NotiPacketType.MAILBOX_ALARM, MailboxPackets.Alarm(), "imperial_arena_reward_mail", guard);
         // 逐轮奖励窗不锁存副本通关；仅已提交的最后一轮发31，专用场景不会据此请求普通翻牌。
         if (commit.Plan.Round == commit.Plan.Admission.Route.Opponents(commit.Plan.Admission.Mode).Length)
@@ -62,11 +63,12 @@ internal sealed class ImperialArenaProjection(IImperialArenaStore store, IImperi
     public async Task ReturnAsync(GameConnectionContext context, Game.Town.TownTravelReceipt receipt)
     {
         if (!context.Session.CanPublishTravel(receipt)) return;
-        var mails = Store.CompleteImperialArenaRuns(context.Owner);
+        var delivery = context.Session.CompleteImperialArenaRewards(Store);
         if (context.Session.ReadImperialArena(Store, Now) is not { } snapshot) return;
+        if (delivery is not null) receipt = receipt with { Character = delivery.Character };
         bool Guard() => context.Session.CanPublishTravel(receipt) && context.Session.CanPublishImperialArena(snapshot);
-        if (!mails.IsEmpty)
-            await context.Notify(NotiPacketType.MAILBOX_ALARM, MailboxPackets.Alarm(), "imperial_arena_recovered_mail", Guard);
+        await ClearRewardProjection.PublishAsync(context, delivery, Guard);
+
         if (Guard()) await DeliverAsync(context, snapshot, activeCharacters: false);
     }
 
@@ -74,7 +76,7 @@ internal sealed class ImperialArenaProjection(IImperialArenaStore store, IImperi
     {
         if (context.Session.ChannelEntry?.Type != 39) return true;
         // 仅在城镇初始化恢复已结束/断线实例，不在挑战进行中提前结算。
-        var mails = Store.CompleteImperialArenaRuns(context.Owner);
+        var delivery = context.Session.CompleteImperialArenaRewards(Store);
         if (context.Session.ReadImperialArena(Store, Now) is not { } snapshot) return true;
         // 首次空编队在发 1393 前提交：客户端没有 runtimeActor(+4D8) 时，队伍设置、头像与入场按钮全部失效。
         if (context.Session.EnsureImperialArenaTeam(Store, Now) is { } seeded && context.Session.CanPublishImperialArena(seeded))
@@ -83,9 +85,8 @@ internal sealed class ImperialArenaProjection(IImperialArenaStore store, IImperi
                 new { Connection = context.Id, First = seeded.State.Configuration.First, Second = seeded.State.Configuration.Second });
             snapshot = seeded;
         }
-        if (!mails.IsEmpty)
-            await context.Notify(NotiPacketType.MAILBOX_ALARM, MailboxPackets.Alarm(), "imperial_arena_recovered_mail",
-                () => context.Session.CanPublishImperialArena(snapshot));
+        await ClearRewardProjection.PublishAsync(context, delivery, () => context.Session.CanPublishImperialArena(snapshot));
+        if (delivery is not null) primary = new(delivery.Character, Now);
         return await DeliverAsync(context, snapshot, primary);
     }
 

@@ -9,6 +9,7 @@ internal sealed record TagEvildomLifeReceipt(ushort CharacterId, long Generation
     DungeonRunIdentity Run, TagEvildomLifeResult Result)
 {
     public System.Collections.Immutable.ImmutableArray<uint> ImperialArenaMails { get; init; } = [];
+    public DfoServer.Game.Inventory.Models.ClearRewardDelivery? ImperialArenaDelivery { get; init; }
 }
 
 internal sealed partial class GameSession
@@ -59,7 +60,7 @@ internal sealed partial class GameSession
         if (result is null) return null;
         var dungeon = formalDungeon!;
         var mails = result.Snapshot.Defeated && dungeon.ImperialArenaEntry is { } entry
-            ? entry.Store.CompleteImperialArenaRuns(owner, dungeon.Run.Snapshot.Identity.InstanceId) : [];
-        return new(Selected!.Id, owner.Generation, SelectionEpoch, dungeon.Run.Snapshot.Identity, result) { ImperialArenaMails = mails };
+            ? CompleteImperialArenaRewards(entry.Store, dungeon.Run.Snapshot.Identity.InstanceId) : null;
+        return new(Selected!.Id, owner.Generation, SelectionEpoch, dungeon.Run.Snapshot.Identity, result) { ImperialArenaMails = mails?.MailIds ?? [], ImperialArenaDelivery = mails };
     }
 }

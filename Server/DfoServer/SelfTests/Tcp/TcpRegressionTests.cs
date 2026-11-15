@@ -676,6 +676,14 @@ internal static class TcpRegressionTests
             QuestDropTests.Run(resources.Towns, resources.Archive, resources.Characters, resources.ItemResources);
             return Task.CompletedTask;
         }),
+        ("clear-reward-storage", (_, _, resources) =>
+        {
+            Strongway2019RewardTests.RunCore();
+            Strongway2019RewardTests.RunFullInventoryResources(resources.ItemResources);
+            ImperialArenaPersistenceTests.RunResources(resources.Archive);
+            DungeonSettlementTests.RunGuildDungeonStorage(resources.Archive);
+            return Task.CompletedTask;
+        }),
         ("database-schema", (_, _, _) => { DatabaseSchemaTests.Run(); return Task.CompletedTask; }),
         ("notice-storage", (_, _, _) => { ClientSettingsStoreTests.SeenNoticeStorage(); return Task.CompletedTask; }),
         ("notice", SeenNoticeTcpTests.RunAsync),

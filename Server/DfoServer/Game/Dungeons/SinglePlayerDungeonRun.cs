@@ -976,7 +976,7 @@ internal sealed partial class SinglePlayerDungeonRun
 
     internal DungeonRunResult ConfirmCommittedTagEvildomClear(DfoServer.Game.TagEvildom.TagEvildomClearCommit committed)
     {
-        if (!ReferenceEquals(committed.Plan.Run, this) || committed.MailId == 0 ||
+        if (!ReferenceEquals(committed.Plan.Run, this) ||
             committed.Plan.Death.TagEvildomClear is null) return Result(DungeonRunOutcome.Rejected);
         return ConfirmDeath(committed.Plan.Death);
     }

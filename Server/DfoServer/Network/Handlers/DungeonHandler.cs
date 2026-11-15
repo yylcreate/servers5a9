@@ -684,17 +684,9 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
             DirectItems = result.DirectPickup.GroundKeys.Length });
         if (result.Outcome is not (DungeonRunOutcome.Accepted or DungeonRunOutcome.Duplicate))
             return CommandResult.Handled;
-        if (result.ClearFact is { } strongwayClear && context.Session.CurrentStrongway2019Match is { } match &&
-            context.Session.PartyDungeon is { } strongwayParty &&
-            context.Session.CaptureStrongway2019Run(strongwayParty) is { } strongwayRun)
-        {
-            match.Competition.ObserveClear(strongwayRun, strongwayRun.Scene.Identity, strongwayClear);
-            if (strongwayProjection is not null) await strongwayProjection.TerminalAsync(match);
-        }
-        else if (strongwayRewards?.Commit(context) is { } strongwayReward)
-            await strongwayRewards.CommittedAsync(context, strongwayReward);
         if (result.Receipt is not { } receipt)
         {
+            await PublishStrongwayRewardAsync();
             if (result.Outcome == DungeonRunOutcome.Duplicate && context.Session.CurrentTagEvildomClear() is { } clearedTag)
             {
                 if (tagEvildomRun is not null) await tagEvildomRun.ClearAsync(context, clearedTag);
@@ -767,6 +759,7 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
         {
             foreach (ushort key in result.CulledMonsterKeys)
                 await context.Notify(NotiPacketType.DIE_MONSTER, ExclusiveDropPackets.MonsterDeath(key, [], enteredDungeon), "formal_clear_room_cull", Guard);
+            await PublishStrongwayRewardAsync();
             if (result.ImperialArenaDeath is { } imperialDeath)
             {
                 if (imperialArena is null) throw new InvalidOperationException("帝国竞技场已提交奖励缺少投影服务");
@@ -866,6 +859,7 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
                 await context.Reply(CmdPacketType.SET_QUEST_TRIGGER, QuestPackets.ClearTrigger(hope.QuestId, hope.ConditionState),
                     "operation_hope_hunt_condition", Guard);
         }
+        await PublishStrongwayRewardAsync();
         if (result.ClearFact is not null && !potionClear)
             await EnableSettlementAsync(context, result.MonsterKey);
         await PublishEpicPieceShopAsync(context, prepare: true);
@@ -873,6 +867,13 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
         if (result.Reward is { AppliedVariousBuffs.IsDefaultOrEmpty: false })
             await DungeonEpicBuffProjection.PostAsync(context);
         return CommandResult.Handled;
+
+        async Task PublishStrongwayRewardAsync()
+        {
+            // 入包会更新角色快照，须等本次击杀的退场、成长及任务通知完成，不能使原回执失效。
+            if (context.Session.CurrentStrongway2019Match is null && strongwayRewards?.Commit(context) is { } committed)
+                await strongwayRewards.CommittedAsync(context, committed);
+        }
     }
 
     async Task<CommandResult> PickupAsync(GameConnectionContext context, Packet request)

@@ -74,6 +74,7 @@ internal sealed partial class GameSession
             if (!ImperialDeathCurrent(expected) || !ReferenceEquals(formalDungeon, dungeon)) return null;
             dungeon.PendingImperialArenaReward ??= plan;
             var commit = store.CommitImperialArenaDeath(owner, dungeon.PendingImperialArenaReward);
+            commit = commit with { Delivery = InstallClearRewards(commit.Delivery is { } delivery ? [delivery] : [], commit.Duplicate) };
             var result = dungeon.Run.ConfirmCommittedImperialArenaDeath(commit);
             if (result.Outcome != DungeonRunOutcome.Accepted) throw new InvalidOperationException("已提交帝国竞技场击杀不能安装原事件");
             dungeon.PendingImperialArenaDeath = null;

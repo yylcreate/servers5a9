@@ -65,10 +65,9 @@ internal sealed partial class CharacterRepository : ITagEvildomClearStore
             VALUES($account,$instance,$day,$week,$first,$second)
             """;
         command.ExecuteNonQuery();
-        var delivery = new MailboxDelivery("tag-evildom:" + instance, recipient, "再战魔界",
-            "本队通关奖励，请领取附件。", 0, plan.Items, plan.Created);
-        var (error, mailId) = DeliverMailInTransaction(db, tx, delivery);
-        if (error != MailboxError.None || mailId == 0) throw new InvalidOperationException("再战通关邮件投递失败: " + error);
+        var granted = GrantClearRewardInTransaction(db, tx, owner, admission.Primary.Id, plan.Items,
+            "tag-evildom:" + instance, "再战魔界", plan.Created);
+        uint mailId = granted.MailId;
         command.Parameters.AddWithValue("$event", fact.EventId.ToString("N"));
         command.Parameters.AddWithValue("$reward", content);
         command.Parameters.AddWithValue("$cleared", plan.Created);
@@ -82,7 +81,7 @@ internal sealed partial class CharacterRepository : ITagEvildomClearStore
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("再战通关回执并发冲突");
         ApplyBattlePassTagEvildomCompletion(db, tx, owner.Account, plan);
         tx.Commit();
-        return new TagEvildomClearCommit(plan, mailId, false);
+        return new TagEvildomClearCommit(plan, mailId, false) { Delivery = granted };
     });
 
     static uint? ReadTagEvildomClearReceipt(SqliteConnection db, SqliteTransaction tx, string account,

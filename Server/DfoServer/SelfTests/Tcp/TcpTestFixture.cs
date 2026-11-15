@@ -393,7 +393,7 @@ internal sealed class TcpTestFixture : IAsyncDisposable
                 using var log = new ServerLog(options.LogDirectory);
                 // 与正式启动装配相同的成长及冒险团目录，不能把TCP中的账号经验默默禁用。
                 var repository=new CharacterRepository(Database,quests,resources.Adventure,resources.Growth,
-                    guildDungeonMileage: resources.ItemResources.GuildContents.DungeonMileage, promotions: CurrentPromotions, promotionClock: clock);
+                    guildDungeonMileage: resources.ItemResources.GuildContents.DungeonMileage, promotions: CurrentPromotions, promotionClock: clock, rewardItems: resources.ItemResources.Items);
                 // 旧测试允许先种角色再由原生登录自动注册；正式账本要求账号先存在。
                 // 只补孤立的合成角色账号，不覆盖已有密码、禁用状态或 revision。
                 var authentication = new AuthenticationService(new AuthenticationRepository(Database));
