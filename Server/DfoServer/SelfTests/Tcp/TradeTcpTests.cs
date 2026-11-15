@@ -116,26 +116,42 @@ internal static class TradeTcpTests
         }));
         invitee.Expect(1, 11);
         inviter.Expect(0, 8);
+        RejectConfirm(inviter, invitee);
         inviter.Send(24, [5]);
         inviter.Expect(1, 24, [1]);
         invitee.Expect(0, 17);
+        RejectConfirm(inviter, invitee);
         invitee.Send(24, [5]);
         invitee.Expect(1, 24, [1]);
         inviter.Expect(0, 17);
         inviter.Expect(0, 655, []);
         invitee.Expect(0, 655, []);
-        inviter.Send(24, [1]);
-        inviter.Expect(1, 24, [1]);
-        invitee.Expect(0, 17);
-        invitee.Send(24, [1]);
-        invitee.Expect(1, 24, [1]);
-        inviter.Expect(0, 17);
+        Confirm(inviter, invitee);
+        RejectConfirm(inviter, invitee);
+        Confirm(invitee, inviter);
         inviter.Expect(0, 18, [0, 0]);
         invitee.Expect(0, 18, [0, 0]);
         inviter.Expect(0, 1681);
         invitee.Expect(0, 1681);
         inviter.Barrier();
         invitee.Barrier();
+    }
+
+    private static void Confirm(TcpPeer actor, TcpPeer other)
+    {
+        actor.Send(24, [1]);
+        actor.Expect(1, 24, [1]);
+        byte[] state = [(byte)actor.Id, (byte)(actor.Id >> 8), 1];
+        actor.Expect(0, 17, state);
+        other.Expect(0, 17, state);
+    }
+
+    private static void RejectConfirm(TcpPeer actor, TcpPeer other)
+    {
+        actor.Send(24, [1]);
+        actor.Expect(1, 24, [0, 1, 0]);
+        actor.Barrier();
+        other.Barrier();
     }
 
     private static void WriteFailure(TcpTestFixture fixture, TcpPeer inviter, TcpPeer invitee, uint token, long itemUid)
@@ -174,15 +190,11 @@ internal static class TradeTcpTests
         inviter.Expect(0, 17);
         inviter.Expect(0, 655, []);
         invitee.Expect(0, 655, []);
-        inviter.Send(24, [1]);
-        inviter.Expect(1, 24, [1]);
-        invitee.Expect(0, 17);
+        Confirm(inviter, invitee);
         fixture.Sql($"CREATE TRIGGER fail_trade_write BEFORE UPDATE ON characters WHEN NEW.id={invitee.Id} BEGIN SELECT RAISE(ABORT, 'trade test failure'); END");
         try
         {
-            invitee.Send(24, [1]);
-            invitee.Expect(1, 24, [1]);
-            inviter.Expect(0, 17);
+            Confirm(invitee, inviter);
             inviter.Expect(0, 16);
             invitee.Expect(0, 16);
             inviter.Expect(0, 1681);
@@ -228,12 +240,8 @@ internal static class TradeTcpTests
         inviter.Expect(0, 17);
         inviter.Expect(0, 655, []);
         invitee.Expect(0, 655, []);
-        inviter.Send(24, [1]);
-        inviter.Expect(1, 24, [1]);
-        invitee.Expect(0, 17);
-        invitee.Send(24, [1]);
-        invitee.Expect(1, 24, [1]);
-        inviter.Expect(0, 17);
+        Confirm(inviter, invitee);
+        Confirm(invitee, inviter);
         inviter.Expect(0, 16);
         invitee.Expect(0, 16);
         inviter.Expect(0, 1681);
@@ -267,8 +275,8 @@ internal static class TradeTcpTests
         inviter.Send(24, [5]); inviter.Expect(1, 24, [1]); invitee.Expect(0, 17);
         invitee.Send(24, [5]); invitee.Expect(1, 24, [1]); inviter.Expect(0, 17);
         inviter.Expect(0, 655); invitee.Expect(0, 655);
-        inviter.Send(24, [1]); inviter.Expect(1, 24, [1]); invitee.Expect(0, 17);
-        invitee.Send(24, [1]); invitee.Expect(1, 24, [1]); inviter.Expect(0, 17);
+        Confirm(inviter, invitee);
+        Confirm(invitee, inviter);
         inviter.Expect(0, 16); invitee.Expect(0, 16);
         inviter.Expect(0, 1681);
         That(fixture.Snapshot("SELECT character_id,item_uid,item_core FROM character_inventory_items WHERE character_id IN ($p0,$p1) ORDER BY character_id,item_uid", inviter.Id, invitee.Id) == before,
@@ -332,12 +340,8 @@ internal static class TradeTcpTests
         inviter.Expect(0, 17, [ (byte)invitee.Id, (byte)(invitee.Id >> 8), 5 ]);
         inviter.Expect(0, 655, []);
         invitee.Expect(0, 655, []);
-        inviter.Send(24, [1]);
-        inviter.Expect(1, 24, [1]);
-        invitee.Expect(0, 17, [ (byte)inviter.Id, (byte)(inviter.Id >> 8), 1 ]);
-        invitee.Send(24, [1]);
-        invitee.Expect(1, 24, [1]);
-        inviter.Expect(0, 17, [ (byte)invitee.Id, (byte)(invitee.Id >> 8), 1 ]);
+        Confirm(inviter, invitee);
+        Confirm(invitee, inviter);
         inviter.Expect(0, 18);
         invitee.Expect(0, 18);
         inviter.Expect(0, 1681);
@@ -375,8 +379,8 @@ internal static class TradeTcpTests
         first.Send(24, [5]); first.Expect(1, 24, [1]); second.Expect(0, 17);
         second.Send(24, [5]); second.Expect(1, 24, [1]); first.Expect(0, 17);
         first.Expect(0, 655, []); second.Expect(0, 655, []);
-        first.Send(24, [1]); first.Expect(1, 24, [1]); second.Expect(0, 17);
-        second.Send(24, [1]); second.Expect(1, 24, [1]); first.Expect(0, 17);
+        Confirm(first, second);
+        Confirm(second, first);
         first.Expect(0, 18); second.Expect(0, 18);
         var firstDelta = first.Expect(0, 1681).Body;
         var secondDelta = second.Expect(0, 1681).Body;
