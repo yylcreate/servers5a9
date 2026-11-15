@@ -10,6 +10,14 @@ internal sealed partial class SinglePlayerDungeonRun
     readonly HashSet<ushort> retiredCarriedCompanions = [];
     bool companionCarryBound;
 
+    // 首次29前纳入当前房间；跨房只保留已经出现且仍存活的专用演员。
+    internal ImmutableArray<DungeonPlannedMonster> PartyCompanions() =>
+        [.. allRooms.Where(room => room.Loaded || ReferenceEquals(room, current))
+            .SelectMany(room => room.Plan.Monsters.Where(actor =>
+                !room.Dead.Contains(actor.ObjectKey) && !room.Culled.Contains(actor.ObjectKey)))
+            .Concat(carriedCompanions.Values.Where(actor => !retiredCarriedCompanions.Contains(actor.ObjectKey)))
+            .Where(IsDedicatedCompanion).OrderBy(actor => actor.ObjectKey)];
+
     internal ImmutableArray<DungeonPlannedMonster> LivingPublishedCompanions() =>
         [.. allRooms.Where(room => room.Loaded).SelectMany(room => room.Plan.Monsters.Where(actor =>
                 !room.Dead.Contains(actor.ObjectKey) && !room.Culled.Contains(actor.ObjectKey)))
