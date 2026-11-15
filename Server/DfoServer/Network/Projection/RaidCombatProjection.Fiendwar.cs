@@ -115,6 +115,9 @@ internal static partial class RaidCombatProjection
                 var snapshot = battle.SymbolSnapshot(view);
                 // 状态保留零值；121–125仅按真实事件代发布，off事件的0同样必须送达。
                 symbols = snapshot.Where(row => row.Id is < 121 or > 125)
+                    // 81–88每行都会调用原生设施消息；只按FIFO实际写出的状态发送真实变化。
+                    .Where(row => row.Id is < 81 or > 88 || context.FiendwarFacilityDisplayInstance != field.Instance ||
+                        !context.FiendwarFacilityDisplays.TryGetValue(row.Id, out int old) || old != row.Value)
                     .Concat(snapshot.Where(row => row.Id is >= 121 and <= 125 &&
                         field.MovieEvents.TryGetValue(row.Id, out long sequence) &&
                         (context.FiendwarEventDisplayInstance != field.Instance ||
@@ -126,7 +129,18 @@ internal static partial class RaidCombatProjection
             {
                 RecordEventInstance();
                 foreach (var row in symbols)
+                {
+                    if (row.Id is >= 81 and <= 88)
+                    {
+                        if (context.FiendwarFacilityDisplayInstance != field.Instance)
+                        {
+                            context.ResetFiendwarFacilityDisplay();
+                            context.FiendwarFacilityDisplayInstance = field.Instance;
+                        }
+                        context.FiendwarFacilityDisplays[row.Id] = row.Value;
+                    }
                     if (field.MovieEvents.TryGetValue(row.Id, out long sequence)) context.FiendwarMovieDisplays[row.Id] = sequence;
+                }
             });
         if (view.FiendwarSupport is { } support)
         {

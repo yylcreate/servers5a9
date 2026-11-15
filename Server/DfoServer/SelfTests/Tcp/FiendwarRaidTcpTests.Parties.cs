@@ -521,14 +521,22 @@ internal static partial class FiendwarRaidTcpTests
             fresh.Send(668, BitConverter.GetBytes(candidate!.Key + 1));
             That(Drain(fresh).Any(frame => frame is { Kind: 1, Opcode: 668, Body: [0, 19, 0] }), "错团重返拒绝且不消费候选");
             fresh.Send(668, BitConverter.GetBytes(candidate.Key));
-            That(Drain(fresh).Any(frame => frame is { Kind: 1, Opcode: 668, Body: [1] }), "668实际恢复原Battle与战场位置");
+            var rejoined = Drain(fresh);
+            That(rejoined.Any(frame => frame is { Kind: 1, Opcode: 668, Body: [1] }), "668实际恢复原Battle与战场位置");
+            That(rejoined.Any(frame => frame is { Kind: 0, Opcode: 1522, Body: [] }) &&
+                FacilityIds(rejoined).Order().SequenceEqual(Enumerable.Range(81, 8).Select(value => (uint)value)),
+                "真实668 START后完整同步当前设施，不把重返当作历史设施消息重播");
             // 单人第299秒成功重返后保持在线跨过原300秒，再走原668幂等及后续战场操作。
             if (count == 1 && advanceToDeadline) clock.Advance(1);
             fresh.Send(668, BitConverter.GetBytes(candidate.Key));
-            That(Drain(fresh).Any(frame => frame is { Kind: 1, Opcode: 668, Body: [1] }) &&
+            var replayed = Drain(fresh);
+            That(replayed.Any(frame => frame is { Kind: 1, Opcode: 668, Body: [1] }) &&
                 fixture.Snapshot("SELECT * FROM character_inventory_items WHERE character_id=$p0 ORDER BY item_uid", id) == before &&
                 fixture.Query("SELECT count(*) FROM character_raid_runs WHERE character_id=$p0", id) is [[1L]],
                 "重返及重复请求不重扣门票、不新建入场或重抽奖励");
+            That(replayed.Any(frame => frame is { Kind: 0, Opcode: 1522, Body: [] }) &&
+                FacilityIds(replayed).Order().SequenceEqual(Enumerable.Range(81, 8).Select(value => (uint)value)),
+                "同连接重复668实际重建START后不能沿用旧设施cache而漏掉同步");
             foreach (var peer in peers.Where(peer => peer != fresh)) Drain(peer);
             return fresh;
         }

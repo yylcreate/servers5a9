@@ -33,6 +33,7 @@ internal static partial class FiendwarBattlefieldTests
             await BoardActiveWriteAsync(BoardScript(team), opcode, fail: false);
             await BoardActiveWriteAsync(BoardScript(team), opcode, fail: true);
         }
+        await RunFacilityProjectionAsync(team, guide);
         Console.WriteLine($"PASS {Count - before} 漩涡动态头像与发送水位断言");
     }
 

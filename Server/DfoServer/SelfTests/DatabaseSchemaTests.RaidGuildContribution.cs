@@ -14,6 +14,7 @@ internal static partial class DatabaseSchemaTests
             _ = new CharacterRepository(path);
             using (var db = Open(path))
             {
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, """
                     DROP INDEX character_raid_entry_clear;
                     ALTER TABLE character_raid_runs DROP COLUMN reward_epoch;
