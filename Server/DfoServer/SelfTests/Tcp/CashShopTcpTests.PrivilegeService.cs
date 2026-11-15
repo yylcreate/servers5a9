@@ -11,7 +11,7 @@ namespace DfoServer.Testing;
 
 internal static partial class CashShopTcpTests
 {
-    static async Task PrivilegeAsync(ServerOptions source, string root, TcpTestResources resources)
+    internal static async Task PrivilegeAsync(ServerOptions source, string root, TcpTestResources resources)
     {
         PrivilegeServiceTests.RunCore();
         PrivilegeServiceTests.Run(resources.Towns, resources.Characters, resources.ItemResources, resources.Archive);
@@ -41,6 +41,9 @@ internal static partial class CashShopTcpTests
             byte[] state = peer.Expect(0, 1644).Body;
             That(state.Length == 21 && U32(state, 0) == 0 && U32(state, 9) == 1 && U32(state, 17) == 1,
                 "购买立即下发真实有效期、购买日登录及资源季");
+            byte[] actor = peer.Expect(0, 2).Body;
+            That(actor[0] == 0 && U16(actor, 1) == 1 && U16(actor, 121) == peer.Id && actor[93] == 1,
+                "购买后的完整本人Actor立即安装礼遇资格，不把角色UID冒用作副本队伍槽位");
             peer.Barrier(packet => That(packet.Kind == 0 && packet.Opcode is 53 or 537, "购买后仅允许实际钱包和积分通知"));
             peer.Send(64, buy); peer.Expect(1, 64, [0, 0, 0]); peer.Barrier();
             byte[] claim = Enumerable.Repeat((byte)0xCD, 21).ToArray();

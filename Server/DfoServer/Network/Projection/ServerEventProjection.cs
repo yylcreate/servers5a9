@@ -32,6 +32,9 @@ internal sealed class ServerEventProjection : IAsyncDisposable
     bool queuedAttendance;
     bool queuedEpicRoad;
     bool queuedPumpkinball;
+    bool queuedDoubleGold;
+    long calendarRevision, queuedCalendarRevision;
+    internal long CalendarRevision => Interlocked.Read(ref calendarRevision);
 
     public ServerEventProjection(GameConnectionContext context, ServerEventService events, TownProjection town, ServerLog log, TimeProvider time)
     {
@@ -44,11 +47,11 @@ internal sealed class ServerEventProjection : IAsyncDisposable
     {
         ushort id = change.State.Schedule.EventId;
         if (id == ServerEventService.DailyAttendanceId) context.DailyAttendance?.Invalidate();
-        if (id is ServerEventService.MileageShopId or ServerEventService.Strongway2019Id or ServerEventService.NolanVisibilityId or
-            ServerEventService.BattlePassId or ServerEventService.SeriaLuckId or ServerEventService.GuildHongbaoId or
-            ServerEventService.JonathanVisibilityId or ServerEventService.EpicRoadId or Game.Events.EndlessAdventurePolicy.EventId or
-            ServerEventService.DailyAttendanceId or ServerEventService.WeeklyAttendanceId or ServerEventService.PumpkinballAmplifierId or 10999)
+        if (ServerEventService.IsRegistered(id) || id == 10999)
+        {
+            Interlocked.Increment(ref calendarRevision);
             pending.Writer.TryWrite(true);
+        }
     }
     internal bool NeedsStrongwayDisplay(bool value) => queuedEpoch != context.Session.SelectionEpoch ||
         queuedStrongway != value || queuedStrongwayRevision != events.Strongway2019DisplayRevision;
@@ -56,7 +59,8 @@ internal sealed class ServerEventProjection : IAsyncDisposable
     // 这里只去重已接受的快照，不表示客户端已显示；版本变化仍须重发被发送守卫丢弃的旧包。
     public void Queued(bool value, bool strongway, long selectionEpoch, long revision, bool nolanVisible = true,
         bool seriaLuck = true, bool hongbao = true, bool jonathan = true, long promotionRevision = 0,
-        bool attendance = false, bool epicRoadValue = false, bool pumpkinball = false)
+        bool attendance = false, bool epicRoadValue = false, bool pumpkinball = false, long calendarRevision = 0,
+        bool doubleGold = false)
     {
         queuedEpoch = selectionEpoch;
         queuedMileage = value;
@@ -71,6 +75,8 @@ internal sealed class ServerEventProjection : IAsyncDisposable
         queuedAttendance = attendance;
         queuedEpicRoad = epicRoadValue;
         queuedPumpkinball = pumpkinball;
+        queuedDoubleGold = doubleGold;
+        queuedCalendarRevision = calendarRevision;
         pending.Writer.TryWrite(true);
     }
     public void Refresh() => pending.Writer.TryWrite(true);
@@ -108,15 +114,18 @@ internal sealed class ServerEventProjection : IAsyncDisposable
                 var strongway = events.Read(ServerEventService.Strongway2019Id);
                 var epicRoad = events.Read(ServerEventService.EpicRoadId);
                 var pumpkinball = events.Read(ServerEventService.PumpkinballAmplifierId);
+                var doubleGold = events.Read(ServerEventService.DoubleGoldCardId);
                 var now = time.GetUtcNow();
                 if (queuedEpoch >= 0 && context.Session.Ready &&
-                    (queuedPumpkinball != pumpkinball.Active || queuedMileage != (state.Active && town.MileageAvailable) ||
+                    (queuedCalendarRevision != CalendarRevision || queuedDoubleGold != doubleGold.Active ||
+                     queuedPumpkinball != pumpkinball.Active || queuedMileage != (state.Active && town.MileageAvailable) ||
                      queuedEndless != context.Session.EndlessAdventureActive ||
                      queuedNolan != nolanVisible || queuedSeriaLuck != seriaLuck.Active ||
                      queuedHongbao != hongbao.Active || queuedJonathan != jonathan.Active || queuedPromotionRevision != events.PromotionRevision ||
                      NeedsStrongwayDisplay(strongway.Active) || queuedEpicRoad != (epicRoad.Active && town.EpicRoadAvailable) ||
                      battlePassEpoch != context.Session.SelectionEpoch || battlePassActive != town.IsBattlePassEventActive(now))) pending.Writer.TryWrite(true);
                 long? next = new[] { state.Schedule, strongway.Schedule, seriaLuck.Schedule, hongbao.Schedule, epicRoad.Schedule, pumpkinball.Schedule,
+                    doubleGold.Schedule,
                     events.Read(ServerEventService.BattlePassId).Schedule,
                     events.Read(Game.Events.EndlessAdventurePolicy.EventId).Schedule,
                     events.Read(ServerEventService.WeeklyAttendanceId).Schedule }.Where(schedule => schedule.OverrideActive is null)
@@ -152,10 +161,11 @@ internal sealed class ServerEventProjection : IAsyncDisposable
                     bool strongwayCurrent = events.Read(ServerEventService.Strongway2019Id).Active;
                     bool currentEpicRoad = events.Read(ServerEventService.EpicRoadId).Active && town.EpicRoadAvailable;
                     bool currentPumpkinball = events.Read(ServerEventService.PumpkinballAmplifierId).Active;
+                    bool currentDoubleGold = events.Read(ServerEventService.DoubleGoldCardId).Active;
                     if (!selection.Ready || selection.Selected is null) continue;
                     bool currentAttendance = context.DailyAttendance?.Enabled == true;
                     bool CanSend() => context.Owner.Execute(() => context.Session.Ready && context.Session.SelectionEpoch == selection.SelectionEpoch);
-                    if (queuedEpoch == selection.SelectionEpoch &&
+                    if (queuedEpoch == selection.SelectionEpoch && queuedCalendarRevision == CalendarRevision && currentDoubleGold == queuedDoubleGold &&
                         currentPumpkinball == queuedPumpkinball && current == queuedMileage && currentNolan == queuedNolan && currentSeriaLuck == queuedSeriaLuck &&
                         currentHongbao == queuedHongbao && currentJonathan == queuedJonathan && queuedPromotionRevision == events.PromotionRevision &&
                         queuedEndless == context.Session.EndlessAdventureActive && queuedAttendance == currentAttendance &&

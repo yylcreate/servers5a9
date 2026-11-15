@@ -6,7 +6,7 @@ namespace DfoServer.Network.Projection;
 internal static class PrivilegeServiceProjection
 {
     public static async Task PostAsync(GameConnectionContext context, DfoServer.Game.Inventory.Models.InventoryCommitReceipt? expected = null,
-        bool initialization = false)
+        bool initialization = false, bool refreshActor = false)
     {
         if (context.Session.CapturePrivilegeService(initialization) is not { } snapshot) return;
         bool Current() => context.Session.CanPublishPrivilegeService(snapshot, initialization) &&
@@ -17,5 +17,17 @@ internal static class PrivilegeServiceProjection
         await context.Notify(NotiPacketType.PRIVILEGE_SERVICE_BUY_INFO,
             PrivilegeServicePackets.Information(snapshot.Receipt.Character.Inventory.PrivilegeService, snapshot.At),
             "privilege_service_info", Current);
+        // 1721只接受副本队伍槽位（02D97CA0限定0..7），不能把角色UID作为参数。
+        // 沿已有Actor协议安装同一已提交资格，城镇购买也能立即生效。
+        if (refreshActor)
+            await context.Notify(NotiPacketType.USERINFO,
+                TownPackets.Actor(context.Session.ReadSkillCharacter(snapshot.Receipt.Character),
+                    context.Session.ReadPvpGrade(snapshot.Receipt.Character), context.Channel,
+                    utcSeconds: snapshot.At.ToUnixTimeSeconds(), adventureName: context.Session.ReadAdventureName(),
+                    sceneState: snapshot.Receipt.Phase is DfoServer.Game.Session.SessionPhase.Dungeon or
+                        DfoServer.Game.Session.SessionPhase.Settlement ? ActorSceneState.Dungeon : ActorSceneState.Town,
+                    premiumPcRoom: context.Session.PremiumPcRoom,
+                    returningAdventurerType: context.Session.ReturningAdventurerType, marriage: context.MarriageAppearance),
+                "privilege_actor_committed", Current);
     }
 }
