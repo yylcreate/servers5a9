@@ -68,12 +68,13 @@ internal sealed partial class CharacterRepository : IGuildContributionStore
         }
         if (state is not null)
         {
+            // 累计展示值按存储上限封顶，真实事件分值继续用于周结算及任务推进。
             command.CommandText = """
-                UPDATE guild_members SET contribution=contribution+$amount
-                WHERE character_id=$id AND guild_id=$guild AND joined_at_unix=$joined AND contribution<=$ceiling
+                UPDATE guild_members SET contribution=MIN(contribution+$amount,$maximum)
+                WHERE character_id=$id AND guild_id=$guild AND joined_at_unix=$joined AND contribution BETWEEN 0 AND $maximum
                 """;
             command.Parameters.AddWithValue("$amount", amount); command.Parameters.AddWithValue("$joined", joined);
-            command.Parameters.AddWithValue("$ceiling", uint.MaxValue - (long)amount);
+            command.Parameters.AddWithValue("$maximum", int.MaxValue);
             if (command.ExecuteNonQuery() != 1) return new(22);
         }
         command.CommandText = """
