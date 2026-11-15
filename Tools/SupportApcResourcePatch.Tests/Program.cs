@@ -1,6 +1,18 @@
 using System.Text.Json;
 using PvfLib;
 
+if (args is ["--behavior-decisions", var decisionReport])
+{
+    SupportBehaviorTests.Run(null, decisionReport);
+    return;
+}
+
+if (args is ["--account-support-ai", var accountDelta, var accountReport])
+{
+    AccountSupportAiTests.Run(accountDelta, accountReport);
+    return;
+}
+
 if (args is ["--nen-utilities", var utilitiesBefore, var utilitiesAfter, var utilitiesReport])
 {
     NenEmperorUtilityTests.Run(utilitiesBefore, utilitiesAfter, utilitiesReport);
@@ -182,7 +194,7 @@ internal sealed class DecisionReplay(Dictionary<string, List<ScriptToken>> progr
     public int Run() => Evaluate("action.ai", 0);
     int Evaluate(string name, int depth)
     {
-        if (depth > 64) throw new InvalidDataException("Unbounded AI import chain");
+        if (depth >= programs.Count) throw new InvalidDataException("Unbounded AI import chain");
         int offset = 1;
         return Parse(programs[name], ref offset).Run(this, depth);
     }

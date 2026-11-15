@@ -10,6 +10,8 @@ internal sealed record SupportCompanionProfile(int BaseId, string Tier, int Temp
 internal static class SupportCompanionResources
 {
     public static bool IsSupportedBase(int id) => id is 20900 or 9986 or 74990 or 19973 or 36900;
+    public static int AccountTemplate(int baseId)=>baseId switch
+    {20900=>36950,9986=>36951,74990=>36952,19973=>36953,36900=>36954,_=>throw new ArgumentOutOfRangeException(nameof(baseId))};
 }
 
 internal sealed class SupportCompanionCatalog
@@ -18,6 +20,7 @@ internal sealed class SupportCompanionCatalog
     public static SupportCompanionCatalog Empty { get; } = new([]);
     public ImmutableArray<SupportCompanionProfile> Profiles { get; }
     public bool EqualTiers { get; }
+    public ImmutableDictionary<int,ImmutableArray<ushort>> AccountAutomatic { get; private init; }=ImmutableDictionary<int,ImmutableArray<ushort>>.Empty;
     private SupportCompanionCatalog(ImmutableArray<SupportCompanionProfile> profiles, bool equalTiers = false)
         => (Profiles, EqualTiers) = (profiles, equalTiers);
 
@@ -59,7 +62,38 @@ internal sealed class SupportCompanionCatalog
         }
         if (entries.Count is < 1 or > 512)
             throw new InvalidDataException("支援兵模板数超出容量");
-        return new(entries.ToImmutable(), equality.Length != 0);
+        return new(entries.ToImmutable(), equality.Length != 0){AccountAutomatic=ReadAccountProfiles(archive,registry)};
+    }
+
+    static ImmutableDictionary<int,ImmutableArray<ushort>> ReadAccountProfiles(PvfArchive archive,IReadOnlyDictionary<int,string> registry)
+    {
+        const string resource="etc/account_support_profiles.etc";
+        if(!archive.Contains(resource))return ImmutableDictionary<int,ImmutableArray<ushort>>.Empty;
+        var document=new PvfTokenDocument(archive.ReadTokens(resource),archive.ResolveString);
+        if(!document.Diagnostics.IsEmpty || document.Sections.Length!=5)throw new InvalidDataException("账号支援须提供完整五职业中性载体");
+        var result=ImmutableDictionary.CreateBuilder<int,ImmutableArray<ushort>>();
+        foreach(var section in document.Sections)
+        {
+            var row=section.Values;
+            if(section.Name!="profile" || !section.IsBlock || !section.Children.IsEmpty || row.Length<2 || row.Length>130 ||
+                row.Any(token=>token.Type!=0) || !SupportCompanionResources.IsSupportedBase(row[0].Value) ||
+                row[1].Value!=SupportCompanionResources.AccountTemplate(row[0].Value) || result.ContainsKey(row[0].Value) ||
+                !registry.TryGetValue(row[1].Value,out string? path) || !archive.Contains(path))throw new InvalidDataException("账号支援载体未注册或职业重复");
+            var actor=new PvfTokenDocument(archive.ReadTokens(path),archive.ResolveString);
+            var minimum=PvfAiCharacterScript.MinimumInfo(archive.ReadTokens(path),archive.ResolveString);
+            var original=PvfAiCharacterScript.MinimumInfo(archive.ReadTokens(registry[row[0].Value]),archive.ResolveString);
+            if(!actor.Diagnostics.IsEmpty || minimum.Length<6 || original.Length<6 || minimum[1].Value!=original[1].Value || minimum[2].Value!=original[2].Value ||
+                actor.Sections.Any(s=>s.Name is "skill data up" or "no cooltime") ||
+                !Neutral("additional character status",0) || !Neutral("character status rate",1) || !Neutral("attack damage rate",1) ||
+                !Empty("equipment") || !Empty("skill") || !Empty("quick skill") || !Empty("skill correction"))throw new InvalidDataException("账号支援不能继承固定模板的装备、技能或属性倍率");
+            ushort[] automatic=row.Skip(2).Select(token=>checked((ushort)token.Value)).ToArray();
+            if(automatic.Any(id=>id>=512) || automatic.Distinct().Count()!=automatic.Length)throw new InvalidDataException("账号支援自动技能名单无效");
+            result.Add(row[0].Value,[..automatic]);
+            bool Neutral(string name,int value)=>actor.Sections.Where(s=>s.Name==name).ToArray() is [var entry] && !entry.Values.IsEmpty &&
+                entry.Values.All(t=>t.Type==0?t.Value==value:t.Type==2 && BitConverter.Int32BitsToSingle(t.Value)==value);
+            bool Empty(string name)=>actor.Sections.Where(s=>s.Name==name).ToArray() is [var entry] && entry.Values.IsEmpty;
+        }
+        return result.ToImmutable();
     }
 
     public bool HasProfile(int baseId, string tier) => SupportCompanionResources.IsSupportedBase(baseId) &&

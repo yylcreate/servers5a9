@@ -81,6 +81,7 @@ internal sealed class GameDebugSettings
     // 辅助最多一名；光兵与念皇同属战斗支援组，最多两名，旧单选接口替换全部选择。
     private SupportCompanionConfiguration supportCompanion = SupportCompanionConfiguration.Default;
     public SupportCompanionCatalog SupportProfiles { get; init; } = SupportCompanionCatalog.Empty;
+    public AccountSupportSelections AccountSupports { get; init; } = new();
     public SupportCompanionConfiguration SupportConfiguration
     {
         get => Volatile.Read(ref supportCompanion);

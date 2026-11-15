@@ -77,12 +77,15 @@ internal sealed class PlayerInteractionHandler(PartyService parties, OnlineSessi
             return await raids.RequestPeerAsync(context, request);
         if (CharacterRequests.TryPeerMenu(request.Body, out ushort target))
         {
-            var identity = online.PublicCharacter(target);
+            var supportScene = context.SupportPartyScene;
+            var support = supportScene is null ? null : context.Session.PublicAccountSupport(supportScene.Receipt, target);
+            var identity = support ?? online.PublicCharacter(target);
             if (identity is null || identity.Channel != context.Channel || context.Session.CaptureSocialActor() is not { } actor)
                 return CommandResult.Handled;
             ushort partyId = parties.PartyId(target);
             await context.Notify(NotiPacketType.REQUEST_PEER, TownPackets.PeerMenu(target, partyId), "player_menu",
-                () => actor.IsCurrent() && identity.IsUnchanged() && parties.PartyId(target) == partyId);
+                () => actor.IsCurrent() && identity.IsUnchanged() && parties.PartyId(target) == partyId &&
+                    (support is null || ReferenceEquals(context.SupportPartyScene, supportScene)));
             return CommandResult.Handled;
         }
         var body = request.Body;

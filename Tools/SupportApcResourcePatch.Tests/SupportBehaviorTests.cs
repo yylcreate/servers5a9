@@ -3,7 +3,7 @@ using PvfLib;
 
 internal static class SupportBehaviorTests
 {
-    internal static void Run(string pvf, string output)
+    internal static void Run(string? pvf, string output)
     {
         int checks = 0;
         void Check(bool value, string label) { checks++; if (!value) throw new InvalidOperationException(label); }
@@ -71,6 +71,13 @@ internal static class SupportBehaviorTests
                 replay.Skills.Add(46); replay.Active.Add(42);
                 Check(replay.Run() == -1, "Nen guard maintained state blocks new action");
             }
+        }
+        if (pvf is null)
+        {
+            File.WriteAllText(output, JsonSerializer.Serialize(new { passed = true, checks,
+                scope = "Four fixed profession decision graphs; no historical PVF migration or gameplay" }));
+            Console.WriteLine($"PASS {checks} fixed support decision checks; no PVF migration");
+            return;
         }
         using var source = PvfArchive.Open(pvf);
         SupportBehaviorDelta.Write(source, output);

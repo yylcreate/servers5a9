@@ -1,4 +1,5 @@
 using DfoServer.Game.Guild;
+using DfoServer.Game.Accounts;
 using DfoServer.GameWorld.Guilds;
 using Microsoft.Data.Sqlite;
 
@@ -58,8 +59,12 @@ internal sealed partial class CharacterRepository : IGuildNpcStore
     public GuildNpcState? ReadGuildNpcs(GuildManagementIdentity actor, GuildNpcCatalog catalog, long now) => actor.Owner.Execute(() =>
     {
         if (!actor.IsCurrent()) return null;
+        return ReadGuildNpcs(actor.Owner, actor.CharacterId, catalog, now);
+    });
+    public GuildNpcState? ReadGuildNpcs(AccountOwners.Lease owner, ushort characterId, GuildNpcCatalog catalog, long now) => owner.Execute(() =>
+    {
         using var db = database.Open(); using var tx = db.BeginRead();
-        return ReadNpcs(db, tx, actor.Owner.Account, actor.CharacterId, catalog);
+        return ReadNpcs(db, tx, owner.Account, characterId, catalog);
     });
 
     public GuildNpcCommit UpgradeGuildNpc(GuildManagementIdentity actor, GuildNpcCatalog catalog, uint npcId,

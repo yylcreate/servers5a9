@@ -510,6 +510,8 @@ internal static class SelfTestRunner
         SkillLearningTests.RunCore();
         SkillLearningCatalogTests.RunCore();
         SkillLayoutTests.Run();
+        AccountSupportCharacterTests.RunCore();
+        AccountSupportSelectionTests.RunCore();
         ItemRequestTests.Run();
         ConsumableUseTests.RunCore();
         DungeonEpicDropBuffTests.RunCore();

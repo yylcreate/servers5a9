@@ -515,7 +515,8 @@ internal sealed partial class SinglePlayerDungeonRun
                     includeSpecial: !entry.IsTutorial, playerTeam: entry.PlayerTeam ?? plan.PlayerTeam,
                     // 与入场规划同一判据：只有起始房间带伴侣行；放行集合已在入场规划时排除训练/练习等类型。
                     companionRows: plan.Room.Map == entry.StartMap ? entry.CompanionMapRows : [], companionProfiles: entry.CompanionProfiles,
-                    suppressCompanions: entry.IsTagSystem);
+                    suppressCompanions: entry.IsTagSystem,
+                    accountSupports: plan.Room.Map == entry.StartMap ? entry.AccountSupports : []);
                 if (plan.Tournament is not null)
                 {
                     if (!entry.IsTournament || plan.Room.Map != entry.StartMap || entry.StartMap != entry.BossMap ||
@@ -540,6 +541,7 @@ internal sealed partial class SinglePlayerDungeonRun
                 baseMonsters.Zip(resourcePlan.Monsters).Any(pair =>
                 pair.First.SourceOrdinal != pair.Second.SourceOrdinal || pair.First.Source != pair.Second.Source ||
                 pair.First.AiCharacter != pair.Second.AiCharacter || pair.First.MonsterId != pair.Second.MonsterId ||
+                pair.First.AccountSupport != pair.Second.AccountSupport ||
                 pair.First.MockBattleSpawn != pair.Second.MockBattleSpawn ||
                 pair.First.CandidateLevel != pair.Second.CandidateLevel ||
                 pair.First.SpawnType != pair.Second.SpawnType && !AllowedChampionPromotion(pair.First, pair.Second, entry) ||

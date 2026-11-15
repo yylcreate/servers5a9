@@ -51,6 +51,7 @@ internal static partial class GmWebServerTests
         public List<string> Returned { get; } = [];
         public bool InGame = true;
         public bool RejectProfession;
+        public bool RejectAccountSupport;
         public string Companion = "off";
         public List<string> Disconnected { get; } = [];
         public bool Disconnect(string account) { Disconnected.Add(account); return account == "acct"; }
@@ -62,6 +63,8 @@ internal static partial class GmWebServerTests
         public string Command(string line)
         {
             Commands.Add(line);
+            if (line.StartsWith("account acct account-support", StringComparison.Ordinal))
+                return RejectAccountSupport ? "ERR 账号支援配置已变化" : "OK {\"account\":\"acct\",\"revision\":9,\"characterIds\":[]}";
             if (line is "event initialize-default 312" or "event initialize-default 2520")
                 return "OK " + JsonSerializer.Serialize(new { eventId = int.Parse(line.Split(' ')[2]), active = false, mode = "off", Revision = 3,
                     StartsAt = (long?)null, EndsAt = (long?)null, initialized = false });
@@ -132,6 +135,7 @@ internal static partial class GmWebServerTests
         TestCheck.That(page.Headers.Contains("Content-Security-Policy"), "GM接口保留内容安全策略");
         await VerifyConfigurationsAsync(http, data, directory);
         await VerifyAccountManagementAsync(http, data, directory);
+        await VerifyAccountSupportAsync(http, data);
         await VerifyInventoryTransportAsync(http, data);
         await VerifyCharacterOperationsAsync(http, data);
         using (var request = new HttpRequestMessage(HttpMethod.Post, "/api/debug")

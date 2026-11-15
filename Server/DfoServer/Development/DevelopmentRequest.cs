@@ -41,6 +41,7 @@ internal enum DevelopmentAction
     SupportCompanion,
     SupportCompanions,
     SupportCompanionProfile,
+    AccountSupport,
     CashShopUsablePeriod,
     Items,
     ItemInfo,
@@ -98,7 +99,7 @@ internal enum DevelopmentAction
     Adventure
 }
 
-internal sealed record DevelopmentRequest(DevelopmentAction Action, string Account, string Name, int Primary, int Secondary)
+internal sealed partial record DevelopmentRequest(DevelopmentAction Action, string Account, string Name, int Primary, int Secondary)
 {
     public DevelopmentEventRequest? Event { get; init; }
     public string? WebTicket { get; init; }
@@ -119,6 +120,7 @@ internal sealed record DevelopmentRequest(DevelopmentAction Action, string Accou
     {
         ["recharge"] = (DevelopmentAction.Recharge, false, 2, 2),
         ["recharge-status"] = (DevelopmentAction.RechargeStatus, false, 0, 0),
+        ["account-support"] = (DevelopmentAction.AccountSupport, false, 0, 2),
         ["npc-favor-max"] = (DevelopmentAction.NpcFavorMax, true, 0, 0),
         ["lucky-profession"] = (DevelopmentAction.LuckyProfession, true, 0, 1),
         ["lucky-professions"] = (DevelopmentAction.LuckyProfession, false, 0, 1),
@@ -457,6 +459,13 @@ internal sealed record DevelopmentRequest(DevelopmentAction Action, string Accou
             }
             return;
         }
+        if (Action == DevelopmentAction.AccountSupport)
+        {
+            if (Name.Length != 0 || Primary != 0 || Secondary != 0 || Upgrade != 0)
+                throw new InvalidDataException("账号支援命令不能指定角色名或其他数值");
+            _ = AccountSupportChange();
+            return;
+        }
         if (Action == DevelopmentAction.SupportCompanionProfile)
         {
             if ((Primary != -1 && !GameDebugSettings.ValidSupportCompanions(Primary)) || Name.Length != 0 || Secondary != 0 ||
@@ -531,6 +540,7 @@ internal sealed record DevelopmentRequest(DevelopmentAction Action, string Accou
 
     public bool Writes => Action == DevelopmentAction.Adventure ? Args.Length == 3 : Action is DevelopmentAction.LuckyProfession or DevelopmentAction.ReturningAdventurer ? true : Action == DevelopmentAction.Event ? Event?.Operation != "status" :
         Action == DevelopmentAction.Profession ? true :
+        Action == DevelopmentAction.AccountSupport ? Args.Length == 2 :
         Action is DevelopmentAction.SupportCompanion or DevelopmentAction.SupportCompanions or DevelopmentAction.SupportCompanionProfile ? Primary >= 0 :
         Action is DevelopmentAction.CashShopExpiration or DevelopmentAction.CashShopUsablePeriod or DevelopmentAction.InfiniteFatigue or DevelopmentAction.PcRoom or DevelopmentAction.SummonWangFugui or DevelopmentAction.SummonGuangbing or DevelopmentAction.SummonFemaleCrusader or DevelopmentAction.SummonEnchantress ? Primary >= 0 :
         Action is DevelopmentAction.NpcFavorMax or DevelopmentAction.GuildCreate or DevelopmentAction.CharacterCopy or DevelopmentAction.Recharge or DevelopmentAction.LukeRewardClaim or DevelopmentAction.Currency or DevelopmentAction.Grant or DevelopmentAction.SetGrant or DevelopmentAction.ItemDelete or DevelopmentAction.ItemClear or DevelopmentAction.MailDelete or DevelopmentAction.QuestChain or DevelopmentAction.QuestBatch or DevelopmentAction.ItemAmplify or DevelopmentAction.ItemEdit or DevelopmentAction.Rename or DevelopmentAction.CharDelete or DevelopmentAction.TitleComplete ||

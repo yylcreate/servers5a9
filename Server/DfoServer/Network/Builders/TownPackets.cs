@@ -75,6 +75,41 @@ internal static partial class TownPackets
     static (uint Level, ulong Experience) Proficiency(Character character) =>
         (character.DungeonState?.ProficiencyLevel ?? 0u, character.DungeonState?.ProficiencyExperience ?? 0UL);
 
+    // 本人与支援镜像共用同一身份来源；不在副本切房时重读婚房目录或当前主号状态。
+    internal static byte[] ActorIdentityState(Character character, long utcSeconds, MarriageAppearance? marriage = null,
+        string adventureName = "")
+    {
+        byte[] state = new byte[116];
+        state[7] = 1;
+        // 0267F9AE将头部+58h安装到Data+4A1；角色重建和外观刷新均恢复真实礼遇资格。
+        state[88] = character.Inventory.PrivilegeService.IsActive(utcSeconds) ? (byte)1 : (byte)0;
+        // 0267F6FB只接受1；与名册tail34同源，不在ACK4或Player追加未证字段。
+        state[43] = character.IsPvpPrivate ? (byte)1 : (byte)0;
+        // 0267FB8B读取头部+17h/+18h并覆盖Data+3E8/+3EA；刷新不能清掉已婚状态和婚戒。
+        if (character.Marriage is { Active: true } relationship && relationship.IsMember(character.Id))
+        {
+            state[23] = relationship.State;
+            state[24] = relationship.RingLevel;
+            // 0267FB97/0267FBDF同样覆盖Data+3EC；不能用零分重建已布置婚房的角色。
+            if (relationship.State == 4 && !relationship.Furniture.IsEmpty && marriage is null)
+                throw new InvalidOperationException("已布置婚房的Actor缺少装饰分目录");
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(state.AsSpan(25), marriage?.Score(character) ?? 0);
+        }
+        // 0267F78D将状态+44h写入Data+488；023BC931据此安装真实组队栏边框。
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(state.AsSpan(68),
+            InventorySkinStorageService.Merged(character.Inventory).PartyFrameSelection(utcSeconds));
+        // 0267B42E/0267B43F将头部+59h转为独立外观实体；真实宠物仍由尾部声明。
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(state.AsSpan(89),
+            InventoryCreatureSkinService.AppearanceTemplateId(character, utcSeconds));
+        CharacterName.Encoding.GetEncoder().Convert(adventureName.AsSpan(), state.AsSpan(51, 16), true,
+            out _, out _, out _);
+        // 0267ECF2读取头部+6Eh，经Data+49Ch恢复城镇及战斗武器幻化，独立于克隆来源。
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(state.AsSpan(110), character.Inventory.Skins.Selected);
+        // Actor原始状态末尾u16为心情字段。
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(state.AsSpan(114), character.Emotion);
+        return state;
+    }
+
     public static byte[] Actor(Character character, DfoServer.Game.Pvp.PvpDisplayGrade pvpGrade, ChannelIdentity channel = default, long? utcSeconds = null,
         string adventureName = "", ActorSceneState sceneState = ActorSceneState.Town, bool premiumPcRoom = false,
         ushort returningAdventurerType = 0, MarriageAppearance? marriage = null)
@@ -92,37 +127,7 @@ internal static partial class TownPackets
             writer.Write(channel.ServerIndex);
             writer.Write(channel.Number);
             // 0267DA80读取116B状态；偏移51为17B CP936冒险团昵称，最后一字节保留NUL。
-            byte[] state = new byte[116];
-            state[7] = 1;
-            // 0267F9AE将头部+58h安装到Data+4A1；角色重建和外观刷新均恢复真实礼遇资格。
-            state[88] = character.Inventory.PrivilegeService.IsActive(
-                utcSeconds ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds()) ? (byte)1 : (byte)0;
-            // 0267F6FB只接受1；与名册tail34同源，不在ACK4或Player追加未证字段。
-            state[43] = character.IsPvpPrivate ? (byte)1 : (byte)0;
-            // 0267FB8B读取头部+17h/+18h并覆盖Data+3E8/+3EA；刷新不能清掉已婚状态和婚戒。
-            if (character.Marriage is { Active: true } relationship && relationship.IsMember(character.Id))
-            {
-                state[23] = relationship.State;
-                state[24] = relationship.RingLevel;
-                // 0267FB97/0267FBDF同样覆盖Data+3EC；不能用零分重建已布置婚房的角色。
-                if (relationship.State == 4 && !relationship.Furniture.IsEmpty && marriage is null)
-                    throw new InvalidOperationException("已布置婚房的Actor缺少装饰分目录");
-                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(state.AsSpan(25), marriage?.Score(character) ?? 0);
-            }
-            // 0267F78D将状态+44h写入Data+488；023BC931据此安装真实组队栏边框。
-            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(state.AsSpan(68),
-                InventorySkinStorageService.Merged(character.Inventory).PartyFrameSelection(
-                    utcSeconds ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
-            // 0267B42E/0267B43F将头部+59h转为独立外观实体；真实宠物仍由尾部声明。
-            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(state.AsSpan(89),
-                InventoryCreatureSkinService.AppearanceTemplateId(character, utcSeconds ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
-            CharacterName.Encoding.GetEncoder().Convert(adventureName.AsSpan(), state.AsSpan(51, 16), true,
-                out _, out _, out _);
-            // 0267ECF2读取头部+6Eh，经Data+49Ch恢复城镇及战斗武器幻化，独立于克隆来源。
-            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(state.AsSpan(110), character.Inventory.Skins.Selected);
-            // Actor原始状态末尾u16为心情字段。
-            System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(state.AsSpan(114), character.Emotion);
-            writer.Write(state);
+            writer.Write(ActorIdentityState(character, utcSeconds ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds(), marriage, adventureName));
             writer.Write(character.Id);
             PacketEncoding.WriteString(writer, character.Name);
             writer.Write(character.Job);
@@ -268,7 +273,7 @@ internal static partial class TownPackets
             writer.Write(stats.Length);
             writer.Write(stats); // 03BE25C0: u32 length followed by raw bytes.
             writer.Write(character.EquipmentSlotFlags); // Full03 0267D0A9/0267D0CB：装备槽标志写本人容器+1AC。
-            EquipmentProtocolWriter.Player(writer, character.Inventory);
+            EquipmentProtocolWriter.Player(writer, character.Inventory, (utcNow ?? DateTimeOffset.UtcNow).ToUnixTimeSeconds());
             writer.Write(character.CloneTitleItemId);
             EquipmentProtocolWriter.Runes(writer, character.Inventory); // 023C3A90：六个符文按槽210–215排列。
             // 0267BFA0：指定技能及登记项；每项的完整物品块由同一背包条目编码器生成。
@@ -277,7 +282,7 @@ internal static partial class TownPackets
                 character.SkillSwitchInventory,
                 character.Inventory,
                 (utcNow ?? DateTimeOffset.UtcNow).ToUnixTimeSeconds());
-            EquipmentProtocolWriter.NameTag(writer, character.Inventory);
+            EquipmentProtocolWriter.NameTag(writer, character.Inventory, (utcNow ?? DateTimeOffset.UtcNow).ToUnixTimeSeconds());
             // 02676C60 -> 02676660: active set, two (u8 count; u16 id/u8 level) skill lists.
             writer.Write(character.Learning.TreeWireValue);
             for (int tree = 0; tree < 2; tree++)
