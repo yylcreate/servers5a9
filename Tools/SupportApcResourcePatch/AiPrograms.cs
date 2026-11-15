@@ -1,10 +1,10 @@
-using PvfLib;
+﻿using PvfLib;
 
 internal static class AiPrograms
 {
     // 原生矩形查询会转为有符号坐标；使用有限房间包围范围，不传无穷或溢出值。
     internal const float RoomRange = 1048576;
-    internal static bool HasBasicAttack(TemplateDefinition definition) => definition.Id is 20900 or 9986;
+    internal static bool HasBasicAttack(TemplateDefinition definition) => definition.Id is 20900 or 9986 or 36900;
     internal static List<ScriptToken> BasicAttack() =>
         [ScriptToken.Tag("[input]"), ScriptToken.String("target current direction"), ScriptToken.Int(30), ScriptToken.String("time"), ScriptToken.Int(30),
          ScriptToken.Tag("[input]"), ScriptToken.String("x"), ScriptToken.Int(30), ScriptToken.String("time"), ScriptToken.Int(300)];
@@ -52,9 +52,18 @@ internal static class AiPrograms
                 if (keys.ContainsKey(349)) Small(349);
                 Small(333); if (revised) { Small(370); Small(372); }
                 break;
+            case 36900:
+                Toggle(36); Toggle(40); Toggle(79);
+                // 中大技能先于小技能，原生冷却和可用状态决定是否进入下一条。
+                Awakening(243); Awakening(67);
+                foreach (int skill in new[] {239,240,120,117,90,16,15,112,111}) Small(skill);
+                // 能量门槛由原生风雷技能执行检查，KEY随后衔接龙虎啸普攻。
+                // 未够能量也继续攻击，不让一次失败的开关尝试饿死回能和后续循环。
+                Toggle(241);
+                break;
             default: throw new InvalidDataException("Unsupported support identity");
         }
-        if (!revised && (HasBasicAttack(definition) || includeBasicAttack))
+        if ((!revised || definition.Id == 36900) && (HasBasicAttack(definition) || includeBasicAttack))
             rules.Add(next => BattleForDefinition(Target(100, Return(definition.Active.Length), next, 50), next));
         var programs = new Dictionary<string, List<ScriptToken>>(StringComparer.Ordinal);
         if (rules.Count is < 1 or > 64) throw new InvalidDataException("Support decision graph exceeds bounded rule count");
@@ -121,7 +130,7 @@ internal static class AiPrograms
         List<ScriptToken> Ready(int skill, List<ScriptToken> yes, List<ScriptToken> no) => Think("check use skill", [ScriptToken.Int(skill)], yes, no);
     }
 
-    static int JobId(string job) => job switch { "priest" => 4, "fighter" => 1, "mage" => 3, "atpriest" => 14, _ => throw new InvalidDataException("Unsupported skill job") };
+    static int JobId(string job) => job switch { "priest" => 4, "fighter" => 1, "mage" => 3, "atpriest" => 14, "atfighter" => 7, _ => throw new InvalidDataException("Unsupported skill job") };
     static string Name(int index) => "support_rule_" + index.ToString("D3", System.Globalization.CultureInfo.InvariantCulture) + ".ai";
     static List<ScriptToken> Import(string path) => [ScriptToken.Tag("[import ai]"), ScriptToken.String(path)];
     static List<ScriptToken> Wrap(List<ScriptToken> body) => [ScriptToken.Tag("[ai pattern]"), ..body, ScriptToken.Tag("[/ai pattern]")];

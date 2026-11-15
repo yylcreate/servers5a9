@@ -98,6 +98,7 @@ internal static partial class ClientSettingsStoreTests
         {
             f.Service.SaveChatEmoticons(f.Owner,[new(1,[(byte)'o',(byte)'l',(byte)'d'])]);
             string assets = f.Assets();
+            DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(f.Path);
             f.Execute(removePromotions);
             var upgraded = new ClientSettingsRepository(f.Path);
             Check(Convert.ToInt64(f.Query("PRAGMA user_version")) == SqliteMigrations.CurrentVersion &&
@@ -108,6 +109,7 @@ internal static partial class ClientSettingsStoreTests
         }
         using (var f = new Fixture())
         {
+            DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(f.Path);
             f.Execute(removePromotions + "ALTER TABLE account_chat_emoticons ADD COLUMN unknown INTEGER;");
             Reject<InvalidDataException>(()=>new ClientSettingsRepository(f.Path),"不能将未知结构冒认为受支持的聊天设置库");
             Check(f.Query("PRAGMA user_version") is 154L &&
@@ -122,6 +124,7 @@ internal static partial class ClientSettingsStoreTests
             BinaryPrimitives.WriteUInt32LittleEndian(recent.AsSpan(68), 102);
             f.Service.SaveRecentEmoticons(f.Owner,[.. recent]);
             string assets = f.Assets();
+            DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(f.Path);
             f.Execute("DROP TABLE character_rename_pending;" +
                 (version == 156 ? "DROP TABLE account_recent_emoticons;" : "") + $"PRAGMA user_version={version};");
             var restored = new ClientSettingsRepository(f.Path).Load(f.Owner,f.First.Id);
@@ -135,6 +138,7 @@ internal static partial class ClientSettingsStoreTests
         }
         using (var f = new Fixture())
         {
+            DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(f.Path);
             f.Execute("DROP TABLE account_recent_emoticons;DROP TABLE account_chat_emoticons;PRAGMA user_version=156;");
             _ = new ClientSettingsRepository(f.Path);
             Check(Convert.ToInt64(f.Query("PRAGMA user_version")) == SqliteMigrations.CurrentVersion &&
@@ -144,6 +148,7 @@ internal static partial class ClientSettingsStoreTests
         }
         using (var f = new Fixture())
         {
+            DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(f.Path);
             f.Execute("DROP TABLE character_rename_pending;ALTER TABLE account_recent_emoticons ADD COLUMN unknown INTEGER;PRAGMA user_version=157;");
             Reject<InvalidDataException>(()=>new ClientSettingsRepository(f.Path),"未知最近列表结构不能冒认受支持的聊天设置库");
             Check(f.Query("PRAGMA user_version") is 157L &&
@@ -289,6 +294,7 @@ internal static partial class ClientSettingsStoreTests
 
         DatabaseSchemaTests.RemoveAdventureSchema(f.Path);
         DatabaseSchemaTests.RewindRaidLifecycle(f.Path);
+        DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(f.Path);
         f.Execute("ALTER TABLE characters DROP COLUMN emotion; DROP TABLE character_hotkey_settings; DROP TABLE account_hotkey_settings; DROP TABLE account_quick_chat; PRAGMA user_version=26");
         string existing = f.ExistingSettings();
         _ = new ClientSettingsRepository(f.Path);
@@ -302,6 +308,7 @@ internal static partial class ClientSettingsStoreTests
         f.Execute($"UPDATE characters SET stamina_until=0 WHERE id={f.First.Id}");
         DatabaseSchemaTests.RemoveAdventureSchema(f.Path);
         DatabaseSchemaTests.RewindRaidLifecycle(f.Path);
+        DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(f.Path);
         f.Execute("ALTER TABLE characters DROP COLUMN emotion; DROP TABLE character_hotkey_settings; DROP TABLE account_hotkey_settings; PRAGMA user_version=26; CREATE TABLE account_hotkey_settings(collision INTEGER)");
         string rollbackAssets = f.Assets();
         Reject<SqliteException>(() => new ClientSettingsRepository(f.Path), "键位迁移碰撞不吞错误");
@@ -599,6 +606,7 @@ internal static partial class ClientSettingsStoreTests
         using var f = new Fixture();
         DatabaseSchemaTests.RewindQuestSystemToV13(f.Path);
         DatabaseSchemaTests.RewindRaidLifecycle(f.Path);
+        DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(f.Path);
         f.Execute("DROP TABLE IF EXISTS character_dungeon_fatigue_receipts; DROP TABLE IF EXISTS character_fatigue; DROP TABLE character_quest_completion_receipts; DROP TABLE character_quest_clear_receipts; DROP INDEX character_active_quest_acceptance; ALTER TABLE character_active_main_quests DROP COLUMN acceptance_id; DROP TABLE character_tp_sources; DROP TABLE character_skill_commands; DROP TABLE character_skill_combos; DROP TABLE character_skill_point_sources; DROP TABLE account_expert_contracts; DROP TABLE character_dungeon_settlement_receipts; DROP TABLE character_dungeon_pickup_receipts; DROP TABLE character_dungeon_loot_receipts; DROP TABLE character_dungeon_state; DROP TABLE character_game_settings; DROP TABLE character_client_settings; DROP TABLE account_client_settings; PRAGMA user_version=5");
         string assets = f.Assets(includeAcceptance: false);
         var migrated = new ClientSettingsRepository(f.Path);
@@ -619,6 +627,7 @@ internal static partial class ClientSettingsStoreTests
 
         DatabaseSchemaTests.RewindQuestSystemToV13(f.Path);
         DatabaseSchemaTests.RewindRaidLifecycle(f.Path);
+        DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(f.Path);
         f.Execute("DROP TABLE IF EXISTS character_dungeon_fatigue_receipts; DROP TABLE IF EXISTS character_fatigue; DROP TABLE character_quest_completion_receipts; DROP TABLE character_quest_clear_receipts; DROP INDEX character_active_quest_acceptance; ALTER TABLE character_active_main_quests DROP COLUMN acceptance_id; DROP TABLE character_tp_sources; DROP TABLE character_skill_commands; DROP TABLE character_skill_combos; DROP TABLE character_skill_point_sources; DROP TABLE account_expert_contracts; DROP TABLE character_dungeon_settlement_receipts; DROP TABLE character_dungeon_pickup_receipts; DROP TABLE character_dungeon_loot_receipts; DROP TABLE character_dungeon_state; DROP TABLE character_game_settings; DROP TABLE character_client_settings; DROP TABLE account_client_settings; PRAGMA user_version=5; CREATE TABLE character_client_settings(collision INTEGER)");
         assets = f.Assets(includeAcceptance: false);
         Reject<SqliteException>(() => new ClientSettingsRepository(f.Path), "v6 第二条 DDL 冲突回滚整个升级");
@@ -641,6 +650,7 @@ internal static partial class ClientSettingsStoreTests
         f.Service.SaveCharacterOptions(f.Owner, f.First.Id, character);
         DatabaseSchemaTests.RewindQuestSystemToV13(f.Path);
         DatabaseSchemaTests.RewindRaidLifecycle(f.Path);
+        DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(f.Path);
         f.Execute("DROP TABLE IF EXISTS character_dungeon_fatigue_receipts; DROP TABLE IF EXISTS character_fatigue; DROP TABLE character_quest_completion_receipts; DROP TABLE character_quest_clear_receipts; DROP INDEX character_active_quest_acceptance; ALTER TABLE character_active_main_quests DROP COLUMN acceptance_id; DROP TABLE character_tp_sources; DROP TABLE character_skill_commands; DROP TABLE character_skill_combos; DROP TABLE character_skill_point_sources; DROP TABLE account_expert_contracts; DROP TABLE character_dungeon_settlement_receipts; DROP TABLE character_dungeon_pickup_receipts; DROP TABLE character_dungeon_loot_receipts; DROP TABLE character_dungeon_state; DROP TABLE character_game_settings; PRAGMA user_version=6");
         string assets = f.Assets(includeAcceptance: false), existing = f.ExistingSettings();
         var upgraded = new ClientSettingsRepository(f.Path);
@@ -656,6 +666,7 @@ internal static partial class ClientSettingsStoreTests
 
         DatabaseSchemaTests.RewindQuestSystemToV13(f.Path);
         DatabaseSchemaTests.RewindRaidLifecycle(f.Path);
+        DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(f.Path);
         f.Execute("DROP TABLE IF EXISTS character_dungeon_fatigue_receipts; DROP TABLE IF EXISTS character_fatigue; DROP TABLE character_quest_completion_receipts; DROP TABLE character_quest_clear_receipts; DROP INDEX character_active_quest_acceptance; ALTER TABLE character_active_main_quests DROP COLUMN acceptance_id; DROP TABLE character_tp_sources; DROP TABLE character_skill_commands; DROP TABLE character_skill_combos; DROP TABLE character_skill_point_sources; DROP TABLE account_expert_contracts; DROP TABLE character_dungeon_settlement_receipts; DROP TABLE character_dungeon_pickup_receipts; DROP TABLE character_dungeon_loot_receipts; DROP TABLE character_dungeon_state; DROP TABLE character_game_settings; PRAGMA user_version=6; CREATE TABLE character_game_settings(collision INTEGER)");
         assets = f.Assets(includeAcceptance: false);
         existing = f.ExistingSettings();

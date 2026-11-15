@@ -38,6 +38,7 @@ internal static partial class DatabaseSchemaTests
                 RewindPvpRankCompletion(db);
                 Execute(db,"CREATE INDEX rank_fixture_index ON character_quest_completion_receipts(quest_id)");
                 Execute(db,"CREATE TRIGGER rank_fixture_trigger AFTER INSERT ON character_quest_completion_receipts BEGIN SELECT 1; END");
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db,"PRAGMA user_version=138");
                 if(scenario=="unknown") ChangeReceiptDefinition(db,table,sql=>sql.Replace("native_index>=0","native_index>=0 AND native_index<999",StringComparison.Ordinal));
                 if(scenario=="late-failure") Execute(db,"ALTER TABLE accounts DROP COLUMN disabled");

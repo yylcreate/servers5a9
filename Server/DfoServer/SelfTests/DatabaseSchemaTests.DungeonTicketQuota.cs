@@ -15,6 +15,7 @@ internal static partial class DatabaseSchemaTests
             using (var db = Open(path))
             {
                 Execute(db, "INSERT INTO characters(account,slot,name,revision,town,area,x,y,direction,gold) VALUES('ticket-old',0,'TicketOld',7,38,1,450,234,0,123)");
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, """
                     DROP TABLE account_dungeon_incount_extra;
                     DROP TABLE character_dungeon_reward_extra;
@@ -24,6 +25,7 @@ internal static partial class DatabaseSchemaTests
                 if (scenario == "upgrade-v201")
                 {
                     RemoveClearRewardResetSchema(db);
+                    RemoveEmptyAuctionGoldFixtureSchema(db);
                     Execute(db, "PRAGMA user_version=201");
                 }
                 if (scenario == "conflict") Execute(db, "CREATE TABLE account_dungeon_incount_extra(unknown INTEGER)");

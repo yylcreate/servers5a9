@@ -6,10 +6,10 @@ namespace DfoServer.GameWorld.Dungeons;
 // 档次与整套外观由配套 AIC 资源定义；服务端只选择真实注册模板，不在通知中伪造技能或属性。
 internal sealed record SupportCompanionProfile(int BaseId, string Tier, int TemplateId, string SetName, string Path, int Level);
 
-// 四类配套基础编号；5409人偶和相邻剧情演员不属于专用支援兵。
+// 配套基础编号；5409人偶和相邻剧情演员不属于专用支援兵。
 internal static class SupportCompanionResources
 {
-    public static bool IsSupportedBase(int id) => id is 20900 or 9986 or 74990 or 19973;
+    public static bool IsSupportedBase(int id) => id is 20900 or 9986 or 74990 or 19973 or 36900;
 }
 
 internal sealed class SupportCompanionCatalog
@@ -45,7 +45,7 @@ internal sealed class SupportCompanionCatalog
             string tier = archive.ResolveString(row[1].Value), setName = archive.ResolveString(row[3].Value);
             if (!SupportCompanionResources.IsSupportedBase(baseId) ||
                 tier is not ("entry" or "graduate" or "huge") ||
-                baseId == 9986 && tier != "entry" || templateId / 10000 != baseId / 10000 || string.IsNullOrWhiteSpace(setName) || setName.Length > 80 ||
+                (baseId is 9986 or 36900) && tier != "entry" || templateId / 10000 != baseId / 10000 || string.IsNullOrWhiteSpace(setName) || setName.Length > 80 ||
                 !used.Add(templateId) || !registry.TryGetValue(baseId, out string? basePath) || !archive.Contains(basePath) ||
                 !registry.TryGetValue(templateId, out string? path) || !archive.Contains(path))
                 throw new InvalidDataException("支援兵档次资源包含无效、重复或未注册模板");

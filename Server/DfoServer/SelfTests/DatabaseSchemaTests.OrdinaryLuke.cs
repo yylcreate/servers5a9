@@ -17,6 +17,7 @@ internal static partial class DatabaseSchemaTests
             {
                 RemoveGuildExtensionSchema(db);
                 RewindRaidLifecycle(db);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, """
                     INSERT INTO characters(account,slot,name,revision,town,area,x,y,direction,gold)
                     VALUES('luke-old',0,'LukeOld',7,38,1,450,234,0,123);

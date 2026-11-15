@@ -16,6 +16,7 @@ internal static partial class DatabaseSchemaTests
                 RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, "INSERT INTO characters(id,account,slot,name,revision,town,area,x,y,direction,gold) VALUES(1,'fiend-old',0,'FiendOld',7,38,1,450,234,0,123)");
                 if (scenario is not ("existing" or "collision")) Execute(db, "DROP TABLE account_fiendwar_guides");
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, """
                     PRAGMA writable_schema=ON;
                     UPDATE sqlite_schema SET sql=replace(sql,'CHECK(raid_type IN(0,1,2,3))','CHECK(raid_type IN(0,1,3))')

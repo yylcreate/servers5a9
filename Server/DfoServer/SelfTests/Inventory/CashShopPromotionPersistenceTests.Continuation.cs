@@ -140,6 +140,7 @@ internal static partial class CashShopPromotionPersistenceTests
         string business = (string)f.Sql.Query("SELECT business_snapshot FROM cash_shop_promotion_orders")!;
         // 受影响私有77布局：保留原四表、原订单/UID/奖励；只移除续接规则列和约束，其它正式对象不变。
         using (var db = f.Sql.Open()) DatabaseSchemaTests.RemoveSkillTreeExpansionSchema(db);
+        DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(f.Sql.Path);
         f.Sql.Execute("DROP TRIGGER cash_shop_promotion_valid_predecessor; DROP INDEX cash_shop_promotion_single_successor; " +
             "ALTER TABLE cash_shop_promotion_rules DROP COLUMN carry_rules_snapshot; " +
             "ALTER TABLE cash_shop_promotion_rules DROP COLUMN carry_group; " +

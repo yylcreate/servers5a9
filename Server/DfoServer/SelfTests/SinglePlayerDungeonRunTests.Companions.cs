@@ -1,4 +1,4 @@
-using DfoServer.Game.Dungeons;
+﻿using DfoServer.Game.Dungeons;
 using DfoServer.GameWorld.Dungeons;
 using PvfLib;
 using static DfoServer.Testing.TestCheck;
@@ -14,7 +14,7 @@ internal static partial class SinglePlayerDungeonRunTests
         That(resourcePresent ? !catalog.Profiles.IsEmpty :
             ReferenceEquals(catalog, SupportCompanionCatalog.Empty) && catalog.Profiles.IsEmpty && !catalog.EqualTiers,
             "支援兵档次目录存在时完整装配，缺省时保持空目录和非统一档次");
-        foreach (int baseId in new[] { 20900, 9986, 74990, 19973 })
+        foreach (int baseId in new[] { 20900, 9986, 74990, 19973, 36900 })
         foreach (string tier in new[] { "entry", "graduate", "huge" })
         {
             if (!resourcePresent)
@@ -57,10 +57,11 @@ internal static partial class SinglePlayerDungeonRunTests
         var boss = new DungeonMap("boss", new(2, 0), 3, "map/fixture-boss.map");
         var maze = new DungeonMaze(0, 3, 1, "companion-room-identity", [start.Position], [boss.Position],
             [start, reused, boss], []);
-        var rows = new[] { DungeonCompanion.WangFuguiId, DungeonCompanion.GuangbingId };
+        var rows = new[] { DungeonCompanion.WangFuguiId, DungeonCompanion.GuangbingId, DungeonCompanion.NenEmperorId };
         var entry = new DungeonEntryPlan(99, 17, 3, 0, byte.MaxValue, 0, maze, start, boss)
             { CompanionMapRows = [.. rows], CompanionProfiles = [
-                new(DungeonCompanion.WangFuguiId, "graduate", 20901, "fixture", "aicharacter/fixture-profile.aic", 147)] };
+                new(DungeonCompanion.WangFuguiId, "graduate", 20901, "fixture", "aicharacter/fixture-profile.aic", 147),
+                new(DungeonCompanion.NenEmperorId, "entry", 36901, "rare-set", "aicharacter/fixture-male.aic", 95)] };
         var actors = rows.Select(id => new DungeonRoomAiCharacter(id, [id, 100, 200, 0, 0, 0],
             "[character]", "[normal]", "aicharacter/fixture-companion.aic", 95)).ToArray();
         var first = DungeonMonsterPlan.FromRoom(new(start, [], [], []) { AiCharacters = actors }, 99, 10,
@@ -89,8 +90,9 @@ internal static partial class SinglePlayerDungeonRunTests
             "回访起始房间使用缓存，不重发支援兵生成列表");
         run.CompleteLoading(run.Snapshot.Identity, Guid.NewGuid());
         var carried = run.LivingPublishedCompanions();
-        That(carried.Length == 2 && carried.Any(actor => actor.MonsterId == 20901 && actor.CandidateLevel == 147),
-            "只冻结已发布且仍存活的两名专用支援兵，保留原档次模板与等级");
+        That(carried.Length == 3 && carried.Any(actor => actor.MonsterId == 20901 && actor.CandidateLevel == 147) &&
+            carried.Any(actor => actor.MonsterId == 36901 && actor.CandidateLevel == 95),
+            "只冻结已发布且仍存活的一奶及两名战斗支援，保留原档次模板与等级");
         var nextEntry = entry with { CompanionMapRows = [], HelperRotation = new(0, 0, null, null, 0, 1, null) };
         var nextRoute = route with { Rooms = [
             DungeonMonsterPlan.FromRoom(first.Room, 99, 30, companionRows: []), second, BossPlan(boss, 40)] };
@@ -106,8 +108,8 @@ internal static partial class SinglePlayerDungeonRunTests
             "继承演员不复用旧副本实例的操作身份");
         var retired = carried[0];
         next.RetireNonCombatObject(retired.ObjectKey);
-        That(next.LivingPublishedCompanions().Length == 1 &&
-            !next.HasLivingFriendlyActor(retired.MonsterId, next.Snapshot) && run.LivingPublishedCompanions().Length == 2,
+        That(next.LivingPublishedCompanions().Length == 2 &&
+            !next.HasLivingFriendlyActor(retired.MonsterId, next.Snapshot) && run.LivingPublishedCompanions().Length == 3,
             "本轮退场只更新新实例墓碑，下一轮排除退场支援兵，不修改旧实例冻结状态");
         var survivor = next.LivingPublishedCompanions();
         That(SinglePlayerDungeonRun.TryCreate(nextEntry, 3, 300, nextRoute, authority, out var third, out _) &&

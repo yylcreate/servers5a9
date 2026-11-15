@@ -1,8 +1,14 @@
-using System.Text;
+﻿using System.Text;
 using System.Text.Json;
 using PvfLib;
 
 Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+if (args is ["prepare-nen-emperor", var nenPvf, var nenOutfits, var nenEligibility, var nenOutput])
+{
+    using var source = PvfArchive.Open(nenPvf);
+    NenEmperorDelta.Write(source, nenPvf, nenOutfits, nenEligibility, nenOutput);
+    return;
+}
 if (args is ["prepare-support-buff-boost", var buffPvf, var buffOutput])
 {
     using var source = PvfArchive.Open(buffPvf);

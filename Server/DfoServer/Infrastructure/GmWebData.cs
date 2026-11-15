@@ -12,9 +12,12 @@ namespace DfoServer.Infrastructure;
 // GM 站点的数据实现：在线信息取自协议层共用的 OnlineSessionDirectory，账号与角色经 game.db 只读查询；
 // 写命令经服务进程内的开发 GM 执行器（command），小退走在线目录，金币邮件走 MailboxService.Deliver。
 internal sealed class GmWebData(ServerOptions options, DateTimeOffset startedAt, OnlineSessionDirectory online, GmAccountDirectory accounts,
-    Func<string, string> command, MailboxService mailbox, GoldLimitCatalog goldLimits, GmItemExtras items, GmAudit audit,
+    Func<string, string> command, MailboxService mailbox, GoldLimitCatalog goldLimits, GmAudit audit,
     RaidEntryStore? sharedRaidWindows = null, GameWorld.Events.EventResourceCatalog? eventResources = null,
-    Func<CashShopPromotionCatalog>? promotions = null, CashShopPromotionConfiguration? promotionConfiguration = null) : IGmWebData
+    Func<CashShopPromotionCatalog>? promotions = null, CashShopPromotionConfiguration? promotionConfiguration = null,
+    MonsterAiConfiguration? monsterAi = null, DungeonDropConfiguration? dropControl = null,
+    GmAccountManagement? accountManagement = null, GmProgressManagement? progressManagement = null, GmSocialManagement? socialManagement = null,
+    RaidStartConfiguration? raidStartConfiguration = null, GmAppearanceManagement? appearanceManagement = null) : IGmWebData
 {
     public GmAudit Audit => audit;
 
@@ -30,6 +33,37 @@ internal sealed class GmWebData(ServerOptions options, DateTimeOffset startedAt,
         new GmWebCharacter(row.Id, row.Slot, row.Name, row.Job, row.GrowType, row.Level, row.Gold, row.Revision)).ToArray();
 
     public string Command(string line) => command(line);
+    public object ReadCharacterAppearance(string account, string name) =>
+        (appearanceManagement ?? throw new InvalidOperationException("外观管理尚未装配")).Read(account, name);
+    public object ManageCharacterAppearance(GmAppearanceChange change) =>
+        (appearanceManagement ?? throw new InvalidOperationException("外观管理尚未装配")).Write(change);
+    public object ReadCharacterSocial(string account, string name) =>
+        (socialManagement ?? throw new InvalidOperationException("公会与婚姻管理尚未装配")).Read(account, name);
+    public object ManageCharacterSocial(GmSocialChange change) =>
+        (socialManagement ?? throw new InvalidOperationException("公会与婚姻管理尚未装配")).Write(change.Account, change.Name, change);
+    public object ManageAccount(string operation, string account, string? password, long revision, bool? disabled) =>
+        (accountManagement ?? throw new InvalidOperationException("账号管理尚未装配")).Write(operation, account, password, revision, disabled);
+    public object ReadCharacterProgress(string account, string name) =>
+        (progressManagement ?? throw new InvalidOperationException("荣誉与决斗管理尚未装配")).Read(account, name);
+    public object ManageCharacterProgress(string account, string name, string operation, int characterId, long revision,
+        long? pvpRevision, int level, int? rating, int? powerTitle) =>
+        (progressManagement ?? throw new InvalidOperationException("荣誉与决斗管理尚未装配"))
+        .Write(account, name, operation, characterId, revision, pvpRevision, level, rating, powerTitle);
+
+    public object ReadRuntimeConfiguration(string name) => name switch
+    {
+        "monster-ai" when monsterAi is not null => monsterAi.Read(),
+        "drop-control" when dropControl is not null => dropControl.Read(),
+        "raid-start" when raidStartConfiguration is not null => raidStartConfiguration.Read(),
+        _ => throw new InvalidOperationException("当前服务没有装配此运行配置")
+    };
+    public object SaveRuntimeConfiguration(string name, long expectedRevision, JsonElement configuration) => name switch
+    {
+        "monster-ai" when monsterAi is not null => monsterAi.Save(expectedRevision, configuration),
+        "drop-control" when dropControl is not null => dropControl.Save(expectedRevision, configuration),
+        "raid-start" when raidStartConfiguration is not null => raidStartConfiguration.Save(expectedRevision, configuration),
+        _ => throw new InvalidOperationException("当前服务没有装配此运行配置")
+    };
 
     public Task<bool> ForceReturnAsync(string account, string? name) => online.ForceReturnToSelectionAsync(account, name);
 
@@ -68,9 +102,6 @@ internal sealed class GmWebData(ServerOptions options, DateTimeOffset startedAt,
     readonly RaidEntryStore raidWindows = sharedRaidWindows ?? new(options.DataDirectory);
     public string ReadRaidWindows() => raidWindows.ReadJson();
     public void WriteRaidWindows(string json) => raidWindows.Replace(json);
-
-    public byte[]? ItemIcon(int id) => items.Icon(id);
-    public object? ItemPreview(int id) => items.Preview(id);
 
     public object? EventResources(int offset, int limit, string? query, string kind) => eventResources?.Page(offset, limit, query, kind);
 
@@ -113,29 +144,6 @@ internal sealed class GmWebData(ServerOptions options, DateTimeOffset startedAt,
         if (promotionConfiguration is null) throw new InvalidOperationException("礼包配置控制尚未装配");
         promotionConfiguration.SetEnabled(scope, expectedRevision, enabled);
         return PromotionActivities()!;
-    }
-
-    // 外观来源经开发 GM 只读命令 appearance 取得（在线走原 owner，离线取租约），合成在本进程内完成，不改库。
-    public GmAvatarResult AvatarPortrait(string account, string name, IReadOnlyList<int> tryOn)
-    {
-        string reply = command($"account {account} appearance {name}");
-        if (!reply.StartsWith("OK ", StringComparison.Ordinal)) return new(null, reply);
-        Network.Management.Avatar.AvatarLookInput input;
-        try
-        {
-            using var document = JsonDocument.Parse(reply[3..]);
-            var root = document.RootElement;
-            input = new(root.GetProperty("name").GetString() ?? name, root.GetProperty("job").GetByte(), root.GetProperty("growType").GetByte(),
-                root.GetProperty("equipment").EnumerateArray().Select(row => new Network.Management.Avatar.AvatarWorn(
-                    row.GetProperty("slot").GetInt32(), row.GetProperty("id").GetInt32(), row.GetProperty("clear").GetInt32())).ToArray(),
-                root.GetProperty("weaponSkin").GetInt32());
-        }
-        catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException or FormatException)
-        {
-            return new(null, "ERR 外观数据格式无效");
-        }
-        var portrait = items.Portrait(input, tryOn);
-        return portrait is null ? new(null, "ERR 找不到客户端 ImagePacks2（可用 DFO_IMAGEPACKS2 指定）") : new(portrait, null);
     }
 
     public void NotifyMailArrived(string account, string name)

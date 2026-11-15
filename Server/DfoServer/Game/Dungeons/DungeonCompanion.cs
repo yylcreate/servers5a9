@@ -10,10 +10,11 @@ internal static class DungeonCompanion
 {
     // 王富贵：priest/heal_soldier/heal_soldier.aic，20900 行写在每张可解析的副本地图里。
     public const int WangFuguiId = 20900;
-    // 专用光兵不再复用人偶2600261的5409，四类均须配套注册AIC及获准MAP行。
+    // 专用光兵不再复用人偶2600261的5409，各类均须配套注册AIC及获准MAP行。
     public const int GuangbingId = 9986;
     public const int FemaleCrusaderId = 74990;
     public const int EnchantressId = 19973;
+    public const int NenEmperorId = 36900;
 
     public static int BaseId(SupportCompanionKind kind) => kind switch
     {
@@ -21,11 +22,12 @@ internal static class DungeonCompanion
         SupportCompanionKind.Guangbing => GuangbingId,
         SupportCompanionKind.FemaleCrusader => FemaleCrusaderId,
         SupportCompanionKind.Enchantress => EnchantressId,
+        SupportCompanionKind.NenEmperor => NenEmperorId,
         _ => throw new ArgumentOutOfRangeException(nameof(kind))
     };
     public static string NameForBaseId(int id) => id switch
     {
-        WangFuguiId => "wangfugui", GuangbingId => "guangbing", FemaleCrusaderId => "female-crusader", EnchantressId => "enchantress",
+        WangFuguiId => "wangfugui", GuangbingId => "guangbing", FemaleCrusaderId => "female-crusader", EnchantressId => "enchantress", NenEmperorId => "nen-emperor",
         _ => throw new ArgumentOutOfRangeException(nameof(id))
     };
     public static ImmutableArray<SupportCompanionProfile> FreezeProfiles(SupportCompanionConfiguration selected,
@@ -51,6 +53,7 @@ internal static class DungeonCompanion
         SupportCompanionKind.Guangbing => [GuangbingId],
         SupportCompanionKind.FemaleCrusader => [FemaleCrusaderId],
         SupportCompanionKind.Enchantress => [EnchantressId],
+        SupportCompanionKind.NenEmperor => [NenEmperorId],
         _ => throw new ArgumentOutOfRangeException(nameof(selected))
     };
 

@@ -50,6 +50,7 @@ internal static class GuildNpcTeraniumCraftTests
                 "CHECK(kind BETWEEN 1 AND 7)", "CHECK(kind BETWEEN 1 AND 6)");
             tx.Commit();
         }
+        DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(path);
         Sql("DROP TABLE character_guild_npc_craft_weeks; DROP TABLE guild_dungeon_scroll_receipts; PRAGMA user_version=192");
         That(Number("PRAGMA user_version") == 192, "192回退保留旧炼金约束并卸下周次与净化回执");
         _ = new CharacterRepository(path);

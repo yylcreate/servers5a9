@@ -24,6 +24,7 @@ internal static partial class DatabaseSchemaTests
         using (var db = Open(path))
         {
             RemoveSkillTreeExpansionSchema(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, """
                 ALTER TABLE character_teleport_cooldowns DROP COLUMN upgrade_aura_until;
                 ALTER TABLE character_teleport_cooldowns DROP COLUMN party_aura_until;
@@ -76,6 +77,7 @@ internal static partial class DatabaseSchemaTests
         using (var db = Open(partyPath))
         {
             RemoveSkillTreeExpansionSchema(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, """
                 ALTER TABLE character_teleport_cooldowns DROP COLUMN party_aura_until;
                 ALTER TABLE character_teleport_cooldowns DROP COLUMN privilege_until;
@@ -132,6 +134,7 @@ internal static partial class DatabaseSchemaTests
                 Execute(db, "ALTER TABLE character_teleport_cooldowns DROP COLUMN privilege_until");
                 if (version == 78) Execute(db, "ALTER TABLE character_teleport_cooldowns DROP COLUMN party_aura_until");
                 RewindRaidLifecycle(db);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, $"INSERT INTO character_teleport_cooldowns VALUES(1,'preview-aura',1000,2000,3000{(version == 79 ? ",4000" : "")});PRAGMA user_version={version}");
             }
             string damaged = Path.Combine(root, "preview-unknown-" + version + ".db");

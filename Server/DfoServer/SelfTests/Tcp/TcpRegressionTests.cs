@@ -7,6 +7,14 @@ internal static class TcpRegressionTests
 {
     static readonly (string Name, Func<ServerOptions, string, TcpTestResources, Task> Run)[] Groups =
     [
+        ("support-companions", async (_, _, resources) =>
+        {
+            ServerDefaultsUpgradeTests.RunCore();
+            SupportCompanionTests.Run(resources.Archive);
+            DungeonMonsterPlanTests.Run(resources.Archive);
+            SinglePlayerDungeonRunTests.Run(resources.Archive);
+            await GmWebServerTests.RunAsync();
+        }),
         ("auction-buy-mail", (_, _, _) =>
         {
             AuctionReplyTests.Run();
@@ -846,6 +854,7 @@ internal static class TcpRegressionTests
     // 自测已有的定向入口和全量普查按需运行，完整 TCP 只执行网络集成。
     static readonly HashSet<string> TargetedOnly = new(StringComparer.Ordinal)
     {
+        "support-companions",
         "pumpkinball-amplifier",
         "auction-buy-mail",
         "auction-gold-gm",

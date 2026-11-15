@@ -138,6 +138,7 @@ internal static class RevisedBeastRewardTests
                 "胜利实例两件、安妮后死亡实例仅安妮一件，超限不发奖");
             // 模拟v199旧库，升级只增加专用空账本，不改原有玩家库存。
             var saved=JsonSerializer.Serialize(repository.LoadCharacter(owner,role.Slot));
+            DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(path);
             Execute("DROP TABLE character_revised_beast_stage_rewards; DROP TABLE character_revised_beast_rewards; PRAGMA user_version=199");
             repository=new CharacterRepository(path);
             That(Scalar("PRAGMA user_version")==SqliteMigrations.CurrentVersion && Scalar("SELECT count(*) FROM character_revised_beast_rewards")==0 &&

@@ -21,6 +21,7 @@ internal static partial class DatabaseSchemaTests
             {
                 Execute(db, "INSERT INTO characters(account,slot,name,revision,town,area,x,y,direction,gold) VALUES('items-old',0,'ItemsOld',7,38,1,450,234,0,123)");
                 foreach (var (name, _) in InventoryItemRevisionSchema.Triggers()) Execute(db, "DROP TRIGGER " + name);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, "ALTER TABLE characters DROP COLUMN inventory_items_revision; ALTER TABLE account_cargo DROP COLUMN inventory_items_revision; PRAGMA user_version=170");
                 if (scenario == "column-conflict") Execute(db, "ALTER TABLE characters ADD COLUMN inventory_items_revision TEXT DEFAULT 'unknown'");
                 if (scenario == "trigger-conflict")
@@ -76,6 +77,7 @@ internal static partial class DatabaseSchemaTests
             using (var db = Open(path))
             {
                 RewindAccountCommon45(db);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, "PRAGMA user_version=197; INSERT INTO characters(account,slot,name,revision,town,area,x,y,direction,gold) VALUES('common-old',0,'CommonOld',7,38,1,450,234,0,123)");
                 Execute(db, $"INSERT INTO character_inventory_items(item_uid,character_id,account,item_core) VALUES(7001,1,'common-old','{core}')");
                 Execute(db, "INSERT INTO character_inventory_slots(character_id,account,list_type,slot_index,item_uid) VALUES(1,'common-old',0,145,7001)");

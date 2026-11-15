@@ -47,6 +47,7 @@ internal static partial class DatabaseSchemaTests
             using (var db = Open(path))
             {
                 RewindRaidLifecycle(db);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, """
                     INSERT INTO characters(account,slot,name,revision,town,area,x,y,direction,gold)
                     VALUES('raid-old',0,'RaidOld',7,38,1,450,234,0,123);
@@ -81,6 +82,7 @@ internal static partial class DatabaseSchemaTests
                     SqliteMigrations.ReplaceTableConstraint(db, tx, "character_raid_runs", "CHECK(raid_type IN(0,1,2,3))", "CHECK(raid_type=1)");
                     tx.Commit();
                 }
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, "PRAGMA user_version=144");
             }
             _ = new CharacterRepository(path);

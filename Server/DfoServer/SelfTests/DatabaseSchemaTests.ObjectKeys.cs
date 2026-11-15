@@ -26,6 +26,7 @@ internal static partial class DatabaseSchemaTests
             RewindObjectKeys(db);
             SeedObjectKeyReceipts(db, role.Id, "old-event", new string('a', 32), 258, hasObjectInstance: false);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, $"UPDATE character_dungeon_state SET next_object_key=65536,last_attempt=258 WHERE character_id={role.Id};PRAGMA user_version={previousVersion}");
             Execute(db, """
                 CREATE INDEX key_fixture_index ON character_dungeon_drop_objects(core);

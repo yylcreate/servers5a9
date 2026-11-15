@@ -20,6 +20,7 @@ internal static class EvildomWarRewardSchemaTests
                 string path = Path.Combine(root, table + conflict + ".db");
                 _ = new CharacterRepository(path);
                 That(Scalar(path, $"SELECT count(*) FROM {table}") is 0L, "新建库有空奖励回执表，不伪造历史奖励");
+                DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(path);
                 Sql(path, $"DROP TABLE {table}; PRAGMA user_version={previous}");
                 if (conflict)
                 {

@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using PvfLib;
 
 internal sealed record ScriptToken(byte Kind, int Value, string? Text = null, bool Unicode = false, bool Original = false)
@@ -254,7 +254,7 @@ internal static class TemplateDelta
         }
     }
 
-    static Dictionary<int, string> SkillIndex(PvfArchive source, string job)
+    internal static Dictionary<int, string> SkillIndex(PvfArchive source, string job)
     {
         var tokens = source.ReadTokens($"skill/{job}skill.lst");
         var index = new Dictionary<int, string>();
@@ -276,7 +276,7 @@ internal static class TemplateDelta
             : new ScriptToken(t.Type, t.Value)).ToList();
     static string? Tag(PvfArchive source, ScriptToken token) => token.Kind == 3 ? token.Text ?? source.ResolveString(token.Value) : null;
     static int Find(PvfArchive source, List<ScriptToken> tokens, string tag) => tokens.FindIndex(t => string.Equals(Tag(source, t), "[" + tag + "]", StringComparison.OrdinalIgnoreCase));
-    static List<ScriptToken> Section(PvfArchive source, List<ScriptToken> tokens, string tag)
+    internal static List<ScriptToken> Section(PvfArchive source, List<ScriptToken> tokens, string tag)
     {
         int at = Find(source, tokens, tag);
         if (at < 0) return [];
@@ -311,7 +311,7 @@ internal static class TemplateDelta
         }
         return result.ToArray();
     }
-    static void Replace(PvfArchive source, List<ScriptToken> tokens, string tag, IEnumerable<ScriptToken> values)
+    internal static void Replace(PvfArchive source, List<ScriptToken> tokens, string tag, IEnumerable<ScriptToken> values)
     {
         var replacement = values.ToList();
         int at = Find(source, tokens, tag);
@@ -321,14 +321,14 @@ internal static class TemplateDelta
         tokens.RemoveRange(at + 1, end - at - 1);
         tokens.InsertRange(at + 1, replacement);
     }
-    static void Set(PvfArchive source, List<ScriptToken> tokens, string tag, ScriptToken value)
+    internal static void Set(PvfArchive source, List<ScriptToken> tokens, string tag, ScriptToken value)
     {
         int at = Find(source, tokens, tag);
         if (at < 0) { tokens.Add(ScriptToken.Tag("[" + tag + "]")); tokens.Add(value); return; }
         if (at + 1 >= tokens.Count || tokens[at + 1].Kind == 3) throw new InvalidDataException("Missing scalar: " + tag);
         tokens[at + 1] = value;
     }
-    static void Drop(PvfArchive source, List<ScriptToken> tokens, string tag)
+    internal static void Drop(PvfArchive source, List<ScriptToken> tokens, string tag)
     {
         int at = Find(source, tokens, tag);
         if (at < 0) return;

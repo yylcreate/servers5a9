@@ -26,6 +26,17 @@ internal interface IGmWebData
     GmWebCharacter[]? Characters(string account);
     // 经服务进程内的开发 GM 执行器运行一行命令（与 --gm-port 同一入口，在线角色走原 owner 的在线提交路径）。
     string Command(string line);
+    object ManageAccount(string operation, string account, string? password, long revision, bool? disabled) =>
+        throw new InvalidOperationException("此服务未开放账号管理接口");
+    object ReadCharacterProgress(string account, string name) => throw new InvalidOperationException("此服务未开放荣誉与决斗管理");
+    object ManageCharacterProgress(string account, string name, string operation, int characterId, long revision,
+        long? pvpRevision, int level, int? rating, int? powerTitle) => throw new InvalidOperationException("此服务未开放荣誉与决斗管理");
+    object ReadCharacterAppearance(string account, string name) => throw new InvalidOperationException("此服务未开放外观管理");
+    object ManageCharacterAppearance(Infrastructure.GmAppearanceChange change) => throw new InvalidOperationException("此服务未开放外观管理");
+    object ReadCharacterSocial(string account, string name) => throw new InvalidOperationException("此服务未开放公会与婚姻管理");
+    object ManageCharacterSocial(Infrastructure.GmSocialChange change) => throw new InvalidOperationException("此服务未开放公会与婚姻管理");
+    object ReadRuntimeConfiguration(string name) => throw new InvalidOperationException("此服务未开放运行配置接口");
+    object SaveRuntimeConfiguration(string name, long expectedRevision, JsonElement configuration) => throw new InvalidOperationException("此服务未开放运行配置接口");
     // 让在线角色回到选角界面（小退）；没有在线会话或角色不匹配返回 false。
     Task<bool> ForceReturnAsync(string account, string? name);
     // 断开该账号的在线连接（与重复登录顶号同一断线回调）；没有在线会话返回 false。
@@ -46,10 +57,6 @@ internal interface IGmWebData
     object? PromotionActivities() => null;
     object SetPromotionEnabled(GameWorld.Items.PromotionScope scope, long expectedRevision, bool enabled) =>
         throw new InvalidOperationException("礼包配置控制尚未装配");
-    byte[]? ItemIcon(int id);
-    object? ItemPreview(int id);
-    // 纸娃娃（只读）：按角色当前外观合成站立帧；tryOn 为只在内存中替换的物品编号。
-    GmAvatarResult AvatarPortrait(string account, string name, IReadOnlyList<int> tryOn) => new(null, "ERR 纸娃娃未装配");
     GmAudit Audit { get; }
 }
 
@@ -134,18 +141,28 @@ internal static partial class GmWebServer
         app.MapGet("/api/status", () => Results.Json(data.Status()));
         app.MapGet("/api/online", () => Results.Json(data.Online()));
         app.MapGet("/api/accounts", () => Results.Json(data.Accounts()));
+        MapAccounts(app, data);
         app.MapGet("/api/accounts/{account}/characters", (string account) =>
             data.Characters(account) is { } rows ? Results.Json(rows) : Results.NotFound(new { error = "账号不存在" }));
         MapReads(app, data);
         MapWrites(app, data);
         MapOperations(app, data);
+        MapCharacterOperations(app, data);
         MapAvatar(app, data);
+        MapConfigurations(app, data);
     }
 
     // 只读详情与物品库：全部是已有 GM 查询命令的 JSON 结果，不改库。
     static void MapReads(WebApplication app, IGmWebData data)
     {
         app.MapGet("/api/professions", () => Reply(data.Command("profession-options")));
+        app.MapGet("/api/characters/{account}/{name}/identity", (string account, string name) =>
+        {
+            if (!Token.IsMatch(account) || !Token.IsMatch(name)) return Bad("账号或角色名无效");
+            var character = data.Characters(account)?.SingleOrDefault(row => row.Name == name);
+            return character is null ? Results.NotFound(new { ok = false, error = "角色不存在，请刷新账号名册" }) :
+                Results.Json(new { ok = true, data = new { account, character.Id, character.Name, character.Job, character.GrowType, character.Level, character.Revision } });
+        });
         app.MapGet("/api/characters/{account}/{name}/{section}", (string account, string name, string section, string? q, string? category, string? status, int? page, int? pageSize, string? job) =>
         {
             if (!Token.IsMatch(account) || !Token.IsMatch(name)) return Bad("账号或角色名无效");
@@ -160,7 +177,12 @@ internal static partial class GmWebServer
                 "stats" => $"account {account} stats {name}",
                 "skill-list" => $"account {account} skill-list {name}",
                 "equip-slots" => $"account {account} equip-slots {name}",
+                "appearance" => $"account {account} appearance {name}",
                 "expert-job" => $"account {account} expert-job {name}",
+                "growth" => $"account {account} grow-options {name}",
+                "guild-create-info" => $"account {account} guild-create-info {name}",
+                "adventure" => $"account {account} adventure status",
+                "lucky-profession" => $"account {account} lucky-profession {name} status",
                 "titles" when q is null || Keyword(q) => $"account {account} title-list {name} {q}".TrimEnd(),
                 "quest-search" when (q is null || Keyword(q) && !Regex.IsMatch(q, "(^| )(cat|st|job|page|size):")) && (category is null || category == "*" || Regex.IsMatch(category, "^[a-z]{1,16}$"))
                     && (status is null || status is "*" or "todo" or "active" or "done") && (job is null || job is "mine" or "any") =>
@@ -176,8 +198,8 @@ internal static partial class GmWebServer
         app.MapPost("/api/support-companions", (HttpContext http, SupportCompanionsBody b) =>
         {
             if (b.Confirm != true) return Bad("需要二次确认");
-            if (b.Companions is null || b.Companions.Length > 2 ||
-                b.Companions.Any(name => name is not ("wangfugui" or "guangbing" or "female-crusader" or "enchantress")))
+            if (b.Companions is null || b.Companions.Length > 3 ||
+                b.Companions.Any(name => name is not ("wangfugui" or "guangbing" or "female-crusader" or "enchantress" or "nen-emperor")))
                 return Bad("支援兵名单无效");
             string[] names = ["wangfugui", "female-crusader", "enchantress"];
             if (b.Tiers is null || b.Tiers.Count != names.Length ||
@@ -196,72 +218,14 @@ internal static partial class GmWebServer
             data.Audit.Append(new(DateTimeOffset.Now, Operator(http), "disconnect", b.Account + "/*", "disconnect " + b.Account, ok, "", "", result));
             return Reply(result);
         });
-        app.MapGet("/api/items/categories", () => Reply(data.Command("item-categories")));
-        app.MapGet("/api/items/search", (int? offset, int? page, int? pageSize, int? min, int? max, string? rarity, string? tag, string? job, string? grow, string? q,
-            string? tags, string? kind, string? sub, string? real, string? sort) =>
-        {
-            if (SearchOptionTokens(tags, kind, sub, real, sort, out string extra) is { } invalid) return Bad(invalid);
-            if (rarity is not null && rarity != "*" && !Regex.IsMatch(rarity, "^[0-9]{1,3}$")) return Bad("稀有度无效");
-            if (tag is not null && tag != "*" && !Regex.IsMatch(tag, @"^[^\p{C}]{1,80}$")) return Bad("分类无效");
-            if (job is not null && job != "*" && !Regex.IsMatch(job, "^([0-9]|1[0-5])$")) return Bad("职业无效");
-            if (grow is not null && grow != "*" && !Regex.IsMatch(grow, "^([0-9]|1[0-5])$")) return Bad("分支无效");
-            if (q is not null && !Keyword(q)) return Bad("关键字无效");
-            string tagToken = string.IsNullOrEmpty(tag) || tag == "*" ? "*" : tag.Replace(' ', '_');
-            string jobToken = (string.IsNullOrEmpty(job) || job == "*" ? "" : " job:" + job) + (string.IsNullOrEmpty(grow) || grow == "*" ? "" : " grow:" + grow);
-            return Reply(data.Command($"item-search {PageToken(offset, page, pageSize)} {Math.Clamp(min ?? 0, 0, 255)} {Math.Clamp(max ?? 0, 0, 255)} " +
-                $"{(string.IsNullOrEmpty(rarity) ? "*" : rarity)} {tagToken}{jobToken}{extra} {q}".TrimEnd()));
-        });
-        app.MapGet("/api/items/filter", (int? offset, int? page, int? pageSize, int? min, int? max, string? rarity, string? tag, string? stat, string? period, string? skillJob, string? job, string? grow, string? q,
-            string? tags, string? kind, string? sub, string? real, string? sort) =>
-        {
-            if (SearchOptionTokens(tags, kind, sub, real, sort, out string extra) is { } invalid) return Bad(invalid);
-            if (rarity is not null && rarity != "*" && !Regex.IsMatch(rarity, "^[0-9]{1,3}$")) return Bad("稀有度无效");
-            if (tag is not null && tag != "*" && !Regex.IsMatch(tag, @"^[^\p{C}]{1,80}$")) return Bad("分类无效");
-            if (stat is not null && stat != "*" && !Regex.IsMatch(stat, "^[a-z_ ]{1,40}$")) return Bad("词条无效");
-            if (period is not null && period is not ("*" or "none" or "rel" or "abs" or "any")) return Bad("期限无效");
-            if (skillJob is not null && skillJob != "*" && !Regex.IsMatch(skillJob, "^[a-z_ ]{1,20}$")) return Bad("技能职业无效");
-            if (job is not null && job != "*" && !Regex.IsMatch(job, "^([0-9]|1[0-5])$")) return Bad("职业无效");
-            if (grow is not null && grow != "*" && !Regex.IsMatch(grow, "^([0-9]|1[0-5])$")) return Bad("分支无效");
-            if (q is not null && !Keyword(q)) return Bad("关键字无效");
-            string S(string? value, string fallback = "*") => string.IsNullOrEmpty(value) ? fallback : value.Replace(' ', '_');
-            string jobToken = (string.IsNullOrEmpty(job) || job == "*" ? "" : " job:" + job) + (string.IsNullOrEmpty(grow) || grow == "*" ? "" : " grow:" + grow);
-            return Reply(data.Command($"item-filter {PageToken(offset, page, pageSize)} {Math.Clamp(min ?? 0, 0, 255)} {Math.Clamp(max ?? 0, 0, 255)} " +
-                $"{S(rarity)} {S(tag)} {S(stat)} {S(period)} {S(skillJob)}{jobToken}{extra} {q}".TrimEnd()));
-        });
-        app.MapGet("/api/items/stat-keys", () =>
-        {
-            // 词条命中数来自词条索引（未就绪时 ready=false，只给词条名；前端稍后重试即可显示命中数）。
-            var counts = new Dictionary<string, int>(); bool ready = false;
-            try
-            {
-                using var document = JsonDocument.Parse(data.Command("item-stat-counts") is { } text && text.StartsWith("OK ", StringComparison.Ordinal) ? text[3..] : "{}");
-                if (document.RootElement.TryGetProperty("ready", out var flag) && flag.ValueKind == JsonValueKind.True)
-                {
-                    ready = true;
-                    foreach (var entry in document.RootElement.GetProperty("counts").EnumerateObject()) counts[entry.Name] = entry.Value.GetInt32();
-                }
-            }
-            catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException) { }
-            return Results.Text(System.Text.Json.JsonSerializer.Serialize(new
-            {
-                ok = true, ready,
-                data = GmItemStatSpecs.Table.Values.GroupBy(spec => spec.Key).Select(group => new
-                {
-                    key = group.Key.Replace(' ', '_'), label = group.First().Label, count = ready ? counts.GetValueOrDefault(group.Key.Replace(' ', '_')) : (int?)null
-                }).OrderBy(row => row.label)
-            }), "application/json");
-        });
-        app.MapGet("/api/index-status", () => Reply(data.Command("index-status")));
+        app.MapGet("/api/items/categories", LocalDisplayResource);
+        app.MapGet("/api/items/search", LocalDisplayResource);
+        app.MapGet("/api/items/filter", LocalDisplayResource);
+        app.MapGet("/api/items/stat-keys", LocalDisplayResource);
+        app.MapGet("/api/index-status", LocalDisplayResource);
         app.MapGet("/api/items/{id:int}", (int id) => Reply(data.Command($"item-info {id}")));
-        app.MapGet("/api/items/{id:int}/icon", (int id, HttpContext http) =>
-        {
-            byte[]? png = data.ItemIcon(id);
-            if (png is null) return Results.NoContent();
-            http.Response.Headers.CacheControl = "private, max-age=3600";
-            return Results.File(png, "image/png");
-        });
-        app.MapGet("/api/items/{id:int}/preview", (int id) =>
-            data.ItemPreview(id) is { } preview ? Results.Json(new { ok = true, data = preview }) : Results.Json(new { ok = false, error = "PVF 中没有这个物品" }, statusCode: 404));
+        app.MapGet("/api/items/{id:int}/icon", LocalDisplayResource);
+        app.MapGet("/api/items/{id:int}/preview", LocalDisplayResource);
         app.MapGet("/api/audit", (HttpContext http, int? limit, int? page, int? pageSize, string? account, string? action, string? from, string? to, string? ok, string? format) =>
         {
             if ((account is not null && !Token.IsMatch(account)) || (action is not null && !Token.IsMatch(action))) return Bad("过滤参数含空白或控制字符");
@@ -300,8 +264,8 @@ internal static partial class GmWebServer
         app.MapPost("/api/mail/set", (HttpContext http, MailSetBody b) =>
         {
             if (Invalid(b.Account, b.Name, b.Confirm) is { } bad) return bad;
-            if (b.SetIndex < 0 || b.Upgrade is < 0 or > 31 || b.Refine is < 0 or > 99) return Bad("套装参数无效");
-            return Run(http, data, "mail-set", b.Account, b.Name, $"account {b.Account} set-grant {b.Name} {b.SetIndex} {b.Upgrade} {b.Refine} mail", null);
+            if (b.SetIndex <= 0 || b.Upgrade is < 0 or > 31 || b.Refine is < 0 or > 99 || !ValidSetMembers(b.Members)) return Bad("套装参数无效");
+            return Run(http, data, "mail-set", b.Account, b.Name, $"account {b.Account} set-grant {b.Name} {b.SetIndex} {b.Upgrade} {b.Refine} mail members:{string.Join(',', b.Members!)}", null);
         });
         app.MapPost("/api/mail/gold", (HttpContext http, MailGoldBody b) =>
         {
@@ -399,14 +363,14 @@ internal static partial class GmWebServer
             {
                 // 这里只校验传输标记，分组数量与重复项由同一开发命令执行器原子校验。
                 string[] names = b.Value?.Split(',') ?? [];
-                if (b.Value != "off" && (names.Length is < 1 or > 2 ||
-                    names.Any(name => name is not ("wangfugui" or "guangbing" or "female-crusader" or "enchantress"))))
+                if (b.Value != "off" && (names.Length is < 1 or > 3 ||
+                    names.Any(name => name is not ("wangfugui" or "guangbing" or "female-crusader" or "enchantress" or "nen-emperor"))))
                     return Bad("支援兵选择无效");
                 return Run(http, data, "debug", "-", b.Key, $"{b.Key} {b.Value}", b.Key);
             }
             if (b.Key == "support-companion")
             {
-                if (b.Value is not ("off" or "wangfugui" or "guangbing" or "female-crusader" or "enchantress"))
+                if (b.Value is not ("off" or "wangfugui" or "guangbing" or "female-crusader" or "enchantress" or "nen-emperor"))
                     return Bad("支援兵选择无效");
                 return Run(http, data, "debug", "-", b.Key, $"{b.Key} {b.Value}", b.Key);
             }
@@ -488,7 +452,7 @@ internal static partial class GmWebServer
     }
 
     internal sealed record MailItemBody(string Account, string Name, int ItemId, int Count, int Upgrade, int Refine, string? Amp, bool? Confirm, bool? Unseal = null, int? Ability = null, bool? ClearPeriod = null, int? Expire = null, int? Quality = null);
-    internal sealed record MailSetBody(string Account, string Name, int SetIndex, int Upgrade, int Refine, bool? Confirm);
+    internal sealed record MailSetBody(string Account, string Name, int SetIndex, int Upgrade, int Refine, bool? Confirm, int[]? Members = null);
     internal sealed record MailGoldBody(string Account, string Name, long Gold, string? Text, bool? Confirm);
     internal sealed record KickBody(string Account, string? Name, bool? Confirm);
     internal sealed record GoldBody(string Account, string Name, long Gold, bool? Confirm);
@@ -505,46 +469,6 @@ internal static partial class GmWebServer
     //   tags=coat,pants,creature@e,g:pet   多分类并集（@e 只要装备，@s 只要道具）
     //   kind=e|s   sub=katana,beamsword   real=1（隐藏占位模板）   sort=id|-id|level|-level|rarity|-rarity|name
     // 转成 item-search 关键字区的 tags:/kind:/sub:/real:/sort: 选项，由命令端严格校验。
-    internal static string? SearchOptionTokens(string? tags, string? kind, string? sub, string? real, string? sort, out string extra)
-    {
-        extra = "";
-        var parts = new List<string>();
-        if (!string.IsNullOrEmpty(tags))
-        {
-            if (!Regex.IsMatch(tags, @"^[^\p{C},]{1,80}(,[^\p{C},]{1,80}){0,63}$")) return "tags 无效";
-            parts.Add("tags:" + tags.Replace(' ', '_'));
-        }
-        if (!string.IsNullOrEmpty(kind))
-        {
-            if (kind is not ("e" or "s" or "equipment" or "stackable")) return "kind 须为 e 或 s";
-            parts.Add("kind:" + kind);
-        }
-        if (!string.IsNullOrEmpty(sub))
-        {
-            if (!Regex.IsMatch(sub, "^[a-z0-9 _]{1,40}(,[a-z0-9 _]{1,40}){0,63}$")) return "sub 无效";
-            parts.Add("sub:" + sub.Replace(' ', '_'));
-        }
-        if (!string.IsNullOrEmpty(real))
-        {
-            if (real is not ("1" or "0" or "true" or "false")) return "real 须为 1 或 0";
-            parts.Add("real:" + real);
-        }
-        if (!string.IsNullOrEmpty(sort))
-        {
-            if (sort is not ("id" or "-id" or "level" or "-level" or "rarity" or "-rarity" or "name")) return "sort 无效";
-            parts.Add("sort:" + sort);
-        }
-        extra = parts.Count == 0 ? "" : " " + string.Join(' ', parts);
-        return null;
-    }
-
-    static string PageToken(int? offset, int? page, int? pageSize)
-    {
-        int size = Math.Clamp(pageSize ?? 50, 1, 200);
-        int start = page is { } p ? (Math.Clamp(p, 1, 100000) - 1) * size : Math.Clamp(offset ?? 0, 0, 1_000_000);
-        return $"{start}/{size}";
-    }
-
     static bool Keyword(string value) => value.Length <= 40 && value.All(c => !char.IsControl(c));
 
     static IResult? Invalid(string account, string name, bool? confirm) =>

@@ -103,6 +103,7 @@ internal static class AccountFriendGroupTests
             That(repo.AccountGroups(reconnected.CaptureSocialActor()!).SequenceEqual(groups), "重连新owner回放真实四组");
 
             // 仅回退本次新增表，代表真实前一版本；历史社交数据必须原样保留。
+            DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(path);
             Execute("INSERT INTO account_social_links VALUES('groupsa','groupsb',100,'历史好友',3),('groupsb','groupsa',101,'对方备注',4); CREATE TRIGGER history_social AFTER INSERT ON account_social_links BEGIN SELECT 1; END; INSERT INTO account_social_requests VALUES('groupsa','groupsb','历史申请',123,'历史备注',2); DROP TABLE account_social_groups; PRAGMA user_version=206; CREATE VIEW account_social_groups AS SELECT 1 AS collision");
             Reject<InvalidDataException>(() => new CharacterRepository(path), "v206未知同名视图拒绝升级");
             That(Scalar("PRAGMA user_version") == 206, "同名视图拒绝不推进版本");

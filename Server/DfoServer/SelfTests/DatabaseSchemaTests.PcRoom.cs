@@ -31,6 +31,7 @@ internal static partial class DatabaseSchemaTests
                     INSERT INTO character_pcroom_claims VALUES(1,'pcroom-old',20261031);
                     INSERT INTO character_fatigue_acceleration VALUES(1,'pcroom-old',1);
                     """);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, $"PRAGMA user_version={previousVersion}");
                 beforeRows = TableNames(db).ToDictionary(table => table,
                     table => (ColumnNames(db, table), Rows(db, table, ColumnNames(db, table))));

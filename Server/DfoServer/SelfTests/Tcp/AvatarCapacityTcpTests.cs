@@ -35,6 +35,7 @@ internal static class AvatarCapacityTcpTests
         fixture.Sql("ALTER TABLE characters DROP COLUMN avatar_expansion");
         DatabaseSchemaTests.RewindRaidLifecycle(fixture.Database);
         DatabaseSchemaTests.RewindQuestTargetTypes(fixture.Database);
+        DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(fixture.Database);
         fixture.Sql(DatabaseSchemaTests.GuildExtensionFixtureRewindSql + "PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql=replace(replace(sql,'CHECK(list_type<>1 OR slot_index<420)','CHECK(list_type<>1 OR slot_index<210)'),'CHECK(slot_index BETWEEN 0 AND 351 OR (list_type=1 AND slot_index BETWEEN 352 AND 419))','CHECK(slot_index BETWEEN 0 AND 351)') WHERE name='character_inventory_slots'; UPDATE sqlite_schema SET sql=replace(replace(sql,'condition_type IN(0,1,2,3,4,5,6,','condition_type IN(0,1,2,3,4,6,'),'condition_type IN(0,2,4,5,6,','condition_type IN(0,2,4,6,') WHERE name='character_quest_completion_receipts'; PRAGMA writable_schema=OFF; PRAGMA schema_version=9000; ALTER TABLE characters DROP COLUMN selected_skill_tree; PRAGMA user_version=47");
         That(fixture.Query("PRAGMA user_version") is [[47L]] &&
             fixture.Query("SELECT instr(sql,'condition_type IN(0,1,2,3,4,5,6,')=0 AND instr(sql,'condition_type IN(0,2,4,5,6,')=0 FROM sqlite_schema WHERE name='character_quest_completion_receipts'") is [[1L]] &&

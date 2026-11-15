@@ -312,6 +312,7 @@ internal static partial class CashShopPromotionPersistenceTests
         string original = StableAssetSnapshot(f.Sql, includeBlacklist: true);
         string freshSchema = (string)f.Sql.Query("SELECT group_concat(sql,'') FROM (SELECT sql FROM sqlite_schema WHERE name LIKE 'cash_shop_promotion_%' ORDER BY name)")!;
         using (var db = f.Sql.Open()) DatabaseSchemaTests.RemoveSkillTreeExpansionSchema(db);
+        DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(f.Sql.Path);
         f.Sql.Execute("DROP TABLE cash_shop_promotion_awards; DROP TABLE cash_shop_promotion_progress; DROP TABLE cash_shop_promotion_orders; DROP TABLE cash_shop_promotion_rules; PRAGMA user_version=65");
         string before = f.Sql.Snapshot();
         f.Sql.Execute("CREATE TABLE cash_shop_promotion_orders(broken INTEGER)");
@@ -339,6 +340,7 @@ internal static partial class CashShopPromotionPersistenceTests
     static void Formal153Migration()
     {
         using var f = new Fixture();
+        DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(f.Sql.Path);
         f.Sql.Execute($"INSERT INTO character_ekern_cycle(character_id,account,service_day,normal_clears,trial_clears) SELECT id,account,20261029,2,1 FROM characters WHERE id={f.Character.Id}; " +
             "DROP TABLE cash_shop_promotion_awards; DROP TABLE cash_shop_promotion_progress; DROP TABLE cash_shop_promotion_orders; DROP TABLE cash_shop_promotion_rules; PRAGMA user_version=153");
         string before = StableAssetSnapshot(f.Sql, includeBlacklist: true);
@@ -356,6 +358,7 @@ internal static partial class CashShopPromotionPersistenceTests
         string before = StableAssetSnapshot(f.Sql);
         string fresh = (string)f.Sql.Query("SELECT group_concat(sql,'') FROM (SELECT sql FROM sqlite_schema WHERE name LIKE 'cash_shop_promotion_%' ORDER BY name)")!;
         using (var db = f.Sql.Open()) DatabaseSchemaTests.RemoveSkillTreeExpansionSchema(db);
+        DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(f.Sql.Path);
         f.Sql.Execute("DROP TABLE cash_shop_promotion_awards; DROP TABLE cash_shop_promotion_progress; DROP TABLE cash_shop_promotion_orders; DROP TABLE cash_shop_promotion_rules; ALTER TABLE characters DROP COLUMN blacklist_count; PRAGMA user_version=64");
         _ = new CharacterRepository(f.Sql.Path);
         That(Convert.ToInt64(f.Sql.Query("PRAGMA user_version")) == SqliteMigrations.CurrentVersion && f.Sql.Query("SELECT max(blacklist_count) FROM characters") is 0L &&

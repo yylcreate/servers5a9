@@ -15,6 +15,7 @@ internal static partial class DatabaseSchemaTests
             using (var db = Open(path))
             {
                 Execute(db, "INSERT INTO characters(account,slot,name,revision,town,area,x,y,direction,gold) VALUES('anton-old',0,'AntonOld',7,38,1,450,234,0,123)");
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, "DROP TABLE character_anton_normal_progress; PRAGMA user_version=165");
                 if (scenario == "conflict") Execute(db, "CREATE TABLE character_anton_normal_progress(unknown INTEGER)");
                 if (scenario == "late-failure") Execute(db, "ALTER TABLE accounts DROP COLUMN disabled");
