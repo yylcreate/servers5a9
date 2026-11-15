@@ -6,6 +6,7 @@ using DfoServer.Game.Raids;
 using DfoServer.Game.Session;
 using DfoServer.GameWorld.Raids;
 using DfoServer.Network;
+using DfoServer.Network.Builders;
 using DfoServer.Network.Projection;
 using DfoServer.Network.Protocol;
 using PvfLib;
@@ -33,6 +34,7 @@ internal static partial class FiendwarBattlefieldTests
             await BoardActiveWriteAsync(BoardScript(team), opcode, fail: false);
             await BoardActiveWriteAsync(BoardScript(team), opcode, fail: true);
         }
+        await RunBoardTimersAsync(team);
         await RunFacilityProjectionAsync(team, guide);
         Console.WriteLine($"PASS {Count - before} 漩涡动态头像与发送水位断言");
     }
@@ -45,7 +47,8 @@ internal static partial class FiendwarBattlefieldTests
         var areas = initial.Areas.ToImmutableDictionary(row => row.Key, _ => new FiendwarAreaState());
         for (int kind = 1; kind <= 4; kind++) areas = areas.SetItem(5 + kind, new(Enemy: new(kind, kind)));
         for (int kind = 1; kind <= 2; kind++) areas = areas.SetItem(9 + kind, new(Monster: new(4 + kind, kind)));
-        var field = initial with { Areas = areas, NextUnit = 6 };
+        var field = initial with { Areas = areas, NextUnit = 6,
+            Timers = initial.Timers.SetItem(new("move_enemy", 6), new(start, start.AddSeconds(260))) };
         var view = new AntonRaidBattleView(field.Instance, 0, 0, AntonRaidBattleState.Fighting,
             field.Symbols, ImmutableDictionary<int, RaidDungeonState>.Empty, ImmutableDictionary<RaidTimer, int>.Empty)
             { Fiendwar = field };
@@ -62,6 +65,9 @@ internal static partial class FiendwarBattlefieldTests
         That(completed.Symbols["[radar state]"] == 1 && completed.Dungeons[team.Areas[15].DungeonId] == "clear",
             "真实完成雷达产生已提交状态1并清除雷达副本");
         var revealed = view with { Symbols = completed.Symbols, Fiendwar = completed };
+        That(RaidCombatProjection.FiendwarTimerSnapshot(view)[(6, 0)] == new FiendwarTimerRow(6, 0, 1793410460, 260) &&
+            RaidCombatProjection.FiendwarTimerSnapshot(revealed)[(6, 0)] == RaidCombatProjection.FiendwarTimerSnapshot(view)[(6, 0)],
+            "真实雷达通关保留其它区域推进计时的原截止与持续时间");
         foreach (bool enemy in new[] { false, true })
         {
             var shown = RaidCombatProjection.FiendwarUnitSnapshot(revealed, enemy, guide: false);
@@ -264,8 +270,8 @@ internal static partial class FiendwarBattlefieldTests
         }).ToArray();
     }
 
-    // 只暂停第一份目标单位帧；其余协议沿真实发送泵正常写出，不用固定睡眠制造竞态。
-    sealed class BoardHeldStream(ushort opcode, bool fail) : MemoryStream
+    // 只暂停指定次目标帧；其余协议沿真实发送泵正常写出，不用固定睡眠制造竞态。
+    sealed class BoardHeldStream(ushort opcode, bool fail, int occurrence = 1) : MemoryStream
     {
         int held;
         internal TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -273,7 +279,7 @@ internal static partial class FiendwarBattlefieldTests
         internal TaskCompletionSource Failed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
         {
-            if (BinaryPrimitives.ReadUInt16LittleEndian(buffer.Span[1..]) == opcode && Interlocked.Exchange(ref held, 1) == 0)
+            if (BinaryPrimitives.ReadUInt16LittleEndian(buffer.Span[1..]) == opcode && Interlocked.Increment(ref held) == occurrence)
             {
                 Entered.TrySetResult();
                 await Release.Task.WaitAsync(cancellationToken);
