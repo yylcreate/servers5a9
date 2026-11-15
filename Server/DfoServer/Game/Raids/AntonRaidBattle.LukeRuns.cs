@@ -20,6 +20,11 @@ internal sealed partial class AntonRaidBattle
         public long Generation { get; } = generation;
         public int? MazeOrdinal { get; init; }
         public FiendwarDungeonTarget? FiendwarTarget { get; init; }
+        public FiendwarPending? AreaPending { get; set; }
+        public bool FiendwarFailureConsumed { get; set; }
+        public HashSet<ushort> FiendwarFailedMembers { get; } = [];
+        public DateTimeOffset? FiendwarFailureAt { get; set; }
+        public Dictionary<ushort, DateTimeOffset> FiendwarDepartureTimes { get; } = [];
         public HashSet<int> KilledMonitorTargets { get; } = [];
         public (RaidActor Actor, DungeonRunIdentity Identity)[] Actors { get; } = actors;
         public HashSet<RaidActor> Active { get; } = actors.Select(actor => actor.Actor).ToHashSet();
@@ -135,6 +140,7 @@ internal sealed partial class AntonRaidBattle
                         PreyArea = landing?.Arrival.FromArea };
                 if (!battle.ReserveFiendwarEncounter(run)) return null;
                 if (!battle.dungeonRuns.TryAdd(run.Id, run)) return null;
+                if (battle.Kind == RaidKind.Fiendwar) battle.BindFiendwarPendingLocked(run);
                 return new(battle, run, landing, replacing);
             }
         }
@@ -177,6 +183,7 @@ internal sealed partial class AntonRaidBattle
                 if (finished) return;
                 finished = true;
                 if (battle.dungeonRuns.TryGetValue(run.Id, out var current) && ReferenceEquals(current, run)) { battle.dungeonRuns.Remove(run.Id); battle.fiendwarEncounters.Remove(run.Id); }
+                run.AreaPending?.Cancel();
                 ReleasedChange = battle.CommitPendingTransition();
             }
         }
@@ -344,6 +351,12 @@ internal sealed partial class AntonRaidBattle
                     candidate = candidate with { LukeEnergySignals = candidate.LukeEnergySignals.SetItem(symbol, 0) };
         if (ReferenceEquals(before, candidate)) return;
         candidate = ReconcileLukeRoutes(candidate);
+        // Project只计算；SQL调用方已成功COMMIT后才到达此不可拒绝安装边界。
+        if (Kind == RaidKind.Fiendwar && candidate.Fiendwar is { } incoming)
+        {
+            CaptureFiendwarIncomingLocked(before.Fiendwar, incoming);
+            CaptureFiendwarFailuresLocked(candidate);
+        }
         if (Kind == RaidKind.Anton && antonRewards is not null && (candidate.State == AntonRaidBattleState.Reward || candidate.PhaseExpired))
         {
             pendingTransition = candidate;
@@ -366,10 +379,12 @@ internal sealed partial class AntonRaidBattle
                 TimerSequence = candidate.TimerSequence, PreyExpelledRuns = candidate.PreyExpelledRuns, Revision = before.Revision + 1 };
             if (Kind == RaidKind.Fiendwar)
                 current = candidate with { State = before.State, Revision = before.Revision + 1 };
+            if (Kind == RaidKind.Fiendwar) ReconcileFiendwarPendingLocked();
             ScheduleLukeClockLocked();
             return;
         }
         current = candidate with { Revision = before.Revision + 1 };
+        if (Kind == RaidKind.Fiendwar) ReconcileFiendwarPendingLocked();
         ScheduleLukeClockLocked();
     }
 
@@ -384,7 +399,8 @@ internal sealed partial class AntonRaidBattle
         if (Kind == RaidKind.Fiendwar)
             current = current with { FiendwarPositions = before.FiendwarPositions, Fiendwar = before.Fiendwar,
                 FiendwarExpiredRuns = before.FiendwarExpiredRuns, FiendwarBridgeReturns = before.FiendwarBridgeReturns,
-                FiendwarDungeonTimers = before.FiendwarDungeonTimers };
+                FiendwarDungeonTimers = before.FiendwarDungeonTimers,
+                FiendwarFailureCounts = before.FiendwarFailureCounts, FiendwarRecoveryEnds = before.FiendwarRecoveryEnds };
         pendingTransition = null;
         // 终局桥返回可能晚于电影时钟到期：时钟回调会先被 pendingTransition 门禁挡住，
         // 最后一名成员返回后必须立即补做同一次到期检查，否则只会发601/1523=3而没有翻牌页。
@@ -399,17 +415,25 @@ internal sealed partial class AntonRaidBattle
         return new(before, current);
     }
 
-    internal AntonRaidBattleChange? ReleaseDungeon(RaidActor actor, Guid run)
+    internal AntonRaidBattleChange? ReleaseDungeon(RaidActor actor, Guid run, bool fiendwarFailure = true)
     {
-        lock (gate) return ReleaseDungeonActor(actor, run);
+        lock (gate) return ReleaseDungeonActor(actor, run, fiendwarFailure);
     }
 
-    AntonRaidBattleChange? ReleaseDungeonActor(RaidActor actor, Guid? expectedRun)
+    AntonRaidBattleChange? ReleaseDungeonActor(RaidActor actor, Guid? expectedRun, bool fiendwarFailure = true,
+        bool allowExistingFailure = false)
     {
         var before = current;
         foreach (var run in dungeonRuns.Values.Where(run => (expectedRun is null || run.Id == expectedRun) && run.Active.Contains(actor)).ToArray())
         {
             RecordPreyMemberRetry(actor, run);
+            if (Kind == RaidKind.Fiendwar && fiendwarFailure && actor.IsCurrent && run.Active.Count(row => row.IsCurrent) == 1)
+                FailFiendwarRunLocked(run, lukeClock.GetUtcNow());
+            // 普通断线只能消费此前已冻结的真实失败；KeyRecovery/Saved等明确免罚出口不启用此能力。
+            if (Kind == RaidKind.Fiendwar && actor.IsCurrent && !TerminalRequested(current) &&
+                (fiendwarFailure || allowExistingFailure && run.FiendwarFailureAt is not null && current.FiendwarExpiredRuns.Contains(run.Id)))
+                RecordFiendwarFailureLocked(run, [actor], run.FiendwarFailureAt ??
+                    run.FiendwarDepartureTimes.GetValueOrDefault(actor.Character, lukeClock.GetUtcNow()));
             // 最后成员正式退出且未清图才是GiveUp；旧目标代/已结束阶段不执行新业务。
             if (Kind == RaidKind.Luke && run.Active.Count == 1 && run.Installed && !run.Cleared && pendingTransition is null && CurrentObjective(run))
                 CommitBattleCandidate(current, Evaluate(RevertLukeFacilityReports(run), null, null, null,
@@ -423,12 +447,14 @@ internal sealed partial class AntonRaidBattle
                 Enumerable.Range(1, 16).Any(slot => current.Symbols[$"[area_{slot}]"] == run.Dungeon))
                 CommitBattleCandidate(current, RemovePreyArea(DamagePreyShip(current, PreyHeader("[single defence fail]")), checked((int)run.Dungeon)));
             run.Active.Remove(actor);
+            if (Kind == RaidKind.Fiendwar) ReleaseFiendwarPendingMemberLocked(run, actor);
             // 已清图Luke保留最后已知目标形状，余下成员继续显示终态0；最后一人退出即移除Run。
             if (Kind != RaidKind.Luke || !run.Cleared && LukeMonitorTargets(run).IsEmpty) run.Hp = null;
             current = current with { Revision = checked(current.Revision + 1) };
             if (Kind == RaidKind.Anton) entries.Remove((run.Id, actor.Character));
             if (run.Active.Count == 0)
             {
+                run.AreaPending?.Cancel();
                 if (fiendwarEncounters.TryGetValue(run.Id, out var encounter) && current.FiendwarDungeonTimers.ContainsKey(encounter.Area))
                     current = current with { FiendwarDungeonTimers = current.FiendwarDungeonTimers.Remove(encounter.Area), Revision = current.Revision + 1 };
                 dungeonRuns.Remove(run.Id); fiendwarEncounters.Remove(run.Id); fiendwarBossReports.Remove(run.Id);

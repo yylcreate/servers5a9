@@ -3,22 +3,27 @@ using DfoServer.Game.Dungeons;
 using DfoServer.Game.Raids;
 using DfoServer.Infrastructure;
 using DfoServer.Network.Protocol;
+using DfoServer.GameWorld.Dungeons;
 
 namespace DfoServer.Network.Projection;
 
 // 本连接一个退场执行器和一个待办槽；不拥有阶段时钟，不发未知失败状态或伪造死亡。
 internal sealed class LukePhaseExitProjection(GameConnectionContext context, PartyDungeonService dungeons, TownProjection town, ServerLog log, ILukeRaidLifecycleStore? lifecycle,
-    AntonRaidStart? raidStart = null) : IAsyncDisposable
+    AntonRaidStart? raidStart = null, DungeonRoomCatalog? rooms = null) : IAsyncDisposable
 {
     readonly object gate = new();
     readonly CancellationTokenSource stop = CancellationTokenSource.CreateLinkedTokenSource(context.Stop);
     Task pending = Task.CompletedTask;
-    enum ExitReason { PhaseExpired, Energy, Encounter, PhaseCompleted }
-    sealed record ExitRequest(AntonRaidBattleView View, RaidActor Actor, Guid? Run, ExitReason Reason);
-    (Guid Instance, int Phase, Guid? Run, ExitReason Reason)? scheduled;
+    enum ExitReason { PhaseExpired, Energy, Encounter, PhaseCompleted, FiendwarTakeover, FiendwarTakeoverFailure }
+    sealed record ExitRequest(AntonRaidBattleView View, RaidActor Actor, Guid? Run, ExitReason Reason,
+        AntonRaidBattle.FiendwarTakeover? Transfer = null);
+    (Guid Instance, int Phase, Guid? Run, ExitReason Reason, Guid? Transfer)? scheduled;
     ExitRequest? requested;
+    ExitRequest? executing;
     bool running;
     bool disposed;
+    AntonRaidBattle.FiendwarTakeover? activeTakeover;
+    AntonRaidBattle.FiendwarTakeover? declinedTakeover;
     internal Task Completion { get { lock (gate) return pending; } }
 
     internal bool ReturnPending(Guid instance)
@@ -27,6 +32,13 @@ internal sealed class LukePhaseExitProjection(GameConnectionContext context, Par
     internal void Notice(AntonRaidBattleView view, RaidActor actor)
     {
         var battle = context.Session.CurrentRaidBattle(actor);
+        if (!view.PhaseExpired && battle?.CaptureFiendwarTakeover(actor) is { } transfer)
+        {
+            var party = context.Session.CurrentParty?.Invoke();
+            if (party?.Members.Any(member => member.Slot == party.Leader && ReferenceEquals(member.Actor.Session, context.Session)) == true)
+                QueueFiendwarTakeover(view, actor, transfer, failed: false);
+            return;
+        }
         var reason = view.PhaseExpired ? ExitReason.PhaseExpired : ExitReason.Energy;
         Guid? run = view.PhaseExpired ? null : battle?.LukeEnergyReturnRun(actor);
         if (view.PhaseExpired && battle is { Kind: RaidKind.Prey, PreyGuide: false })
@@ -52,13 +64,39 @@ internal sealed class LukePhaseExitProjection(GameConnectionContext context, Par
         if (!view.PhaseExpired && run is null && reason is not (ExitReason.PhaseCompleted or ExitReason.Encounter)) return;
         lock (gate)
         {
-            var identity = (view.Instance, view.Phase, run, reason);
+            var identity = (view.Instance, view.Phase, run, reason, (Guid?)null);
+            if (requested?.Transfer is not null && !view.PhaseExpired) return;
             if (disposed || scheduled == identity || view.PhaseExpired && battle is { Kind: RaidKind.Prey, PreyGuide: false } &&
                 scheduled is { } previous && previous.Instance == view.Instance && previous.Phase == view.Phase &&
                 previous.Reason == ExitReason.PhaseExpired) return;
             scheduled = identity;
             requested = new(view, actor, run, reason);
             if (!running) { running = true; pending = DrainAsync(); }
+        }
+    }
+
+    internal bool TryQueueFiendwarTakeoverFailure(AntonRaidBattle.FiendwarTakeover transfer)
+    {
+        var actor = transfer.Pending.Members.FirstOrDefault(row => ReferenceEquals(row.Actor.Session, context.Session))?.Actor;
+        return actor is not null && QueueFiendwarTakeover(transfer.Pending.Battle.View, actor, transfer, failed: true);
+    }
+
+    bool QueueFiendwarTakeover(AntonRaidBattleView view, RaidActor actor, AntonRaidBattle.FiendwarTakeover transfer, bool failed)
+    {
+        var reason = failed ? ExitReason.FiendwarTakeoverFailure : ExitReason.FiendwarTakeover;
+        lock (gate)
+        {
+            var identity = (view.Instance, view.Phase, transfer.SourceRun, reason, (Guid?)transfer.Id);
+            if (ReferenceEquals(declinedTakeover, transfer) || disposed || stop.IsCancellationRequested || context.Stop.IsCancellationRequested ||
+                requested?.Reason == ExitReason.PhaseExpired) return false;
+            // scheduled只是历史去重水位；只有确有待办或正在执行的同一任务才算接收成功。
+            if (requested is { } queued && queued.Transfer == transfer && queued.Reason == reason ||
+                running && executing is { } active && active.Transfer == transfer && active.Reason == reason) return true;
+            scheduled = identity;
+            activeTakeover = transfer;
+            requested = new(view, actor, transfer.SourceRun, reason, transfer);
+            if (!running) { running = true; pending = DrainAsync(); }
+            return true;
         }
     }
 
@@ -74,11 +112,18 @@ internal sealed class LukePhaseExitProjection(GameConnectionContext context, Par
                 if (disposed || requested is null) { running = false; return; }
                 request = requested;
                 requested = null;
+                executing = request;
             }
-            await ExitAsync(request);
+            try { await ExitAsync(request); }
+            catch
+            {
+                lock (gate) { executing = null; running = false; }
+                throw;
+            }
             bool finished;
             lock (gate)
             {
+                executing = null;
                 finished = requested is null;
                 if (finished) running = false;
             }
@@ -96,11 +141,17 @@ internal sealed class LukePhaseExitProjection(GameConnectionContext context, Par
 
     async Task ExitAsync(ExitRequest request)
     {
-        var (view, actor, run, exitReason) = request;
+        if (request.Transfer is { } transfer)
+        {
+            await TakeoverAsync(transfer, request.Reason == ExitReason.FiendwarTakeoverFailure);
+            return;
+        }
+        var (view, actor, run, exitReason, _) = request;
         string reason = exitReason switch { ExitReason.PhaseCompleted => "completed", ExitReason.Encounter => "encounter",
             ExitReason.Energy => "energy", _ => "phase" };
         int failures = 0;
         bool returnCommitted = false;
+        bool fiendwarDefeat = false;
         AntonRaidBattle? originalBattle = null;
         string prefix = "luke";
         if (exitReason == ExitReason.PhaseExpired)
@@ -207,6 +258,18 @@ internal sealed class LukePhaseExitProjection(GameConnectionContext context, Par
                     // 回调只能退出捕获的原Run；选图或候战时排入的回调不能退出后来安装的新图。
                     if (run is { } expected ? instance.Id != expected : exitReason == ExitReason.PhaseCompleted) return;
                     using var peers = await PartyDungeonProjection.AcquirePeersAsync(context, instance.Members, stop.Token);
+                    if (exitReason == ExitReason.Encounter && originalBattle is { Kind: RaidKind.Fiendwar } fiendwar &&
+                        ReferenceEquals(context.Session.CurrentRaidBattle(actor), fiendwar) &&
+                        fiendwar.CanReturnFiendwarDefeat(actor, instance.Id))
+                    {
+                        fiendwarDefeat = true;
+                        var notices = dungeons.ReturnFiendwarDefeat(context.Session, instance);
+                        if (notices.Length == 0) throw new InvalidOperationException("漩涡战败原全员退场资格已变化");
+                        returnCommitted = true;
+                        await PartyDungeonProjection.PublishAsync(notices);
+                        log.Write("fiendwar_defeat_return", new { Connection = context.Id, view.Instance, Run = instance.Id, Members = notices.Length });
+                        return;
+                    }
                     var departure = dungeons.Depart(context.Session);
                     if (departure.Error != 0)
                     {
@@ -229,6 +292,11 @@ internal sealed class LukePhaseExitProjection(GameConnectionContext context, Par
                 }
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested || context.Stop.IsCancellationRequested) { return; }
+            catch (DbException error) when (!returnCommitted && fiendwarDefeat && failures < 2)
+            {
+                failures++;
+                log.Write("fiendwar_defeat_return_retry", new { Connection = context.Id, view.Instance, Run = run, Attempts = failures, Error = error.GetType().Name });
+            }
             catch (Exception error) when (!returnCommitted && lifecycle?.IsRetryable(error) == true)
             {
                 failures++;
@@ -304,13 +372,114 @@ internal sealed class LukePhaseExitProjection(GameConnectionContext context, Par
         }
     }
 
+    async Task TakeoverAsync(AntonRaidBattle.FiendwarTakeover transfer, bool failure)
+    {
+        try
+        {
+            if (failure) { await RestoreSourceAsync(); return; }
+            HashSet<ushort>? excluded;
+            using (var gates = await DispatchGateScope.EnterAsync(context, stop.Token))
+            using (var peers = await PartyDungeonProjection.AcquirePeersAsync(context,
+                context.Session.CurrentParty?.Invoke()?.Members ?? [], stop.Token))
+                excluded = dungeons.RetireFiendwarTakeover(context.Session, transfer);
+            if (excluded is null) throw new InvalidOperationException("接管原全员身份或未决事务不允许退休");
+            // 全部旧Offer/Grant已撤guard；不持任何全员门禁等待在途帧与各连接准确Cancel写成。
+            var cancelled = await Task.WhenAll(transfer.Pending.Members.Select(row =>
+                row.Actor.Session.FiendwarTakeoverCancelArrived?.Invoke(transfer) ?? Task.FromResult(false)));
+            if (cancelled.Any(value => !value)) throw new IOException("接管旧对象键批次取消未确认写出");
+            using (var gates = await DispatchGateScope.EnterAsync(context, stop.Token))
+            using (var peers = await PartyDungeonProjection.AcquirePeersAsync(context,
+                context.Session.CurrentParty?.Invoke()?.Members ?? [], stop.Token))
+            {
+                var prepared = rooms is null ? null : dungeons.PrepareFiendwarTakeover(context.Session, transfer, rooms, excluded);
+                if (prepared is null) throw new InvalidOperationException("接管新资源准备或原全员资格变化");
+                var offers = context.Session.FiendwarKeyOffers(prepared);
+                if (offers.Length != prepared.Prepared.Count) { prepared.Dispose(); throw new InvalidOperationException("接管入场对象键身份失效"); }
+                for (int index = 0; index < offers.Length; index++)
+                    if (prepared.Prepared[index].Member.Actor.Session.FiendwarKeyLeaseArrived is { } publish) await publish(offers[index]);
+                    else throw new IOException("接管成员发送通道已失效");
+            }
+            log.Write("fiendwar_takeover_prepared", new { Connection = context.Id, Transition = transfer.Id,
+                transfer.SourceRun, transfer.Target.Area, transfer.Target.EnemySerial, transfer.Target.MonsterSerial,
+                transfer.Target.MazeOrdinal, ExcludedKeys = excluded.Count });
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+            AntonRaidBattle.DispatchFiendwarTakeoverFailure(transfer);
+        }
+        catch (Exception error) when (error is IOException or InvalidOperationException or DbException)
+        {
+            log.Write("fiendwar_takeover_failed", new { Connection = context.Id, Transition = transfer.Id, Error = error.GetType().Name });
+            await RestoreSourceAsync();
+        }
+
+        async Task RestoreSourceAsync()
+        {
+            List<PartyDungeonNotice> notices = [];
+            bool relinquish = false;
+            try
+            {
+                using (var gates = await DispatchGateScope.EnterAsync(context, stop.Token))
+                {
+                    if (transfer.Stage is AntonRaidBattle.FiendwarTakeoverStage.Installed or AntonRaidBattle.FiendwarTakeoverStage.Failed) return;
+                    var party = context.Session.CurrentParty?.Invoke();
+                    if (!transfer.Pending.Members.Any(row => row.Actor.IsCurrent && ReferenceEquals(row.Actor.Session, context.Session)) ||
+                        party is null || !party.Members.Any(member => ReferenceEquals(member.Actor.Session, context.Session)))
+                        relinquish = true;
+                    else
+                    {
+                        using var peers = await PartyDungeonProjection.AcquirePeersAsync(context, party.Members, stop.Token);
+                        var members = party.Members.Where(member => transfer.Pending.Members.Any(row =>
+                            row.Actor.IsCurrent && ReferenceEquals(row.Actor.Session, member.Actor.Session))).ToArray();
+                        foreach (var member in members)
+                            if (!member.Actor.Session.AbortFiendwarTakeover(transfer))
+                            {
+                                // 未决提交不能被失败收尾丢弃；原source仍保留，断线由下个原存活成员接管收尾。
+                                log.Write("fiendwar_takeover_restore_deferred", new { Connection = context.Id, Transition = transfer.Id,
+                                    Character = member.Actor.Character.Id, Reason = "pending-operation-or-source-changed" });
+                                context.Disconnect();
+                                return;
+                            }
+                        transfer.Pending.Battle.RetireFiendwarTakeover(transfer, abort: true);
+                        transfer.Pending.Cancel(notifyMembers: false);
+                        foreach (var member in members)
+                        {
+                            var returned = member.Actor.Session.FailFiendwarTakeover(transfer) ??
+                                throw new InvalidOperationException("接管原source退场未完成，不能提前标记失败终态");
+                            notices.Add(new(PartyDungeonNoticeKind.ResultReturn, member, party.Members, Travel: returned));
+                        }
+                        transfer.Stage = AntonRaidBattle.FiendwarTakeoverStage.Failed;
+                    }
+                }
+            }
+            catch (InvalidOperationException) when (!context.Owner.IsCurrent)
+            {
+                // 等待命令门禁时原owner也可能被接管；EnterAsync已释放取得的门禁。
+                relinquish = true;
+            }
+            if (relinquish)
+            {
+                // 命令7可在接受后撤掉原actor；先释放全部业务门禁，再有界拒收并交原名册下一人。
+                lock (gate) declinedTakeover = transfer;
+                AntonRaidBattle.DispatchFiendwarTakeoverFailure(transfer);
+                return;
+            }
+            await PartyDungeonProjection.PublishAsync(notices);
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
         Task task; bool cancel;
         lock (gate) { cancel = !disposed; disposed = true; task = pending; }
         try
         {
-            if (cancel) await stop.CancelAsync();
+            if (cancel)
+            {
+                if (activeTakeover is { Stage: not AntonRaidBattle.FiendwarTakeoverStage.Installed } transfer)
+                    AntonRaidBattle.DispatchFiendwarTakeoverFailure(transfer);
+                await stop.CancelAsync();
+            }
             await task;
         }
         finally { if (cancel) stop.Dispose(); }

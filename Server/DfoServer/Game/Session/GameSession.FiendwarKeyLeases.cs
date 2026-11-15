@@ -39,6 +39,8 @@ internal sealed partial class GameSession
     // 在本人owner内只失效共享标记和本人准备；不升级到其他成员owner。
     void InvalidateFiendwarKeyPreparation(bool preserveScene = false)
     {
+        if (!preserveScene && fiendwarKeyEntry is not { Completing: true } && formalDungeon is null)
+            CancelFiendwarAreaPending();
         if (fiendwarKeyEntry is { Completing: false } pending)
         {
             pending.Cancel();
@@ -53,7 +55,7 @@ internal sealed partial class GameSession
     internal bool CanHoldFiendwarKeys(PartyDungeonPreparation token) => owner.Execute(() =>
         ReferenceEquals(partyPreparation, token) && preparedPartyDungeon is { } prepared &&
         ReferenceEquals(Selected, token.Expected) && SelectionEpoch == prepared.SelectionEpoch && Ready &&
-        Phase == SessionPhase.MapSelect && prepared.Dungeon.Entry.RaidEntry?.Kind == RaidKind.Fiendwar &&
+        (Phase == SessionPhase.MapSelect || CanReserveFiendwarTakeover(prepared)) && prepared.Dungeon.Entry.RaidEntry?.Kind == RaidKind.Fiendwar &&
         CanInstallRaidDungeon(prepared.Dungeon.Entry));
 
     internal void HoldFiendwarKeys(FiendwarEntryPreparation pending, PartyDungeonPreparation token) => owner.Execute(() =>
@@ -99,7 +101,11 @@ internal sealed partial class GameSession
             ushort character = own.Member.Actor.Character.Id;
             if (request.Kind == FiendwarKeyLeaseKind.Cancel)
             {
-                if (pending.Keys.CancelBatch(character, request)) pending.Cancel();
+                if (pending.Keys.CancelBatch(character, request))
+                {
+                    pending.Cancel();
+                    foreach (var row in pending.Prepared) row.Member.Actor.Session.CancelFiendwarPendingPreparation(pending);
+                }
                 return null;
             }
             if (request.Kind == FiendwarKeyLeaseKind.Ready)
@@ -152,9 +158,10 @@ internal sealed partial class GameSession
         Selected is { } character ? keys.Offer(character.Id, scene, FiendwarKeyNow) : null);
 
     internal bool CanPublishFiendwarKeyMessage(FiendwarKeyLeaseMessage message) => owner.Execute(() => Ready && Selected is { } character &&
+        !IsRetiredFiendwarKeyRun(message.Scene.Run) &&
         (message.Kind == FiendwarKeyLeaseKind.Cancel ||
             fiendwarKeyEntry is { Active: true } pending && pending.Keys.MatchesBatch(character.Id, message) ||
-            formalDungeon?.Run.FiendwarObjectKeys is { } keys && keys.MatchesBatch(character.Id, message)));
+            formalDungeon is { Run.Phase: not SinglePlayerDungeonPhase.Returned, Run.FiendwarObjectKeys: { } keys } && keys.MatchesBatch(character.Id, message)));
 
     // 调用方已持队伍/全员命令门禁；instance.Execute在原全组owner边界内复核当前场景。
     internal FiendwarKeyLeaseMessage? ReportLiveFiendwarKeys(PartyDungeonInstance instance, FormalDungeonReceipt receipt,

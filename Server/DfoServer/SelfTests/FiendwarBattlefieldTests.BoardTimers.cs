@@ -22,9 +22,46 @@ internal static partial class FiendwarBattlefieldTests
             new(FiendwarOp.SetTimer, 9, 150, "move_enemy"),
             new(FiendwarOp.SetTimer, 14, 300, "top_create_enemy")] }) };
         await BoardTimerReplayAsync(script);
+        await BoardGradeUpdateAsync(script);
         await BoardTimerWriteAsync(script, 1526, 0);
         foreach (int outcome in new[] { 0, 1, 2 })
             await BoardTimerWriteAsync(script, 1527, outcome);
+    }
+
+    static async Task BoardGradeUpdateAsync(FiendwarScript script)
+    {
+        var battle = BoardBattle(script);
+        using var owner = new AccountOwners().Acquire("fiendwar-board-grade", () => { });
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var stream = new MemoryStream();
+        var frames = new List<(ushort Opcode, byte[] Body)>();
+        await using var sender = new GameConnectionSender(owner, stream, stop, 0,
+            (_, opcode, _, body, _) => frames.Add((opcode, body.ToArray())));
+        var context = BoardContext(owner, sender, stream, stop);
+        await Post();
+        var timers = context.FiendwarTimers;
+        foreach (int grade in new[] { 1, 2, 3 })
+        {
+            frames.Clear();
+            var field = battle.View.Fiendwar!;
+            SetFiendwarState(battle, field with { Areas = field.Areas.SetItem(14, field.Areas[14] with {
+                Enemy = field.Areas[14].Enemy!.Value with { Grade = grade } }) });
+            await Post();
+            var packet = frames.Single(frame => frame.Opcode == 1527).Body;
+            var rows = Enumerable.Range(0, packet[0]).Select(index => packet.AsSpan(1 + index * 14, 14).ToArray()).ToArray();
+            That(rows.All(row => BinaryPrimitives.ReadUInt32LittleEndian(row.AsSpan(6)) == 1) &&
+                BinaryPrimitives.ReadUInt32LittleEndian(rows.Single(row => row[0] == 14).AsSpan(10)) == (uint)(grade + 1),
+                "纯Grade变化仅op1更新，RawFlags2/3/4按已证帧显示LV1/2/3");
+            That(context.FiendwarEnemies[14].Grade == grade && context.FiendwarEnemies[14].Kind == 0 &&
+                timers.Count == context.FiendwarTimers.Count && timers.All(row => context.FiendwarTimers[row.Key] == row.Value) &&
+                frames.Where(frame => frame.Opcode == 1528).All(frame => frame.Body[0] == 0),
+                "隐藏问号保留正确Grade，纯升级不删除敌军、不清原推进timer及End");
+        }
+        async Task Post()
+        {
+            RaidCombatProjection.PostFiendwarSnapshot(context, battle, battle.View, () => true);
+            await sender.DrainAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        }
     }
 
     static async Task BoardTimerReplayAsync(FiendwarScript script)

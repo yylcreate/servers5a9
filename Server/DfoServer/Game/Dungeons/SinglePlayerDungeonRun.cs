@@ -334,8 +334,8 @@ internal sealed partial class SinglePlayerDungeonRun
         DungeonMonsterAiSettings? monsterAi, DungeonMonsterAiRooms? sharedMonsterAi)
     {
         BattleLevels = sharedBattleLevels ?? new(battleLevels);
-        MonsterAiRooms = sharedMonsterAi ?? new(monsterAi, (entry.FiendwarScale?.HpPercent ?? 100) / 100f,
-            (entry.FiendwarScale?.AttackPercent ?? 100) / 100f);
+        MonsterAiRooms = sharedMonsterAi ?? new(monsterAi, entry.FiendwarScale?.HpMultiplier ?? 1,
+            (entry.FiendwarScale?.AttackPercent ?? 100) / 100f, entry.FiendwarScale?.GradeMultiplier ?? 1);
         scriptedTransitLayer = ResolveScriptedTransitLayer(entry.PartyRoute ?? entry, route);
         if (scriptedTransitLayer is not null)
             entry = entry with { TerminalLayerMap = null, TerminalLayerQuestId = 0,
