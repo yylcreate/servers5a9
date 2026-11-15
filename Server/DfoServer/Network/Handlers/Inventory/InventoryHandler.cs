@@ -65,9 +65,15 @@ internal sealed partial class InventoryHandler(InventoryService inventory, Inven
             request.Destination is { List: InventoryListType.Equipment, Index: 32 } ||
             request.Destination.List == InventoryListType.GuildMedal &&
             request.Source is { List: InventoryListType.Equipment, Index: 32 };
+        // 护石穿脱按整个容器46静默，连同随父护石返还的符文与已装孔清空一起同步。
+        bool suppressTalismanNotice = request.Source.List == InventoryListType.Talisman &&
+            request.Destination is { List: InventoryListType.Equipment, Index: 34 or 35 } ||
+            request.Destination.List == InventoryListType.Talisman &&
+            request.Source is { List: InventoryListType.Equipment, Index: 34 or 35 };
         InventoryListType? suppressMoveNoticeList = suppressMainNotice ? InventoryListType.Main :
             suppressAvatarNotice ? InventoryListType.Avatar : suppressPetNotice ? InventoryListType.Pet :
-            suppressMedalNotice ? InventoryListType.GuildMedal : null;
+            suppressMedalNotice ? InventoryListType.GuildMedal :
+            suppressTalismanNotice ? InventoryListType.Talisman : null;
         await projection.RefreshAsync(context, result, acknowledgedSlots, silentMoveList: silentMoveList,
             suppressMoveNoticeList: suppressMoveNoticeList);
         return CommandResult.Handled;
