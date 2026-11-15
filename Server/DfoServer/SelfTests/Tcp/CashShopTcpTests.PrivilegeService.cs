@@ -33,6 +33,8 @@ internal static partial class CashShopTcpTests
         BinaryPrimitives.WriteInt32LittleEndian(buy.AsSpan(7), product.CommodityId);
         using (var peer = Open(fixture))
         {
+            That(U32(peer.PrivilegeSelectionRoster, 0) == 0 && U32(peer.PrivilegeSelectionRoster, 4) == 2,
+                "首次选角未购买状态准确，不误挂专属边框");
             peer.Select();
             That(U32(peer.PrivilegeServiceInformation, 0) == 2, "未购买角色选角恢复原生无特权状态");
             peer.Send(64, buy);
@@ -58,6 +60,8 @@ internal static partial class CashShopTcpTests
         }
         using (var peer = Open(fixture))
         {
+            That(U32(peer.PrivilegeSelectionRoster, 0) == 0 && U32(peer.PrivilegeSelectionRoster, 4) == 0,
+                "已购角色首次登录未选角前已收到有效资格，无需先入城再小退");
             peer.Select();
             That(peer.PrivilegeServiceInformation[8] == 1 && U32(peer.PrivilegeServiceInformation, 9) == 1 &&
                 fixture.Query("SELECT login_days,daily_claim_day>0 FROM character_privilege_service") is [[1L, 1L]],

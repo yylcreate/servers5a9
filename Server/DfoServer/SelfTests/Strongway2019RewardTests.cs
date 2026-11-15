@@ -25,6 +25,7 @@ internal static partial class Strongway2019RewardTests
         PeriodBoundaries();
         MigrationAndSchema();
         DirectDeliveryMigration();
+        EventClaims();
         Console.WriteLine($"PASS {Count - before} 首期强者之路真实终点、账号奖励额度、邮件原子提交与回放断言");
     }
 
@@ -237,7 +238,7 @@ internal static partial class Strongway2019RewardTests
             "迁移失败回滚此前五表约束与版本，完整资产不变");
         fixture.Sql("ALTER TABLE guild_dungeon_reward_receipts DROP COLUMN unknown");
         var upgraded = new CharacterRepository(fixture.Path, rewardItems: fixture.Items);
-        That(fixture.Scalar("PRAGMA user_version") is 214L && tables.All(table =>
+        That(fixture.Scalar("PRAGMA user_version") is long currentVersion && currentVersion == SqliteMigrations.CurrentVersion && tables.All(table =>
             fixture.Scalar("SELECT instr(sql,'mail_id>=0') FROM sqlite_schema WHERE name='" + table + "'") is long position && position > 0) &&
             fixture.Scalar("SELECT mail_id FROM account_strongway2019_rewards") is 7L &&
             JsonSerializer.Serialize(upgraded.LoadCharacter(fixture.Owner, fixture.First.Slot)) == assets,
@@ -246,9 +247,9 @@ internal static partial class Strongway2019RewardTests
         That(upgraded.CommitStrongway2019Reward(fixture.Owner, plan) is { Duplicate: true, MailId: 7 } &&
             JsonSerializer.Serialize(upgraded.LoadCharacter(fixture.Owner, fixture.First.Slot)) == assets,
             "重开与历史奖励重放均不再次入包");
-        fixture.Sql("PRAGMA user_version=215");
+        fixture.Sql("PRAGMA user_version=216");
         Reject<InvalidDataException>(() => new CharacterRepository(fixture.Path), "拒绝未来版本，不反向改库");
-        That(fixture.Scalar("PRAGMA user_version") is 215L, "未来版本拒绝保留原版本");
+        That(fixture.Scalar("PRAGMA user_version") is 216L, "未来版本拒绝保留原版本");
     }
 
     sealed class Fixture : IDisposable
@@ -289,12 +290,12 @@ internal static partial class Strongway2019RewardTests
             return plan with { Fact = run.ClearFact, Identity = run.ClearFact!.Identity };
         }
 
-        public Strongway2019RewardPlan Match(ushort slot, DateTimeOffset at, bool victory = true, bool exit = false)
+        public Strongway2019RewardPlan Match(ushort slot, DateTimeOffset at, bool victory = true, bool exit = false, bool single = false)
         {
             var (plan, authority, monster) = Start(slot, 5360, 490012737, at);
             var fillers = Enumerable.Range(100, 7).Select(id => Strongway2019CompetitionTests.CreateRewardRun(checked((ushort)id), Guid.NewGuid(), 1)).ToArray();
-            SinglePlayerDungeonRun[] first = [plan.Run, .. fillers.Take(3)];
-            SinglePlayerDungeonRun[] second = fillers.Skip(3).ToArray();
+            SinglePlayerDungeonRun[] first = single ? [plan.Run] : [plan.Run, .. fillers.Take(3)];
+            SinglePlayerDungeonRun[] second = single ? fillers.Skip(3).Take(1).ToArray() : fillers.Skip(3).ToArray();
             var competition = new Strongway2019Competition(Guid.NewGuid(), first, second,
                 Strongway2019CompetitionTests.Catalog(30, 10_000), TimeSpan.FromSeconds(600));
             competition.ConfirmOpening(plan.Run, plan.Run.Scene.Identity, 3);

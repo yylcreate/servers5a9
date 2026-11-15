@@ -48,6 +48,7 @@ internal sealed partial class TcpPeer : IDisposable
     public byte[] Roster { get; private set; } = [];
     public byte[] LoginEndpoint { get; private set; } = [];
     public WirePacket[] InitialAccountMaterialLists { get; private set; } = [];
+    public byte[] StrongwayEventState { get; private set; } = [];
     public byte[] StrongwayHistory { get; private set; } = [];
     public byte[] StrongwayAccountRewards { get; private set; } = [];
     public byte[] StrongwayNpcDisplay { get; private set; } = [];
@@ -196,6 +197,8 @@ internal sealed partial class TcpPeer : IDisposable
             digest ??= account == "10000" ? "e10adc3949ba59abbe56e057f20f883e" : NativeLoginWire.Digest;
             peer.Send(1, NativeLoginWire.Login(account, digest));
             peer.LoginEndpoint = peer.Expect(1, 1).Body;
+            peer.PrivilegeSelectionRoster = peer.Expect(0, 1643).Body;
+            TestCheck.That(peer.PrivilegeSelectionRoster.Length == 496, "首次登录在角色名册创建前安装完整礼遇购买状态");
             peer.Roster = peer.Expect(0, 2).Body;
             return peer;
         }
@@ -346,6 +349,13 @@ internal sealed partial class TcpPeer : IDisposable
         return packet;
     }
 
+    void ReadStrongwayEvent(WirePacket packet)
+    {
+        TestCheck.That(packet.Body.Length == 21 && packet.Body[0] == 5, "强者活动完整五档行宽");
+        for (int id = 0; id < 5; id++)
+            TestCheck.That(packet.Body[1 + id * 4] == id && packet.Body[2 + id * 4] <= 1, "强者活动槽位顺序与已领标记合法");
+        StrongwayEventState = packet.Body;
+    }
     public WirePacket Expect(byte kind, ushort opcode, byte[]? body = null)
     {
         var packet = Read();
@@ -1352,6 +1362,8 @@ internal sealed partial class TcpPeer : IDisposable
         }
         foreach (var notice in expected.Skip(afterCargo))
         {
+            if (notice == ((byte)0, (ushort)22))
+                ReadStrongwayEvent(Expect(0, 1304));
             if (notice == ((byte)0, (ushort)22) && LoginEndpoint.Length > 3 && LoginEndpoint[3] == 55)
             {
                 StrongwayHistory = Expect(0, 1491, strongwayHistory ?? new byte[16]).Body;

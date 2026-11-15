@@ -1,10 +1,16 @@
 using DfoServer.Game.Inventory.Models;
+using DfoServer.Game.Characters;
 using DfoServer.Game.PrivilegeServices;
 
 namespace DfoServer.Game.Session;
 
 internal sealed partial class GameSession
 {
+    public PrivilegeServiceSelectionSnapshot? CapturePrivilegeSelection(CharacterRosterSnapshot selection) => owner.Execute(() =>
+        CanSendRoster(selection) && repository is IPrivilegeServiceRoster roster
+            ? new PrivilegeServiceSelectionSnapshot(selection, (timeProvider ?? TimeProvider.System).GetUtcNow(),
+                roster.ReadPrivilegeServiceRoster(owner)) : null);
+
     public void InitializePrivilegeService()
     {
         var captured = owner.Execute(() => (Character: Selected, SelectionEpoch, Ready, Phase));

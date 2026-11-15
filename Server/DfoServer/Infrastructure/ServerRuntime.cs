@@ -638,6 +638,7 @@ internal static class ServerRuntime
         Strongway2019Catalog? strongwayCatalog = null;
         Strongway2019MatchingService? strongwayMatching = null;
         Strongway2019Projection? strongwayProjection = null;
+        var strongwayEvent = new Game.Strongway2019.Strongway2019EventService(repository, itemResources.Items, debugSettings, clock);
         Strongway2019Handler? strongwayHandler = null;
         Func<Game.Characters.Character, int>? strongwayAntiEvil = null;
         Game.Dungeons.PartyDungeonService? partyDungeons = null;
@@ -797,7 +798,7 @@ internal static class ServerRuntime
             strongwayAntiEvil = new Game.Characters.CharacterAntiEvil(itemResources.Items, new(pvf),
                 itemResources.RecoveryConsumables, clock, itemResources.Contracts, sets: new(pvf)).Compute;
             strongwayMatching = new(parties, strongwayCatalog, clock, serverEvents: events, completionRecovery: true);
-            var strongwayProfiles = new Strongway2019ProfileProjection(repository, strongwayCatalog.DungeonStartDelay, repository);
+            var strongwayProfiles = new Strongway2019ProfileProjection(repository, strongwayCatalog.DungeonStartDelay, repository, strongwayEvent);
             projection.Strongway2019Profile = strongwayProfiles;
             var strongwayRewards = new Strongway2019RewardProjection(itemResources.Items, repository, log, strongwayProfiles, online);
             strongwayProjection = new(strongwayRewards, strongwayMatching, clock, strongwayCatalog);
@@ -1131,6 +1132,7 @@ internal static class ServerRuntime
         if (dailyAttendance is not null) new DailyAttendanceHandler(log).Register(commands);
         new ReturningAdventurerHandler(inventoryProjection, log).Register(commands);
         if (weeklyAttendance is not null) new WeeklyAttendanceHandler().Register(commands);
+        new Strongway2019EventHandler(strongwayEvent).Register(commands);
         if (monsterMockBattle is not null) new MonsterMockBattleHandler(log).Register(commands);
         commands.Seal();
         log.Write("startup", new { Stage = "Command registration", State = "complete", Commands = commands.Count });

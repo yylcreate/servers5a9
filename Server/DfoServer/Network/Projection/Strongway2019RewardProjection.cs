@@ -87,7 +87,7 @@ internal sealed class Strongway2019RewardProjection(ItemCatalog items, IStrongwa
         foreach (var delivery in recovered.Deliveries)
             await ClearRewardProjection.PublishAsync(context, delivery, () => context.Session.IsReadyCharacter(delivery.Character.Id));
         if (!recovered.Changed && mails.IsEmpty) return;
-        if (profiles is not null) await profiles.InformationAsync(context);
+        if (profiles is not null) await profiles.InformationAsync(context, refreshEvent: true);
         if (!mails.IsEmpty && recovered.Deliveries.IsEmpty)
             context.Session.NotifyMailbox(context.Session.Selected!.Id, restoreOnTown: true);
         log.Write("strongway2019_reward_recovered", new { Connection = context.Id, Character = context.Session.Selected?.Id, MailIds = mails });
@@ -96,7 +96,7 @@ internal sealed class Strongway2019RewardProjection(ItemCatalog items, IStrongwa
     public async Task CommittedAsync(GameConnectionContext context, Strongway2019RewardReceipt receipt)
     {
         if (!context.Session.CanPublishStrongway2019Reward(receipt)) return;
-        if (profiles is not null) await profiles.InformationAsync(context, () => context.Session.CanPublishStrongway2019Reward(receipt));
+        if (profiles is not null) await profiles.InformationAsync(context, () => context.Session.CanPublishStrongway2019Reward(receipt), refreshEvent: true);
         if (!receipt.Commit.Granted) return;
         var notification = notifications.GetValue(receipt, _ => new());
         lock (notification)
