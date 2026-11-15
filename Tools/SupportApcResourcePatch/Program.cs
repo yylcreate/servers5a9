@@ -3,10 +3,16 @@ using System.Text.Json;
 using PvfLib;
 
 Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+if (args is ["prepare-nen-emperor-damage", var nenDamagePvf, var nenDamageOutput])
+{
+    using var source = PvfArchive.Open(nenDamagePvf);
+    NenEmperorDelta.WriteRepair(source, nenDamageOutput, boostDamage: true);
+    return;
+}
 if (args is ["prepare-nen-emperor-cooldowns", var cooldownPvf, var cooldownOutput])
 {
     using var source = PvfArchive.Open(cooldownPvf);
-    NenEmperorDelta.WriteCooldownRepair(source, cooldownOutput);
+    NenEmperorDelta.WriteRepair(source, cooldownOutput);
     return;
 }
 if (args is ["prepare-nen-emperor", var nenPvf, var nenOutfits, var nenEligibility, var nenOutput])
