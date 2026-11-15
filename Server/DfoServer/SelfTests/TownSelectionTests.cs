@@ -23,6 +23,7 @@ internal static class TownSelectionTests
     {
         int before = TestCheck.Count;
         Rules();
+        RoomEntryFallback();
         Selection();
         ChannelSelection();
         SelectionFailures();
@@ -48,6 +49,45 @@ internal static class TownSelectionTests
                 Phases = [portal with { Error = "stage-unavailable" }], Shifts = [new(0, 99)] },
             [(4, 0)] = Area(4, Map("npc.map", false, [], [new(200, 1, 1)]))
         }, room, street, new(0, [], []), [new(3, 0, new(0, 0, 10, 10), 10, 10)], new Dictionary<uint, uint[]> { [100] = [200] }) { NpcExits = new HashSet<uint> { 200 } };
+    }
+
+    static void RoomEntryFallback()
+    {
+        var room = new Location(38, 1, 450, 234);
+        var street = new Location(60, 1, 100, 100);
+        Link Marker(byte town, ushort x = 433, ushort y = 311) => new(new(x, y, 0, 0), town, 1, [], []);
+        TownCatalog Catalog(Link[] markers, bool isRoom = true, bool connected = true)
+        {
+            var roomMap = new TownMap("room.map", [new(new(362, 152, 155, 220), [], [])],
+                [..markers, new(new(49, 224, 34, 52), 101, 0, [], [])], isRoom, []);
+            var streetMap = new TownMap("street.map", [new(new(50, 50, 200, 200), [], [])],
+                connected ? [new(new(80, 80, 20, 20), 38, 1, [], [])] : [], false, []);
+            return new(new()
+            {
+                [(38, 1)] = new(38, 1, 1, [], [], [], room, roomMap, [], []),
+                [(60, 1)] = new(60, 1, 1, [], [], [], null, streetMap, [], [])
+            }, room, street, new(0, [], []), [], new Dictionary<uint, uint[]>());
+        }
+        var towns = Catalog([Marker(39), Marker(68)]);
+        var role = new Character(1, 0, "RoomEntry", 0, street, street) { Level = 95 };
+        var request = new AreaRequest(38, 1, 0, 0, 5, 60, 1, 0);
+        var arrived = TownTravel.Plan(role, request, towns, new HashSet<int>());
+        That(arrived.Accepted && arrived.Position == new Location(38, 1, 433, 311) &&
+            arrived.Return == new Location(60, 1, 90, 90),
+            "单向街区0,0入房复用唯一资源到达标记，并保留来源地区门口");
+        That(TownTravel.Plan(role, request with { X = 450, Y = 234 }, towns, new HashSet<int>()).Position == room,
+            "已有非零请求坐标不被固定到达标记覆盖");
+        var ownMarker = Catalog([Marker(39), Marker(60, 480, 300)]);
+        That(ownMarker.Entrance(street, room) == new Location(38, 1, 480, 300),
+            "来源地区已有专用到达标记时仍优先使用");
+        That(Catalog([Marker(39), Marker(68, 480, 300)]).Entrance(street, room) == room &&
+            Catalog([]).Entrance(street, room) == room,
+            "多个不同固定标记或完全缺标记时保留原出生点兜底，不猜落点");
+        That(Catalog([Marker(39)], isRoom: false).Entrance(street, room) == room &&
+            Catalog([Marker(39, 65000, 65000)]).Entrance(street, room) == room,
+            "普通地图及不可站的唯一标记不启用房间入口补救");
+        That(!TownTravel.Plan(role, request, Catalog([Marker(39)], connected: false), new HashSet<int>()).Accepted,
+            "房间到达标记不授予来源地图缺失的有向通行权");
     }
 
     static void Rules()
