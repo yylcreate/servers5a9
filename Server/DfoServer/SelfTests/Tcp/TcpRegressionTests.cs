@@ -631,6 +631,7 @@ internal static class TcpRegressionTests
         ("shop", ShopTcpTests.RunAsync),
         ("anton-entry-material", ShopTcpTests.RunAntonEntryMaterialAsync),
         ("cash-shop", CashShopTcpTests.RunAsync),
+        ("privilege-service", CashShopTcpTests.PrivilegeAsync),
         ("battle-pass-skill-material", async (_, _, resources) =>
         {
             global::DfoServer.BattlePassSkillMaterialTests.Run(resources);
