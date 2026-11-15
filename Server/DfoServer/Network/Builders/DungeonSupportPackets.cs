@@ -9,6 +9,16 @@ internal static class DungeonSupportPackets
     public const uint Magic = 0x31545053;
     public const int HeaderLength = 32, RowLength = 12;
 
+    public static byte[] Awakening(FormalDungeonReceipt receipt, uint serial, byte awakening, uint sequence)
+    {
+        if (awakening is not (1 or 2) || sequence == 0)
+            throw new ArgumentOutOfRangeException(nameof(awakening));
+        byte[] body = Roster(receipt with { SupportMembers = [] }, serial);
+        body[27] = awakening;
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(28), sequence);
+        return body;
+    }
+
     public static byte[] Roster(FormalDungeonReceipt receipt, uint serial)
     {
         if (serial == 0 || receipt.Entry.DungeonId == 0 || receipt.Snapshot.CurrentMap.Id <= 0 ||
@@ -48,10 +58,14 @@ internal static class DungeonSupportPackets
                 DungeonCompanion.NenEmperorId => (byte)7,
                 _ => throw new InvalidDataException("支援职业未注册")
             });
-            writer.Write((byte)0);
+            if (member.Source is { } source && (source.Character.Id == receipt.Character.Id ||
+                source.AiKind != AccountSupportCharacter.AiFor(source.Character.Job, source.Character.GrowType) ||
+                DungeonCompanion.BaseId(source.AiKind) != member.BaseId))
+                throw new InvalidDataException("账号支援来源与本局实际演员不一致");
+            writer.Write(member.Source is null ? (byte)0 : (byte)1);
             writer.Write((byte)0);
             writer.Write(member.ObjectKey);
-            writer.Write((ushort)0);
+            writer.Write(member.Source?.Character.Id ?? (ushort)0);
             writer.Write(checked((uint)member.Actor.MonsterId));
         }
         return stream.ToArray();

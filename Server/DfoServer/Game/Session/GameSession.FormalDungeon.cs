@@ -721,6 +721,19 @@ internal sealed partial class GameSession
         HelperRotationCapture? helperRotation = null, IReadOnlySet<ushort>? fiendwarExcluded = null)
     {
         if (expected.DungeonState is not { } state) return RejectFormal("resources-no-dungeon-state");
+        if (shared is null && helperRotation is null && !entry.IsTutorial && !entry.IsTrainingRoom && !entry.IsClassExperience &&
+            !entry.IsPractice && !entry.IsTournament && entry.AllowsCompanionAi)
+        {
+            var ids = debugSettings?.AccountSupports.Read(owner.Account).CharacterIds ?? [];
+            ids = [.. ids.Where(id => id != expected.Id).Take(DungeonCompanion.AvailablePartySlots(entry.PartyMemberCount))];
+            if (!ids.IsEmpty)
+            {
+                if (accountSupportSkills is null || accountSupportStats is null || accountSupportBoxes is null ||
+                    CaptureAccountSupportCharacters(ids, accountSupportSkills, accountSupportStats, accountSupportBoxes) is not { } sources)
+                    return RejectFormal("account-support-source-unavailable");
+                entry = entry with { AccountSupports = sources };
+            }
+        }
         if (items is not null) EquipmentRarityBonusPolicy.Prepare(expected, items);
         state.Validate();
         // 保留 #693 的兼容游标和溢出重试；这个数值只选择新实例编号范围，不恢复旧房间或地面对象。
@@ -791,6 +804,7 @@ internal sealed partial class GameSession
             // 物理路线及伴侣集合均取队长已冻结快照，不能用成员重新读取的开关或空集合复验同一场景。
             var participantEntry = entry with { CharacterRevision = checked(expected.Revision + 1),
                 CompanionMapRows = source.Entry.CompanionMapRows, CompanionProfiles = source.Entry.CompanionProfiles,
+                AccountSupports = source.Entry.AccountSupports,
                 DropControlCaptured = source.Entry.DropControlCaptured, DropMultipliers = source.Entry.DropMultipliers };
             var participantAuthority = new NativeDungeonCombatAuthority();
             if (!SinglePlayerDungeonRun.TryCreate(participantEntry, state.LastAttempt + 1, epoch, source.Route, participantAuthority,
@@ -842,16 +856,18 @@ internal sealed partial class GameSession
         {
             // 现场助手连续轮换仍保留旧友方APC；只接管原演员，不重发工厂创建，也不重新抽GM模板。
             // 此策略仅限无正常离场的助手轮换；原生27→28完整清理链仍需实机验证。
-            entry = entry with { CompanionMapRows = [], CompanionProfiles = helperRotation.Source.Entry.CompanionProfiles };
+            entry = entry with { CompanionMapRows = [], CompanionProfiles = helperRotation.Source.Entry.CompanionProfiles,
+                AccountSupports = helperRotation.Source.Entry.AccountSupports };
         }
         else if (!entry.IsTutorial && !entry.IsTrainingRoom && !entry.IsClassExperience && !entry.IsPractice &&
             !entry.IsTournament && entry.AllowsCompanionAi)
         {
             var support = debugSettings?.SupportConfiguration ?? SupportCompanionConfiguration.Default;
-            var companionRows = DungeonCompanion.EnabledRows(support.SelectionMask, entry.PartyMemberCount);
+            int occupied = entry.PartyMemberCount + entry.AccountSupports.Length;
+            var companionRows = DungeonCompanion.EnabledRows(support.SelectionMask, occupied);
             if (!companionRows.IsEmpty) entry = entry with { CompanionMapRows = companionRows,
                 CompanionProfiles = DungeonCompanion.FreezeProfiles(support, debugSettings?.SupportProfiles ?? SupportCompanionCatalog.Empty,
-                    draw ?? RandomNumberGenerator.GetInt32) };
+                    draw ?? RandomNumberGenerator.GetInt32, occupied) };
         }
         if (entry.IsRevisedBeast)
         {
@@ -890,7 +906,8 @@ internal sealed partial class GameSession
                         includeSpecial: !entry.IsTutorial, playerTeam: entry.PlayerTeam,
                         // 伴侣行只进起始房间：客户端会让该AIC跨房间跟随，逐房间重发会每房多出一名并卡清房。
                         companionRows: map == entry.StartMap ? entry.CompanionMapRows : [], companionProfiles: entry.CompanionProfiles,
-                        suppressCompanions: entry.IsTagSystem);
+                        suppressCompanions: entry.IsTagSystem,
+                        accountSupports: map == entry.StartMap ? entry.AccountSupports : []);
                 if (entry.ChampionPercents.IsEnabled)
                     plan = plan.WithChampionRolls(entry.ChampionPercents, entry.Difficulty, draw ?? RandomNumberGenerator.GetInt32,
                         entry.NamedMonsters);

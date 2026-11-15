@@ -173,6 +173,9 @@ internal sealed class ChatHandler(ChatService chat, InventoryProjection? invento
             return CommandResult.Handled;
         }
 
+        // 全频道本人完整1/2优先控制当前支援，不转发、不扣喇叭，也不接受其他玩家通知。
+        if (SupportAwakeningProjection.TrySend(context, send)) return CommandResult.Handled;
+
         if (send.TargetName is not null && named is not null)
         {
             if (emoticons is not null && send.Text.Contains('\x1e'))

@@ -17,6 +17,7 @@
 | `GET /api/characters/{account}/{name}/management-social`、`POST /api/characters/social` | 公会数值、名称、NPC及婚戒婚房。携角色及公会/婚姻双身份版本；婚姻取得双方离线账号 owner，同账号复用同一 owner。家具先保留到储物格，容量不足整笔拒绝 |
 | `GET /api/characters/{account}/{name}/management-appearance`、`POST /api/characters/appearance` | 幻化、武器装扮、字体插画、扩容、永久边框与表情。本地只规划候选，服务端复验真实资源、职业、已有资产与角色 revision；重置保留当前幻化，提交后重登生效 |
 | `GET /api/configurations/{monster-ai|drop-control|raid-start}` 及相应 `POST` | 携 `expectedRevision` 原子保存配置。团本人数同时回报当前生效值与保存值，明确重启生效，保留原安徒恩开关并按真实团本容量校验 |
+| `GET /api/accounts/{account}/support`、`POST /api/account-support` | 通过服务端账号支援命令读取及保存最多三个有序角色编号，携读取版本；能力和准入由支援核心校验 |
 
 技能、复制角色、冒险团、建会和直接婚姻使用各自窄 HTTP 入口，沿既有管理业务执行器；复制附源角色编号/revision，冒险团附当前版本，建会附读取时实际费用。数值留空表示保持的字段不会由工具补零覆盖。对在线 owner、过期版本、关系变化或资源不合法的拒绝均不得显示成功。
 

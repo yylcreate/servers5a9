@@ -31,24 +31,24 @@ internal static class DungeonCompanion
         _ => throw new ArgumentOutOfRangeException(nameof(id))
     };
     public static ImmutableArray<SupportCompanionProfile> FreezeProfiles(SupportCompanionConfiguration selected,
-        SupportCompanionCatalog catalog, Func<int, int> draw)
+        SupportCompanionCatalog catalog, Func<int, int> draw, int playerCount = 1)
     {
         GameDebugSettings.ValidateSupportConfiguration(selected);
         return [.. GameDebugSettings.SupportCompanionKinds(selected.SelectionMask)
+            .Take(AvailablePartySlots(playerCount))
             .Select(kind => catalog.Pick(BaseId(kind), selected.TierFor(kind), draw)).OfType<SupportCompanionProfile>()];
     }
 
+    // 支援与真人共用四个队位；准入先固定真人人数，不能只截模板而漏放基础MAP行。
+    public static int AvailablePartySlots(int playerCount) => playerCount is >= 1 and <= 4
+        ? 4 - playerCount : throw new ArgumentOutOfRangeException(nameof(playerCount));
+
     // 入图仅消费一次两组选择快照；共享实例成员沿用创建者冻结的集合。
-    public static ImmutableArray<int> EnabledRows(int mask)
+    public static ImmutableArray<int> EnabledRows(int mask, int playerCount = 1)
     {
         if (!GameDebugSettings.ValidSupportCompanions(mask)) throw new ArgumentOutOfRangeException(nameof(mask));
-        return GameDebugSettings.SupportCompanionKinds(mask).SelectMany(kind => EnabledRows(kind)).ToImmutableArray();
-    }
-
-    public static ImmutableArray<int> EnabledRows(int mask, int playerCount)
-    {
-        if (playerCount is < 1 or > 4) throw new ArgumentOutOfRangeException(nameof(playerCount));
-        return [.. EnabledRows(mask).Take(4 - playerCount)];
+        return GameDebugSettings.SupportCompanionKinds(mask).Take(AvailablePartySlots(playerCount))
+            .SelectMany(kind => EnabledRows(kind)).ToImmutableArray();
     }
 
     // 旧单选调用仍映射到同一份专用资源 ID。

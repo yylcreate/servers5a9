@@ -45,7 +45,10 @@ internal sealed partial class GameSession(ICharacterRepository repository, TownC
     DfoServer.Game.Events.EndlessAdventurePolicy? endlessAdventure = null,
     DfoServer.Game.Events.DailyAttendanceService? dailyAttendance = null,
     DfoServer.Game.MonsterMockBattle.MonsterMockBattleService? monsterMockBattle = null,
-    EpicPieceBonusDropCatalog? epicPieceBonuses = null, DungeonDropControlSettings? dropControl = null)
+    EpicPieceBonusDropCatalog? epicPieceBonuses = null, DungeonDropControlSettings? dropControl = null,
+    SkillLearningCatalog? accountSupportSkills = null, CharacterStatComputer? accountSupportStats = null,
+    CollectBoxCatalog? accountSupportBoxes = null, Game.Guild.GuildEconomyService? accountSupportGuildEconomy = null,
+    Game.Guild.GuildNpcService? accountSupportGuildNpcs = null)
 {
     readonly GameCacheScope gameCache = owner.CreateCacheScope();
 

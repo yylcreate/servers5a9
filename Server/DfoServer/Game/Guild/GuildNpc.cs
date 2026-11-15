@@ -1,4 +1,5 @@
 using DfoServer.GameWorld.Guilds;
+using DfoServer.Game.Accounts;
 
 namespace DfoServer.Game.Guild;
 
@@ -14,6 +15,7 @@ internal sealed record GuildNpcCommit(int Error, uint Action, GuildNpcState? Sta
 internal interface IGuildNpcStore
 {
     GuildNpcState? ReadGuildNpcs(GuildManagementIdentity actor, GuildNpcCatalog catalog, long now);
+    GuildNpcState? ReadGuildNpcs(AccountOwners.Lease owner, ushort characterId, GuildNpcCatalog catalog, long now);
     GuildNpcCommit UpgradeGuildNpc(GuildManagementIdentity actor, GuildNpcCatalog catalog, uint npcId,
         uint argument, string requestId, long now);
     GuildNpcCommit ContractGuildNpc(GuildManagementIdentity actor, GuildNpcCatalog catalog, uint npcId,
@@ -66,6 +68,21 @@ internal sealed class GuildNpcService : IDisposable
         var guardian = Read(actor)?.Npcs.FirstOrDefault(npc => npc.NpcId == GuildNpcCatalog.Guardian);
         uint id = guardian is null ? 0 : benefits?.GuardianBuff(guardian.Level) ?? 0;
         return id == 0 ? null : new(0, id, 0);
+    }
+    // 同账号未选中角色只读原会籍，不借用当前Selected或伪造另一个在线Session。
+    public GuildBenefit? GuardianBuff(AccountOwners.Lease owner, ushort characterId, long now)
+    {
+        if (!Enter()) throw new ObjectDisposedException(nameof(GuildNpcService));
+        try
+        {
+            var guardian = store.ReadGuildNpcs(owner, characterId, catalog, now)?.Npcs
+                .FirstOrDefault(npc => npc.NpcId == GuildNpcCatalog.Guardian);
+            uint id = guardian is null ? 0 : benefits?.GuardianBuff(guardian.Level) ?? 0;
+            if (guardian is not null && id == 0)
+                throw new InvalidDataException("小号守护神等级缺少对应原生福利目录");
+            return id == 0 ? null : new(0, id, 0);
+        }
+        finally { Leave(); }
     }
     public GuildNpcCommit Change(GuildManagementIdentity actor, uint action, uint npcId, uint argument, string requestId)
     {

@@ -10,7 +10,7 @@ internal sealed partial class SinglePlayerDungeonRun
     readonly HashSet<ushort> retiredCarriedCompanions = [];
     bool companionCarryBound;
 
-    // 首次29前纳入当前房间；跨房只保留已经出现且仍存活的专用演员。
+    // 首次29之前也包含当前房间计划；过房沿用已发布身份，不提前授权未访问房间的演员。
     internal ImmutableArray<DungeonPlannedMonster> PartyCompanions() =>
         [.. allRooms.Where(room => room.Loaded || ReferenceEquals(room, current))
             .SelectMany(room => room.Plan.Monsters.Where(actor =>
@@ -31,8 +31,11 @@ internal sealed partial class SinglePlayerDungeonRun
             actors.Any(actor => !IsDedicatedCompanion(actor) || actor.ObjectKey == 0 ||
                 actor.ObjectKey == entry.CharacterId || actor.ObjectKey >= firstAllocatedKey) ||
             actors.Select(actor => actor.ObjectKey).Distinct().Count() != actors.Length ||
-            actors.Select(actor => actor.AiCharacter!.Id).Distinct().Count() != actors.Length ||
-            actors.Count(actor => actor.AiCharacter!.Id is 20900 or 74990 or 19973) > 1 ||
+            actors.Where(actor => actor.AccountSupport is null).Select(actor => actor.AiCharacter!.Id).Distinct().Count() !=
+                actors.Count(actor => actor.AccountSupport is null) ||
+            actors.Where(actor => actor.AccountSupport is not null).Select(actor => actor.AccountSupport!.Character.Id).Distinct().Count() !=
+                actors.Count(actor => actor.AccountSupport is not null) ||
+            actors.Count(actor => actor.AccountSupport is null && actor.AiCharacter!.Id is 20900 or 74990 or 19973) > 1 ||
             allRooms.Any(room => room.Plan.Monsters.Any(actor => actors.Any(old => old.ObjectKey == actor.ObjectKey)) ||
                 room.Plan.SpecialObjects.Any(actor => actors.Any(old => old.ObjectKey == actor.ObjectKey)) ||
                 room.Plan.HellWaves.Any(actor => actors.Any(old => old.ObjectKey == actor.ObjectKey)))) return false;
@@ -41,7 +44,5 @@ internal sealed partial class SinglePlayerDungeonRun
         return true;
     }
 
-    static bool IsDedicatedCompanion(DungeonPlannedMonster actor) => actor is
-        { IsFriendly: true, IsBlocking: false, CanReportDeath: false, AiCharacter: { Faction: "[character]" } source } &&
-        SupportCompanionResources.IsSupportedBase(source.Id);
+    static bool IsDedicatedCompanion(DungeonPlannedMonster actor) => DungeonSupportParty.IsCompanion(actor);
 }
