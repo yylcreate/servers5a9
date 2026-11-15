@@ -10,6 +10,8 @@ internal sealed partial class GameSession
     UserState ReadState(SessionPhase phase, bool endingDungeon = false, bool endingPvp = false)
     {
         var dungeon = endingDungeon ? null : formalDungeon;
+        // 原Run已退休，新场景仍等FWL准备；只有精确接管凭证可投影为不可战斗的选图态。
+        if (!endingDungeon && IsRetiredFiendwarTakeoverState(phase)) return UserState.DungeonSelect;
         return UserStatePolicy.Read(phase, Selected is not null, Ready,
             CurrentDungeonSelection is not null, dungeon?.Run.Phase,
             CurrentDungeonSelection?.IsTutorial == true || dungeon?.Entry.IsTutorial == true,
@@ -22,6 +24,12 @@ internal sealed partial class GameSession
     {
         if (!UserStatePolicy.CanTransition(Phase, next))
             throw new InvalidOperationException($"非法会话状态切换：{Phase} -> {next}");
+        ApplyState(next);
+    }
+
+    // 通用入口先核迁移；另一个调用者仅应用COMMIT前已冻结的精确退休Loading新Run安装。
+    void ApplyState(SessionPhase next)
+    {
         if (next == SessionPhase.Loading && Phase != SessionPhase.Loading) pendingCinematicClear = null;
         if (next != SessionPhase.MapSelect) InvalidateFiendwarKeyPreparation();
         bool endingDungeon = next is not (SessionPhase.Loading or SessionPhase.Dungeon or SessionPhase.Settlement);

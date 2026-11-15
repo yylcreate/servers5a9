@@ -19,6 +19,9 @@ internal sealed record AntonRaidBattleView(Guid Instance, long Revision, int Pha
     public ImmutableDictionary<int, FiendwarFacilityEncounter> FiendwarFacilities { get; init; } = ImmutableDictionary<int, FiendwarFacilityEncounter>.Empty;
     public ImmutableDictionary<int, FiendwarTimer> FiendwarDungeonTimers { get; init; } = ImmutableDictionary<int, FiendwarTimer>.Empty;
     public ImmutableDictionary<ushort, int> FiendwarPositions { get; init; } = ImmutableDictionary<ushort, int>.Empty;
+    // 同一攻坚内个人真实失败次数和绝对Unix秒截止；断线不清除，快照重放不续期。
+    public ImmutableDictionary<ushort, int> FiendwarFailureCounts { get; init; } = ImmutableDictionary<ushort, int>.Empty;
+    public ImmutableDictionary<ushort, uint> FiendwarRecoveryEnds { get; init; } = ImmutableDictionary<ushort, uint>.Empty;
     public ImmutableHashSet<Guid> FiendwarExpiredRuns { get; init; } = ImmutableHashSet<Guid>.Empty;
     public ImmutableHashSet<Guid> PreyExpelledRuns { get; init; } = ImmutableHashSet<Guid>.Empty;
     public ImmutableDictionary<byte, int> PreyMarkers { get; init; } = ImmutableDictionary<byte, int>.Empty;
@@ -139,7 +142,7 @@ internal sealed partial class AntonRaidBattle
         {
             if (!members.Remove(actor)) return false;
             LeaveLukeFirstMovieLocked(actor, disconnected);
-            ReleaseDungeonActor(actor, null);
+            ReleaseDungeonActor(actor, null, fiendwarFailure: !disconnected, allowExistingFailure: disconnected);
             if (Kind == RaidKind.Fiendwar) RemoveFiendwarPosition(actor.Character);
             if (Kind is RaidKind.Luke or RaidKind.Prey or RaidKind.Fiendwar || HasAntonRewards)
             {

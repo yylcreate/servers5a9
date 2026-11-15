@@ -18,7 +18,7 @@ internal sealed record FiendwarPacing(int EnemySpawn = 2, int EnemyMove = 2, int
         FacilityRestore is >= 1 and <= 10 && DungeonLimit is >= 1 and <= 10 && MerchantStay is >= 1 and <= 10;
 }
 
-internal readonly record struct FiendwarUnit(long Serial, int Kind);
+internal readonly record struct FiendwarUnit(long Serial, int Kind, int Grade = 1);
 internal sealed record FiendwarAreaState(FiendwarUnit? Enemy = null, FiendwarUnit? Monster = null,
     bool Occupied = false, bool Warning = false)
 {
@@ -28,6 +28,10 @@ internal sealed record FiendwarAreaState(FiendwarUnit? Enemy = null, FiendwarUni
 internal readonly record struct FiendwarTimerKey(string Kind, int Area);
 internal sealed record FiendwarTimer(DateTimeOffset Started, DateTimeOffset End);
 internal sealed record FiendwarMerchant(int Area, int Kind, int X, int Y, DateTimeOffset End);
+internal sealed record FiendwarPendingMove(long Serial, ImmutableArray<FiendwarInstruction> Actions, DateTimeOffset Due,
+    long MonsterSerial = 0);
+internal sealed record FiendwarPendingProduction(int Lane, FiendwarUnit Unit, DateTimeOffset Due);
+internal sealed record FiendwarFieldEncounter(Guid RunId, FiendwarDungeonTarget Target);
 internal sealed record FiendwarFieldState(Guid Instance, long Revision, DateTimeOffset Started, DateTimeOffset Deadline,
     ImmutableDictionary<int, FiendwarAreaState> Areas, ImmutableDictionary<string, int> Symbols,
     ImmutableDictionary<int, string> Dungeons, ImmutableDictionary<FiendwarTimerKey, FiendwarTimer> Timers,
@@ -41,6 +45,11 @@ internal sealed record FiendwarFieldState(Guid Instance, long Revision, DateTime
     internal long EventSequence { get; init; }
     internal ImmutableDictionary<int, long> MovieEvents { get; init; } = ImmutableDictionary<int, long>.Empty;
     internal ImmutableDictionary<int, long> WarningEvents { get; init; } = ImmutableDictionary<int, long>.Empty;
+    // 本服拥塞政策：每军团一个推进意图、每路线一个已抽出的待产事实，不跨终态保留。
+    internal ImmutableDictionary<long, FiendwarPendingMove> PendingMoves { get; init; } = ImmutableDictionary<long, FiendwarPendingMove>.Empty;
+    internal ImmutableDictionary<int, FiendwarPendingProduction> PendingProduction { get; init; } = ImmutableDictionary<int, FiendwarPendingProduction>.Empty;
+    internal ImmutableDictionary<int, FiendwarFieldEncounter> FailedTargets { get; init; } = ImmutableDictionary<int, FiendwarFieldEncounter>.Empty;
+    internal ImmutableDictionary<int, DateTimeOffset> FailedTargetTimes { get; init; } = ImmutableDictionary<int, DateTimeOffset>.Empty;
 }
 internal sealed record FiendwarFieldEvent(FiendwarOp? Kind = null, int Id = 0, string? Key = null);
 internal sealed record FiendwarFieldChange(FiendwarFieldState State, ImmutableArray<FiendwarInstruction> Effects);
@@ -81,23 +90,47 @@ internal sealed class FiendwarBattlefield(FiendwarScript script, FiendwarPacing 
         return Apply(state, new(), now);
     }
 
-    public FiendwarFieldChange Tick(FiendwarFieldState source, DateTimeOffset now)
+    public FiendwarFieldChange Tick(FiendwarFieldState source, DateTimeOffset now,
+        IReadOnlyDictionary<int, FiendwarFieldEncounter>? encounters = null)
     {
         if (source.Cleared || source.Failed) return new(source, []);
         if (now >= source.Deadline) return new(source with { Failed = true, Revision = source.Revision + 1,
-            Timers = source.Timers.Clear(), Merchant = null }, []);
+            Timers = source.Timers.Clear(), Merchant = null, PendingMoves = source.PendingMoves.Clear(),
+            PendingProduction = source.PendingProduction.Clear() }, []);
         var current = source;
         var effects = ImmutableArray.CreateBuilder<FiendwarInstruction>();
-        // 依截止时间顺序推进，避免一次延迟tick把旧兵线timer覆盖掉新timer。
-        int budget = 2048;
-        while (current.Timers.Where(row => row.Value.End <= now).OrderBy(row => row.Value.End)
-            .ThenBy(row => row.Key.Kind, StringComparer.Ordinal).ThenBy(row => row.Key.Area).Take(1).ToArray() is [var expired])
+        // 原timer与拥塞意图共用时间轴；迟到tick仍从各自真实End/Due开始后继周期。
+        int budget = 32768;
+        while (current.Timers.Select(row => (At: row.Value.End, Type: 0, Id: (long)row.Key.Area, Key: row.Key.Kind))
+            .Concat(current.PendingMoves.Values.Select(row => (At: row.Due, Type: 1, Id: row.Serial, Key: "")))
+            .Concat(current.PendingProduction.Values.Select(row => (At: row.Due, Type: 2, Id: (long)row.Lane, Key: "")))
+            .Where(row => row.At <= now).OrderBy(row => row.At).ThenBy(row => row.Type)
+            .ThenBy(row => row.Key, StringComparer.Ordinal).ThenBy(row => row.Id).Take(1).ToArray() is [var expired])
         {
             if (--budget == 0) throw new InvalidOperationException("漩涡计时推进超过预算");
-            current = current with { Timers = current.Timers.Remove(expired.Key) };
-            var change = Apply(current, new(FiendwarOp.TimerEnded, expired.Key.Area, expired.Key.Kind), expired.Value.End);
-            current = change.State;
-            effects.AddRange(change.Effects);
+            FiendwarFieldChange change;
+            if (expired.Type == 0)
+            {
+                current = current with { Timers = current.Timers.Remove(new(expired.Key, checked((int)expired.Id))) };
+                change = Apply(current, new(FiendwarOp.TimerEnded, checked((int)expired.Id), expired.Key), expired.At,
+                    encounters: encounters);
+            }
+            else if (expired.Type == 1)
+                change = Apply(current, new(), expired.At, current.PendingMoves[expired.Id].Actions, encounters: encounters);
+            else
+            {
+                int lane = checked((int)expired.Id);
+                int destination = ProducerDestination(current, lane);
+                if (destination == 0)
+                {
+                    var production = current.PendingProduction[lane];
+                    current = current with { PendingProduction = current.PendingProduction.SetItem(lane,
+                        production with { Due = expired.At.AddSeconds(5) }) };
+                    continue;
+                }
+                change = Apply(current, new(), expired.At, [new(FiendwarOp.CreateEnemy, destination)], encounters: encounters);
+            }
+            current = change.State; effects.AddRange(change.Effects);
             if (current.Cleared || current.Failed) break;
         }
         if (current.Merchant is { } merchant && merchant.End <= now)
@@ -123,7 +156,8 @@ internal sealed class FiendwarBattlefield(FiendwarScript script, FiendwarPacing 
         source.Symbols.ContainsKey(key) && value >= 0 ? Apply(source, new(), now, [new(FiendwarOp.SetSymbol, value, Key: key)]) :
             throw new ArgumentOutOfRangeException(nameof(key));
 
-    public FiendwarFieldChange CompleteArea(FiendwarFieldState source, int area, DateTimeOffset now)
+    public FiendwarFieldChange CompleteArea(FiendwarFieldState source, int area, DateTimeOffset now,
+        FiendwarDungeonTarget? target = null, bool completePair = false)
     {
         if (!script.Areas.TryGetValue(area, out var definition) || definition.DungeonId <= 0)
             throw new ArgumentOutOfRangeException(nameof(area));
@@ -138,11 +172,25 @@ internal sealed class FiendwarBattlefield(FiendwarScript script, FiendwarPacing 
                 symbol is "[radar state]" or "[battery state]" ? 1 : 0, Key: symbol));
         }
 
-        // 同格敌军与中立怪并存时(enemy_monster)优先出战敌军，单次通关只清除本次击败的一侧并保留占领与剩余中立怪。
-        FiendwarAreaState updated = previous.Enemy is not null
-            ? previous with { Enemy = null, Warning = false }
-            : previous with { Monster = null, Warning = false };
-        if (previous.Enemy is not null)
+        var side = target?.Side ?? (previous.Monster is not null ? FiendwarTargetSide.Monster :
+            previous.Enemy is not null ? FiendwarTargetSide.Enemy : FiendwarTargetSide.Facility);
+        if (target is not null && (target.Instance != source.Instance || target.Area != area ||
+            target.Dungeon != definition.DungeonId || side == FiendwarTargetSide.None ||
+            side == FiendwarTargetSide.Enemy && (previous.Enemy is not { } enemy ||
+                enemy.Serial != target.SelectedSerial || enemy.Grade != target.Grade) ||
+            side == FiendwarTargetSide.Monster && previous.Monster?.Serial != target.SelectedSerial))
+            throw new FiendwarEntryChangedException();
+        if (completePair && (target is not { Side: FiendwarTargetSide.Enemy, TakeoverId: var takeover } ||
+            takeover == Guid.Empty || previous.Monster?.Serial != target.MonsterSerial || target.MonsterSerial == 0))
+            throw new FiendwarEntryChangedException();
+        // 联合终段凭证由Battle复核；首段真实中立完成不调用本入口。
+        FiendwarAreaState updated = side switch
+        {
+            FiendwarTargetSide.Enemy => previous with { Enemy = null, Monster = completePair ? null : previous.Monster, Warning = false },
+            FiendwarTargetSide.Monster => previous with { Monster = null },
+            _ => previous
+        };
+        if (side == FiendwarTargetSide.Enemy)
         {
             actions.Add(new(FiendwarOp.ResetTimer, area, Key: "move_enemy"));
             actions.Add(new(FiendwarOp.ResetTimer, area, Key: "warning_enemy"));
@@ -158,19 +206,36 @@ internal sealed class FiendwarBattlefield(FiendwarScript script, FiendwarPacing 
     public FiendwarFieldChange Apply(FiendwarFieldState source, FiendwarFieldEvent signal, DateTimeOffset now) =>
         Apply(source, signal, now, []);
 
+    internal FiendwarFieldChange FailArea(FiendwarFieldState source, FiendwarDungeonTarget target, DateTimeOffset now,
+        IReadOnlyDictionary<int, FiendwarFieldEncounter> encounters)
+    {
+        if (script.Guide || source.Failed || source.Cleared || !encounters.TryGetValue(target.Area, out var original) ||
+            original.Target != target || source.FailedTargets.GetValueOrDefault(target.Area) == original)
+            return new(source, []);
+        // Giveup原规则要求enemy；使用精确冻结目标选择原路线动作，不靠Occupied字符串猜测。
+        var rule = target.Side != FiendwarTargetSide.Enemy ? null : script.Rules.FirstOrDefault(row => row.Conditions.Any(c => c.Op == FiendwarOp.GiveupArea && c.A == target.Area) &&
+            row.Conditions.All(c => c.Op is FiendwarOp.GiveupArea or FiendwarOp.AreaEquals ||
+                c.Op == FiendwarOp.SymbolEquals && source.Symbols.GetValueOrDefault(c.Key!) == c.A));
+        return Apply(source, new(FiendwarOp.GiveupArea, target.Area), now, rule?.Actions ?? [], encounters: encounters,
+            failedTarget: target);
+    }
+
     FiendwarFieldChange Apply(FiendwarFieldState source, FiendwarFieldEvent signal, DateTimeOffset now,
-        ImmutableArray<FiendwarInstruction> actions = default, (int Area, FiendwarAreaState State)? areaUpdate = null)
+        ImmutableArray<FiendwarInstruction> actions = default, (int Area, FiendwarAreaState State)? areaUpdate = null,
+        IReadOnlyDictionary<int, FiendwarFieldEncounter>? encounters = null, FiendwarDungeonTarget? failedTarget = null)
     {
         if (source.Cleared || source.Failed) return new(source, []);
         if (now < source.Started) throw new ArgumentOutOfRangeException(nameof(now));
         if (now >= source.Deadline) return new(source with { Failed = true, Revision = source.Revision + 1,
-            Timers = source.Timers.Clear(), Merchant = null }, []);
+            Timers = source.Timers.Clear(), Merchant = null, PendingMoves = source.PendingMoves.Clear(),
+            PendingProduction = source.PendingProduction.Clear() }, []);
         var state = source;
         var pending = new Queue<FiendwarFieldEvent>();
         var effects = ImmutableArray.CreateBuilder<FiendwarInstruction>();
         pending.Enqueue(signal);
         if (areaUpdate is { } update) Area(update.Area, update.State);
-        if (!actions.IsDefault) foreach (var action in actions) Act(action);
+        if (failedTarget is not null) FailTarget(failedTarget.Area);
+        if (!actions.IsDefault) Execute(actions);
         int budget = 2048;
         while (pending.TryDequeue(out var current) && !state.Failed && !state.Cleared)
         {
@@ -178,13 +243,119 @@ internal sealed class FiendwarBattlefield(FiendwarScript script, FiendwarPacing 
             foreach (var rule in script.Rules)
             {
                 if (!rule.Conditions.All(condition => Matches(condition, current))) continue;
-                foreach (var action in rule.Actions) Act(action);
+                // 显式失败动作已执行；不能再通过原Giveup条件重复出兵。
+                if (failedTarget is not null && current.Kind == FiendwarOp.GiveupArea) continue;
+                Execute(rule.Actions);
                 if (state.Failed || state.Cleared) break;
             }
         }
+        NormalizeProducers();
         if (!ReferenceEquals(state, source) || effects.Count != 0) state = state with { Revision = source.Revision + 1 };
-        if (state.Cleared || state.Failed) state = state with { Timers = state.Timers.Clear(), Merchant = null };
+        if (state.Cleared || state.Failed) state = state with { Timers = state.Timers.Clear(), Merchant = null,
+            PendingMoves = state.PendingMoves.Clear(), PendingProduction = state.PendingProduction.Clear() };
         return new(state, effects.ToImmutable());
+
+        void FailTarget(int area)
+        {
+            if (encounters is null || !encounters.TryGetValue(area, out var target) ||
+                state.FailedTargets.GetValueOrDefault(area) == target) return;
+            state = state with { FailedTargets = state.FailedTargets.SetItem(area, target),
+                FailedTargetTimes = state.FailedTargetTimes.SetItem(area, now) };
+        }
+
+        bool Engaged(int area) => encounters is not null && encounters.TryGetValue(area, out var encounter) &&
+            (encounter.Target.Side == FiendwarTargetSide.Enemy && state.Areas[area].Enemy is { } enemy && enemy.Serial == encounter.Target.SelectedSerial ||
+             encounter.Target.Side == FiendwarTargetSide.Monster && state.Areas[area].Monster?.Serial == encounter.Target.SelectedSerial);
+
+        void Execute(ImmutableArray<FiendwarInstruction> batch)
+        {
+            var move = batch.FirstOrDefault(a => a.Op == FiendwarOp.MoveEnemy);
+            if (!script.Guide && move is not null && state.Areas[move.A].Enemy is { } unit)
+            {
+                bool replay = state.PendingMoves.TryGetValue(unit.Serial, out var oldMove);
+                var sourcePresence = state.Areas[move.A];
+                if (!replay && (sourcePresence.Monster is not null || failedTarget?.Area == move.A ||
+                    Engaged(move.A)))
+                {
+                    FailTarget(move.A);
+                    Area(move.A, sourcePresence with { Enemy = unit with { Grade = Math.Min(3, unit.Grade + 1) } });
+                }
+                var plan = new List<(int From, int To, ImmutableArray<FiendwarInstruction> Actions)>();
+                bool planned = Plan(move.A, move.B, batch, new HashSet<int>());
+                if (!planned)
+                {
+                    state = state with { PendingMoves = state.PendingMoves.SetItem(unit.Serial, new(unit.Serial, batch, now.AddSeconds(5),
+                        oldMove?.MonsterSerial ?? sourcePresence.Monster?.Serial ?? 0)),
+                        Timers = state.Timers.Remove(new("move_enemy", move.A)).Remove(new("warning_enemy", move.A)) };
+                    return;
+                }
+                foreach (var step in plan)
+                {
+                    var sourceState = state.Areas[step.From]; var targetState = state.Areas[step.To];
+                    long consumedMonster = state.PendingMoves.TryGetValue(sourceState.Enemy!.Value.Serial, out var deferred)
+                        ? deferred.MonsterSerial : sourceState.Monster?.Serial ?? 0;
+                    Area(step.From, sourceState with { Enemy = null,
+                        Monster = sourceState.Monster?.Serial == consumedMonster ? null : sourceState.Monster, Warning = false });
+                    Area(step.To, targetState with { Enemy = sourceState.Enemy, Warning = false });
+                    state = state with { PendingMoves = state.PendingMoves.Remove(sourceState.Enemy!.Value.Serial),
+                        Timers = state.Timers.Remove(new("move_enemy", step.From)).Remove(new("warning_enemy", step.From)) };
+                }
+                // 前军的恢复前哨/切生产锚等原规则尾部也必须随整链成功提交。
+                foreach (var step in plan)
+                    foreach (var action in step.Actions.Where(a => a.Op is not (FiendwarOp.MoveEnemy or FiendwarOp.DeleteMonster))) Act(action);
+                return;
+
+                bool Plan(int from, int to, ImmutableArray<FiendwarInstruction> originalActions, HashSet<int> visited)
+                {
+                    if (!visited.Add(from)) return false;
+                    var targetPresence = state.Areas[to];
+                    if (targetPresence.Enemy is not null)
+                    {
+                        // 空闲军团只堵路，不能为给后军腾位而强推。
+                        if (!Engaged(to) && state.FailedTargets.GetValueOrDefault(to)?.Target.SelectedSerial != targetPresence.Enemy.Value.Serial)
+                            return false;
+                        FailTarget(to);
+                        if (!state.PendingMoves.ContainsKey(targetPresence.Enemy.Value.Serial))
+                        {
+                            Area(to, targetPresence with { Enemy = targetPresence.Enemy.Value with {
+                                Grade = Math.Min(3, targetPresence.Enemy.Value.Grade + 1) } });
+                            var followingRule = script.Rules.FirstOrDefault(rule =>
+                                rule.Conditions.Any(c => c.Op == FiendwarOp.TimerEnded && c.A == to && c.Key == "move_enemy") &&
+                                rule.Conditions.All(c => Matches(c, new(FiendwarOp.TimerEnded, to, "move_enemy"))) &&
+                                rule.Actions.Any(a => a.Op == FiendwarOp.MoveEnemy && a.A == to));
+                            if (followingRule is null) return false;
+                            state = state with { PendingMoves = state.PendingMoves.SetItem(targetPresence.Enemy.Value.Serial,
+                                new(targetPresence.Enemy.Value.Serial, followingRule.Actions, now.AddSeconds(5), targetPresence.Monster?.Serial ?? 0)) };
+                        }
+                        var deferredActions = state.PendingMoves[targetPresence.Enemy.Value.Serial].Actions;
+                        var nextMove = deferredActions.First(a => a.Op == FiendwarOp.MoveEnemy);
+                        if (!Plan(to, nextMove.B, deferredActions, visited)) return false;
+                    }
+                    // 中立场被军团到达由Battle自动接管，不制造中立战败或军团升级。
+                    else if (Engaged(to) && encounters?.GetValueOrDefault(to)?.Target.Side != FiendwarTargetSide.Monster) FailTarget(to);
+                    plan.Add((from, to, originalActions));
+                    return true;
+                }
+            }
+            foreach (var action in batch) Act(action);
+        }
+
+        void NormalizeProducers()
+        {
+            if (script.Guide) return;
+            for (int lane = 0; lane < 3; lane++)
+            {
+                string prefix = LaneName(lane);
+                int active = ProducerArea(state, lane);
+                var timers = state.Timers.RemoveRange(state.Timers.Keys.Where(key =>
+                    key.Area == 19 + lane * 2 || key.Area == 27 + lane).Where(key => key.Area != active &&
+                        (key.Kind == prefix + "_create_enemy" || key.Kind == "warning_enemy")));
+                if (!ReferenceEquals(timers, state.Timers)) state = state with { Timers = timers };
+            }
+            var serials = state.Areas.Values.Where(area => area.Enemy is not null).Select(area => area.Enemy!.Value.Serial).ToHashSet();
+            var moves = state.PendingMoves.RemoveRange(state.PendingMoves.Keys.Where(serial => !serials.Contains(serial)));
+            if (!ReferenceEquals(moves, state.PendingMoves)) state = state with { PendingMoves = moves };
+        }
 
         bool Matches(FiendwarInstruction c, FiendwarFieldEvent e) => c.Op switch
         {
@@ -214,6 +385,8 @@ internal sealed class FiendwarBattlefield(FiendwarScript script, FiendwarPacing 
         }
         void Symbol(string key, int value)
         {
+            if (value == 0 && Enumerable.Range(0, 3).Any(lane => key == $"[{LaneName(lane)} creating enemy]" &&
+                state.PendingProduction.ContainsKey(lane))) return;
             MovieEvent(key);
             if (value == 1 && key is "[radar state]" or "[battery state]")
                 state = state with { FacilitiesDestroyed = true };
@@ -254,6 +427,9 @@ internal sealed class FiendwarBattlefield(FiendwarScript script, FiendwarPacing 
                 case FiendwarOp.SetTimer:
                     if (state.Symbols.GetValueOrDefault("[movie command center on]") == 1 &&
                         a.Key!.EndsWith("_restore_center", StringComparison.Ordinal)) break;
+                    if (!script.Guide && Enumerable.Range(0, 3).Any(lane => state.PendingProduction.ContainsKey(lane) &&
+                        (a.Key == LaneName(lane) + "_create_enemy" || a.Key == "warning_enemy" &&
+                            (a.A == 19 + lane * 2 || a.A == 27 + lane)))) break;
                     int seconds = pacing.TimerSeconds(a.Key!, a.B);
                     if (seconds <= 0) throw new InvalidOperationException("漩涡timer必须为正数");
                     state = state with { Timers = state.Timers.SetItem(new(a.Key!, a.A), new(now, now.AddSeconds(seconds))) };
@@ -267,10 +443,32 @@ internal sealed class FiendwarBattlefield(FiendwarScript script, FiendwarPacing 
                     }
                     break;
                 case FiendwarOp.CreateEnemy:
-                    if (state.Areas[a.A].Enemy is not null) break;
-                    var kind = script.EnemyRates[Weighted(script.EnemyRates.Select(r => r.Weight).ToArray())].Kind;
-                    state = state with { NextUnit = state.NextUnit + 1 };
-                    Area(a.A, state.Areas[a.A] with { Enemy = new(state.NextUnit, kind) });
+                    int lane = ProductionLane(a.A);
+                    FiendwarUnit created;
+                    if (lane >= 0 && state.PendingProduction.TryGetValue(lane, out var production)) created = production.Unit;
+                    else
+                    {
+                        var kind = script.EnemyRates[Weighted(script.EnemyRates.Select(r => r.Weight).ToArray())].Kind;
+                        long serial = checked((uint)(state.NextUnit + 1));
+                        state = state with { NextUnit = serial };
+                        created = new(serial, kind);
+                    }
+                    if (state.Areas[a.A].Enemy is not null)
+                    {
+                        if (lane < 0) throw new InvalidOperationException("漩涡未知路线生产拥塞");
+                        state = state with { PendingProduction = state.PendingProduction.SetItem(lane,
+                            new(lane, created, now.AddSeconds(5))),
+                            Timers = state.Timers.RemoveRange(state.Timers.Keys.Where(key =>
+                                key.Kind == LaneName(lane) + "_create_enemy" || key.Kind == "warning_enemy" &&
+                                (key.Area == 19 + lane * 2 || key.Area == 27 + lane))) };
+                        break;
+                    }
+                    if (lane >= 0 && state.PendingProduction.ContainsKey(lane))
+                    {
+                        state = state with { PendingProduction = state.PendingProduction.Remove(lane) };
+                        Symbol($"[{LaneName(lane)} creating enemy]", 0);
+                    }
+                    Area(a.A, state.Areas[a.A] with { Enemy = created });
                     break;
                 case FiendwarOp.CreateSingleEnemy:
                 case FiendwarOp.CreateSingleMonster:
@@ -303,7 +501,8 @@ internal sealed class FiendwarBattlefield(FiendwarScript script, FiendwarPacing 
                     break;
                 case FiendwarOp.DeleteAllEnemy:
                     foreach (int id in areaIds) Area(id, state.Areas[id] with { Enemy = null, Warning = false });
-                    state = state with { Timers = state.Timers.RemoveRange(state.Timers.Keys.Where(k => k.Kind.Contains("enemy", StringComparison.Ordinal))) };
+                    state = state with { Timers = state.Timers.RemoveRange(state.Timers.Keys.Where(k => k.Kind.Contains("enemy", StringComparison.Ordinal))),
+                        PendingMoves = state.PendingMoves.Clear(), PendingProduction = state.PendingProduction.Clear() };
                     break;
                 case FiendwarOp.CreateMonsters:
                     var available = areaIds.Where(id => script.Areas[id].DungeonId > 0 && script.Areas[id].Roles.IsEmpty &&
@@ -338,4 +537,12 @@ internal sealed class FiendwarBattlefield(FiendwarScript script, FiendwarPacing 
             }
         }
     }
+
+    static string LaneName(int lane) => lane switch { 0 => "top", 1 => "mid", 2 => "bot", _ => throw new ArgumentOutOfRangeException(nameof(lane)) };
+    static int ProductionLane(int destination) => destination switch { 14 or 24 => 0, 16 or 25 => 1, 18 or 26 => 2, _ => -1 };
+    static int ProducerArea(FiendwarFieldState state, int lane) =>
+        state.Symbols.GetValueOrDefault($"[{LaneName(lane)} outpost state]") == 1 ? 19 + lane * 2 :
+        state.Symbols.GetValueOrDefault($"[{LaneName(lane)} command center state]") == 1 ? 27 + lane : 0;
+    static int ProducerDestination(FiendwarFieldState state, int lane) => ProducerArea(state, lane) switch
+    { 19 => 14, 21 => 16, 23 => 18, 27 => 24, 28 => 25, 29 => 26, _ => 0 };
 }

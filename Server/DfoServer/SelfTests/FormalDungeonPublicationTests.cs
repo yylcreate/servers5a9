@@ -499,7 +499,13 @@ internal static class FormalDungeonPublicationTests
 
         async Task CollectionPublicationAsync()
         {
-            using var f = new Fixture(towns, characters, learning, quests, false);
+            var creation = CharacterCreation.Prepare("FormalSend", characters.Get(0), towns.Room, towns.InitialReturn, learning.Get)
+                with { ActiveMainQuests = [new(0,3145,1)], DungeonState = CharacterDungeonState.NewOrdinary with { NextObjectKey = 10000 } };
+            using var f = new Fixture(towns, characters, learning, quests, false, creation: creation);
+            var inventory = new InventoryService(items.Items, items.GoldLimits, items.EpicPieces);
+            Check(f.Session.MutateInventory(character => inventory.Grant(character, [new(1000, 1)])).Accepted,
+                "同Run高位掉落回归准备一次真实库存丢弃源");
+            var discardSource = f.Session.Selected!.Inventory.Items.Single(item => item.Core.ItemId == 1000);
             // 明示必命中概率与零波动金币验证生产调用，不改变Runtime资源掉率。
             var pool = new DungeonItemDropPool(new DungeonWeightedDropItem[] { new(items.Items.Get(1000), 50) });
             var generation = new DungeonDropGenerationPlan("明确合成生成规则/实际资源模板", [
@@ -520,6 +526,13 @@ internal static class FormalDungeonPublicationTests
             await commands.DispatchAsync(context, new(1, 16, selection));
             Check(prepared > 0 && f.Session.Phase == SessionPhase.Loading, "生产选图Handler装配逐怪规则并建立原正式Run");
             var entry = f.Session.CompleteFormalDungeonLoading()!;
+            var beforeDiscard = f.Session.Selected!;
+            InstallTakeoverGround(f, beforeDiscard);
+            var discarded = f.Session.DiscardFormalDungeonItem(new(1453, 266, (byte)discardSource.Position.List,
+                checked((ushort)discardSource.Position.Index), 1, 0), inventory);
+            Check(discarded is { Error: 0, Ground.Reservation.GroundKey: 256 } &&
+                f.Read().DungeonState!.NextObjectKey == beforeDiscard.DungeonState!.NextObjectKey,
+                "低洞丢弃保持原持久高位上界，同Run后续完整高位怪物掉落仍沿原仓储校验");
             stream.Frames.Clear();
             await commands.DispatchAsync(context, new(1, 39, Death(entry.Monsters.Monsters[0].ObjectKey, entry.Character.Id, 3)));
             var body = stream.Frames[0].AsSpan(16).ToArray();
@@ -607,13 +620,16 @@ internal static class FormalDungeonPublicationTests
 
         async Task DiscardPublicationAsync(bool loseResult)
         {
-            using var f = new Fixture(towns, characters, learning, quests, loseResult, losePickup: loseResult, loseDiscard: loseResult);
+            var creation = loseResult ? CharacterCreation.Prepare("FormalSend", characters.Get(0), towns.Room, towns.InitialReturn, learning.Get)
+                with { ActiveMainQuests = [new(0,3145,1)], DungeonState = CharacterDungeonState.NewOrdinary with { NextObjectKey = 10000 } } : null;
+            using var f = new Fixture(towns, characters, learning, quests, true, losePickup: loseResult, loseDiscard: true, creation: creation);
             var inventory = new InventoryService(items.Items, items.GoldLimits, items.EpicPieces);
             Check(f.Session.MutateInventory(character => inventory.Grant(character, [new(1000, 8)])).Accepted,
                 "丢弃测试只由正式发放创建完整库存实例");
             var source = f.Session.Selected!.Inventory.Items.Single(item => item.Core.ItemId == 1000);
             var (entry, _) = Enter(f);
             var before = f.Session.Selected!;
+            InstallTakeoverGround(f, before, wrap: loseResult);
             long beforeAudits = f.Count("inventory_audit_log");
             using var stop = new CancellationTokenSource();
             using var stream = new ControlledOutput();
@@ -625,10 +641,6 @@ internal static class FormalDungeonPublicationTests
             BinaryPrimitives.WriteUInt16LittleEndian(discard.AsSpan(2), 266);
             BinaryPrimitives.WriteUInt16LittleEndian(discard.AsSpan(5), checked((ushort)source.Position.Index));
             BinaryPrimitives.WriteUInt32LittleEndian(discard.AsSpan(7), 3);
-            if (loseResult)
-                await RejectAsync(typeof(IOException), () => commands.DispatchAsync(context, new(1, 47, discard)),
-                    "丢弃已提交但结果丢失，不提前发布成功或创建通知");
-            else
             {
                 f.Sql("CREATE TRIGGER discard_final_fail AFTER UPDATE OF next_object_key ON character_dungeon_state BEGIN SELECT RAISE(ABORT,'discard rollback'); END");
                 await RejectAsync(typeof(SqliteException), () => commands.DispatchAsync(context, new(1, 47, discard)),
@@ -637,7 +649,12 @@ internal static class FormalDungeonPublicationTests
                     "SQL失败不留下半份库存或地面来源");
                 f.Sql("DROP TRIGGER discard_final_fail");
             }
+            await RejectAsync(typeof(IOException), () => commands.DispatchAsync(context, new(1, 47, discard)),
+                "跳号或回绕丢弃已提交但结果丢失，复用原冻结分配凭证，不提前发布成功或创建通知");
+            uint expectedKey = loseResult ? 256u : before.DungeonState!.NextObjectKey + 1;
+            uint expectedNext = Math.Max(before.DungeonState!.NextObjectKey, expectedKey + 1);
             Check(ReferenceEquals(before, f.Session.Selected) && stream.Frames.Count == 0 &&
+                f.Read().DungeonState!.NextObjectKey == expectedNext && f.Count("inventory_audit_log") == beforeAudits + 1 &&
                 f.Session.ReturnFromFormalDungeon() is null && f.Session.MoveFormalDungeon(1, 1) is null &&
                 !f.Session.MutateInventory(character => inventory.Grant(character, [new(1000, 1)]), requireTown: false).Accepted,
                 "结果未确定时保留原准备，不允许其他业务覆盖库存或退出实例");
@@ -654,7 +671,10 @@ internal static class FormalDungeonPublicationTests
                 "生产47成功按8B实际扣量、136B完整地面通知、源库存差量顺序发布");
             uint key = BinaryPrimitives.ReadUInt32LittleEndian(notice.AsSpan(6));
             Check(f.Read().Inventory.Find(source.Position) == (source with { Core = source.Core with { Value = 5 } }) &&
-                f.Read().DungeonState!.NextObjectKey == key + 1 && f.Count("inventory_audit_log") == beforeAudits + 1 && f.Count() == 0,
+                key == expectedKey && f.Read().DungeonState!.NextObjectKey == expectedNext &&
+                f.Session.Selected!.DungeonState!.NextObjectKey == expectedNext && f.LostResult!.DiscardCalls == 2 &&
+                (!loseResult || key == 256 && entry.Monsters.Monsters.All(monster => monster.ObjectKey < f.Read().DungeonState!.NextObjectKey)) &&
+                f.Count("inventory_audit_log") == beforeAudits + 1 && f.Count() == 0,
                 "部分丢弃保留源UID和完整核心，地面单独预留key，不伪造怪物死亡、经验或掉落父账本");
             foreach (var monster in entry.Monsters.Monsters.Where(monster => monster.CanReportDeath))
                 await commands.DispatchAsync(context, new(1, 39, Death(monster.ObjectKey, entry.Character.Id, checked((byte)monster.CandidateLevel))));
@@ -716,6 +736,35 @@ internal static class FormalDungeonPublicationTests
             f.Session.Select(f.Created.Slot);
             Check(f.Session.Selected!.Inventory.Find(restored.Position) == restored,
                 "重选及仓储重开保留已拾取丢弃物实际UID和全部资产属性");
+        }
+
+        void InstallTakeoverGround(Fixture f, Character before, bool wrap = true)
+        {
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            var formal = typeof(GameSession).GetProperty("formalDungeon", flags)!.GetValue(f.Session)!;
+            var type = formal.GetType();
+            var run = (SinglePlayerDungeonRun)type.GetProperty("Run")!.GetValue(formal)!;
+            var route = (DungeonFixedRoute)type.GetProperty("Route")!.GetValue(formal)!;
+            var oldGround = (DungeonGroundState)type.GetProperty("Ground")!.GetValue(formal)!;
+            var reservations = (Dictionary<ushort, System.Collections.Immutable.ImmutableArray<DungeonGroundReservation>>)typeof(DungeonGroundState)
+                .GetField("reservations", flags)!.GetValue(oldGround)!;
+            var passive = (System.Collections.Immutable.ImmutableArray<DungeonGroundObject>)typeof(DungeonGroundState)
+                .GetProperty("PassiveGrounds", flags)!.GetValue(oldGround)!;
+            uint cursor = before.DungeonState!.NextObjectKey;
+            var skipOldGrant = new DungeonGroundState(run, route.Rooms, reservations.Values.SelectMany(rows => rows).ToArray(),
+                excludedKeys: new HashSet<ushort> { checked((ushort)cursor) });
+            Check(skipOldGrant.AllocateInventoryObjectKey(before)?.Key == cursor + 1,
+                "冻结分配跳过恰好等于持久cursor的旧授键，不把客户端key当可自由指定值");
+            var excluded = wrap ? Enumerable.Range(checked((int)cursor), checked((int)(ushort.MaxValue - cursor)))
+                .Select(key => checked((ushort)key)).ToHashSet() : new HashSet<ushort> { checked((ushort)cursor) };
+            var takeover = new DungeonGroundState(run, route.Rooms, reservations.Values.SelectMany(rows => rows).ToArray(),
+                (string)typeof(DungeonGroundState).GetField("resourceIdentity", flags)!.GetValue(oldGround)!, passive, excluded);
+            var participant = takeover.ForPartyParticipant(run, route.Rooms);
+            var inherited = participant.OccupiedKeysSnapshot().ToHashSet();
+            type.GetProperty("Ground")!.SetValue(formal, participant);
+            Check(participant.RequiresInventoryKeyAllocation && participant.NextFreeInventoryObjectKey(cursor, before.Id) == (wrap ? 256u : cursor + 1) &&
+                excluded.IsSubsetOf(inherited),
+                "生产Ground参与者复制继承旧键排除，跳号及高位耗尽回绕均按真实空闲键分配");
         }
 
         async Task PickupLostResultAsync()

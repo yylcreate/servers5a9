@@ -19,6 +19,7 @@ internal sealed class GameConnectionContext(ConnectionContext connection, Accoun
     internal (long Epoch, int[] ItemIds)? ActivityCalendarItems { get; set; }
     internal PartyCardTemplate? PartyCardTemplate { get; set; }
     internal DfoServer.Network.Projection.FiendwarCounterRoom? FiendwarCounterRoom { get; set; }
+    internal DfoServer.Game.Dungeons.FiendwarKeyLeaseMessage? FiendwarWrittenOffer { get; set; }
     internal DfoServer.Network.Projection.AntonNativeRoom? AntonNativeRoom { get; set; }
     internal Func<Task>? AfterDispatch { get; set; }
     internal DfoServer.Network.Projection.ServerEventProjection? ServerEvents { get; set; }

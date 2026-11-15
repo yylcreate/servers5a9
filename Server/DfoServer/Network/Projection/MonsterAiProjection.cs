@@ -38,8 +38,10 @@ internal static class MonsterAiProjection
             return;
         }
         await context.Sender.Send(0, MonsterAiPackets.Opcode, body, action, Current);
-        if (dynamicRoom && context.Session.FiendwarSceneKeyOffer(receipt, serial) is { } offer)
-            await context.Sender.Send(0, FiendwarKeyLeasePackets.Opcode, FiendwarKeyLeasePackets.Build(offer),
-                "fiendwar_key_scene_offer", () => canSend?.Invoke() != false && context.Session.CanPublishFiendwarKeyMessage(offer));
+        if (dynamicRoom && context.Session.FiendwarSceneKeyOffer(receipt, serial) is { } offer &&
+            !context.Sender.TryPost(0, FiendwarKeyLeasePackets.Opcode, FiendwarKeyLeasePackets.Build(offer),
+                "fiendwar_key_scene_offer", () => canSend?.Invoke() != false && context.Session.CanPublishFiendwarKeyMessage(offer),
+                written: () => context.FiendwarWrittenOffer = offer))
+            throw new IOException("漩涡真实场景对象键通知入队失败");
     }
 }

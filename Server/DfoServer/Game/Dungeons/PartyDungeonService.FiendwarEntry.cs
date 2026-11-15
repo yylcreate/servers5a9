@@ -19,15 +19,18 @@ internal sealed class FiendwarEntryPreparation : IDisposable
     internal List<(PartyMember Member, GameSession.PartyDungeonPreparation Preparation)> Prepared { get; }
     internal FiendwarObjectKeyLeases Keys { get; }
     internal long Deadline { get; }
+    internal Raids.AntonRaidBattle.FiendwarTakeover? Takeover { get; }
     internal FiendwarKeyLeaseMessage[] Offers { get; set; } = [];
     readonly ITimer timer;
     readonly object stateGate = new();
+    readonly Raids.AntonRaidBattle.FiendwarPending? areaPending;
     int cancelled;
     internal bool Completing { get; private set; }
     internal bool Active => Volatile.Read(ref cancelled) == 0;
     internal FiendwarEntryPreparation(PartySnapshot party, GameSession leader, PartyDungeonInstance instance,
         uint dungeon, byte difficulty, PartyDungeonNotice[] selections,
-        List<(PartyMember Member, GameSession.PartyDungeonPreparation Preparation)> prepared)
+        List<(PartyMember Member, GameSession.PartyDungeonPreparation Preparation)> prepared,
+        Raids.AntonRaidBattle.FiendwarTakeover? takeover = null, IReadOnlySet<ushort>? excluded = null)
     {
         Party = party;
         Leader = leader;
@@ -35,13 +38,22 @@ internal sealed class FiendwarEntryPreparation : IDisposable
         Dungeon = dungeon;
         Difficulty = difficulty;
         Selections = selections;
+        areaPending = leader.CurrentFiendwarPending();
         Prepared = prepared;
         Keys = new(instance.Id);
-        Deadline = checked(leader.FiendwarKeyNow + FiendwarKeyLeaseMessage.TimeoutMilliseconds);
+        Takeover = takeover;
+        if (excluded is not null) Keys.ExcludePreviousKeys(excluded);
+        int milliseconds = takeover is null ? FiendwarKeyLeaseMessage.TimeoutMilliseconds :
+            checked((int)Math.Clamp((takeover.Deadline - takeover.Pending.Battle.FiendwarNow).TotalMilliseconds, 0, FiendwarKeyLeaseMessage.TimeoutMilliseconds));
+        Deadline = checked(leader.FiendwarKeyNow + milliseconds);
         timer = leader.FiendwarKeyTimeProvider.CreateTimer(static state => ((FiendwarEntryPreparation)state!).Expire(), this,
-            TimeSpan.FromMilliseconds(FiendwarKeyLeaseMessage.TimeoutMilliseconds), Timeout.InfiniteTimeSpan);
+            TimeSpan.FromMilliseconds(milliseconds), Timeout.InfiniteTimeSpan);
     }
-    internal void Cancel() { lock (stateGate) Interlocked.Exchange(ref cancelled, 1); }
+    internal void Cancel()
+    {
+        lock (stateGate) Interlocked.Exchange(ref cancelled, 1);
+        if (areaPending is { HasInstalledRun: false }) areaPending.Cancel();
+    }
     internal bool BeginCompletion()
     {
         lock (stateGate)
@@ -60,14 +72,23 @@ internal sealed class FiendwarEntryPreparation : IDisposable
             Interlocked.Exchange(ref cancelled, 1);
         }
         // 回调不持任何账号或队伍锁；逐个释放准确令牌，不嵌套升级跨账号锁。
-        foreach (var row in Prepared) row.Member.Actor.Session.DiscardPartyPreparation(row.Preparation);
+        if (areaPending is { HasInstalledRun: false }) areaPending.Cancel();
+        foreach (var row in Prepared)
+        {
+            row.Member.Actor.Session.DiscardPartyPreparation(row.Preparation);
+            row.Member.Actor.Session.CancelFiendwarPendingPreparation(this);
+        }
         timer.Dispose();
     }
     public void Dispose()
     {
         Cancel();
         timer.Dispose();
-        foreach (var row in Prepared) row.Member.Actor.Session.DiscardPartyPreparation(row.Preparation);
+        foreach (var row in Prepared)
+        {
+            row.Member.Actor.Session.DiscardPartyPreparation(row.Preparation);
+            row.Member.Actor.Session.CancelFiendwarPendingPreparation(this);
+        }
     }
 }
 
@@ -140,7 +161,7 @@ internal sealed partial class PartyDungeonService
                 members.Any(member => !member.Actor.Session.CanRecoverFiendwarKeys(instance.Id))) return [];
             var notices = Exit(store, members, PartyDungeonExitKind.FiendwarKeyRecovery, out failure);
             if (notices.Length == 0) return [];
-            instance.CompleteFiendwarKeyRecovery(members);
+            instance.CompleteFiendwarReturn(members);
             return notices;
         });
         return new(returned, failure);

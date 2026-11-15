@@ -361,8 +361,17 @@ internal static partial class FormalDungeonTcpTests
                 Convert.ToInt64(fatigueAfterBlack[2]) == Convert.ToInt64(fatigueBeforeBlack[2])+32 &&
                 Convert.ToInt64(fatigueAfterBlack[3]) == Convert.ToInt64(fatigueBeforeBlack[3])+2,
                 "黑钻与58两次GM设置各按统一事务推进角色revision，黑钻容量只补32点一次");
+            void ReadGoldEventRefresh(bool active)
+            {
+                byte[] payload = CashShopTcpTests.ReadPromotionNativeRefresh(peer.Expect(0, 108));
+                byte[] current = ActivityCalendarWireChecks.WithoutGoldCardPage(payload, active);
+                byte[] initial = ActivityCalendarWireChecks.WithoutGoldCardPage(peer.EventInfoPayload, false);
+                Bytes(current, initial, "64开关仅改变已完整校验的黄金卡牌页，其他所有原始活动页和状态逐字保留");
+                peer.Expect(0, 706, peer.MileageLimits);
+            }
             That(DevelopmentGmClient.TryExecute(fixture.Options.GmPort,"event on 64",out string eventReply) && eventReply.StartsWith("OK "),
                 "本机GM启用全服活动64，已有魔王资格与活动共同进入免费双倍牌，不依赖回归标志");
+            ReadGoldEventRefresh(true);
             string firstClear = fixture.Snapshot("SELECT * FROM character_quest_clear_receipts WHERE character_id=$p0",peer.Id);
             That(fixture.Query("SELECT count(*) FROM character_quest_clear_receipts WHERE character_id=$p0",peer.Id) is [[1L]],
                 "循环挑战前已由首次剧情通关提交唯一接取凭据");
@@ -373,6 +382,7 @@ internal static partial class FormalDungeonTcpTests
             peer.Send(46, reportResult); ReadClear(); experience += clearExperience;
             That(DevelopmentGmClient.TryExecute(fixture.Options.GmPort,"event off 64",out string offReply) && offReply.StartsWith("OK "),
                 "牌面冻结后关闭活动只影响下一份计划，本次仍免金币并按原x2发奖");
+            ReadGoldEventRefresh(false);
             peer.Send(69);peer.Expect(1,69,[1]);peer.Send(70);peer.Expect(1,70);
             var paidBeforeAuto = SelectPaid(true);
             var completeView = peer.Expect(1,71).Body;

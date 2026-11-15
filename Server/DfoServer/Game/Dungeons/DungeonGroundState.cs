@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using DfoServer.Game.Characters;
 using DfoServer.Game.Inventory.Models;
 using DfoServer.GameWorld.Dungeons;
 using DfoServer.GameWorld.Items;
@@ -109,11 +110,21 @@ internal sealed class DungeonGroundState
     readonly HashSet<uint> occupiedKeys = [];
     // 动态演员与掉落共用原Run对象键空间，退休后仍占位，不能把旧死亡套给新对象。
     internal bool HasFreeDynamicKey(ushort key) => key != 0 && !HasPendingOperation && !occupiedKeys.Contains(key);
+    readonly HashSet<ushort> inheritedExcluded = [];
+    internal ushort[] OccupiedKeysSnapshot() => occupiedKeys.Where(key => key is > 0 and < ushort.MaxValue).Select(key => (ushort)key).ToArray();
+    internal bool RequiresInventoryKeyAllocation => inheritedExcluded.Count != 0 || run.FiendwarObjectKeys is not null;
+    internal DungeonInventoryKeyAllocation? AllocateInventoryObjectKey(Character expected) =>
+        expected.DungeonState is not { } state ? null : DungeonInventoryKeyAllocation.Create(state.NextObjectKey, run.Snapshot.Identity,
+            OccupiedKeysSnapshot().Concat(run.FiendwarObjectKeys?.ReservedSnapshot() ?? []), inheritedExcluded.Count != 0);
     internal uint NextFreeInventoryObjectKey(uint first, ushort character)
     {
         for (uint key = Math.Max(1u, first); key < ushort.MaxValue; key++)
             if (key != character && !occupiedKeys.Contains(key) && run.FiendwarObjectKeys?.Contains((ushort)key) != true)
                 return key;
+        // 接管允许低位空洞；高位Native候选不能使仍有空闲键的新场景永久耗尽。
+        if (inheritedExcluded.Count != 0)
+            for (uint key = CharacterDungeonState.FirstObjectKey; key < Math.Min(first, ushort.MaxValue); key++)
+                if (key != character && !occupiedKeys.Contains(key) && run.FiendwarObjectKeys?.Contains((ushort)key) != true) return key;
         return 0;
     }
     internal void ReserveDynamicKey(ushort key)
@@ -129,7 +140,7 @@ internal sealed class DungeonGroundState
     // 预留范围是否已持久化、资源准入和RecordSlot合法常量由主调用方证明；这里只检查完整对象身份与碰撞。
     public DungeonGroundState(SinglePlayerDungeonRun run, IReadOnlyList<DungeonMonsterPlan> routePlans,
         IReadOnlyList<DungeonGroundReservation> reservations, string resourceIdentity = "",
-        IReadOnlyList<DungeonGroundObject>? passiveGrounds = null)
+        IReadOnlyList<DungeonGroundObject>? passiveGrounds = null, IReadOnlySet<ushort>? excludedKeys = null)
     {
         ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(routePlans);
@@ -140,6 +151,11 @@ internal sealed class DungeonGroundState
         monsters = [];
         var maps = new Dictionary<ushort, DungeonMap>();
         var occupied = occupiedKeys;
+        if (excludedKeys is not null)
+        {
+            inheritedExcluded.UnionWith(excludedKeys);
+            occupied.UnionWith(excludedKeys.Select(key => (uint)key));
+        }
         occupied.Add(initial.Identity.CharacterId);
         foreach (var plan in routePlans)
         {
@@ -217,7 +233,7 @@ internal sealed class DungeonGroundState
     public bool HasReservation(ushort monsterKey) => reservations.ContainsKey(monsterKey);
     internal DungeonGroundState ForPartyParticipant(SinglePlayerDungeonRun participant, IReadOnlyList<DungeonMonsterPlan> route) =>
         new(participant, route, reservations.Values.SelectMany(rows => rows).ToArray(), resourceIdentity,
-            PassiveGrounds.Select(ground => ground with { DeathIdentity = participant.Snapshot.Identity }).ToArray());
+            PassiveGrounds.Select(ground => ground with { DeathIdentity = participant.Snapshot.Identity }).ToArray(), inheritedExcluded);
 
     public bool HasPendingPickup => pendingPickup is not null;
     public bool HasPendingOperation => HasPendingPickup || pendingInventoryDrop is not null;

@@ -149,6 +149,8 @@ internal sealed partial class GameSession
     sealed record PreparedFormalDungeon(Character Character, long SelectionEpoch, FormalDungeon Dungeon, uint NextKey)
     {
         public FormalDungeonReceipt? AntonHatcherySource { get; init; }
+        internal DfoServer.Game.Raids.AntonRaidBattle.FiendwarTakeover? FiendwarTakeover { get; init; }
+        internal FiendwarTakeoverInstallation? FiendwarInstallation { get; init; }
         public DungeonPracticeAdmission? Practice { get; init; }
         public InventoryItem? QuickSlotEnergySource { get; init; }
         public InventoryEventPrecondition? RequiredEvent { get; init; }
@@ -716,7 +718,7 @@ internal sealed partial class GameSession
         Location? tutorialReturn = null, TutorialScenes? tutorialScenes = null,
         CrackDimensionRewardServices? crackRewards = null, PartyDungeonPreparation? shared = null,
         uint? partyFirstKey = null, Guid? partyInstance = null, BossRushCatalog? bossRush = null,
-        HelperRotationCapture? helperRotation = null)
+        HelperRotationCapture? helperRotation = null, IReadOnlySet<ushort>? fiendwarExcluded = null)
     {
         if (expected.DungeonState is not { } state) return RejectFormal("resources-no-dungeon-state");
         if (items is not null) EquipmentRarityBonusPolicy.Prepare(expected, items);
@@ -727,14 +729,14 @@ internal sealed partial class GameSession
         uint minimumKey = helperRotation is { Companions.IsEmpty: false }
             ? Math.Max(CharacterDungeonState.FirstObjectKey, (uint)helperRotation.Companions.Max(actor => actor.ObjectKey) + 1)
             : CharacterDungeonState.FirstObjectKey;
-        uint first = helperRotation is null ? partyFirstKey ?? state.NextObjectKey :
+        uint first = fiendwarExcluded is not null ? CharacterDungeonState.FirstObjectKey : helperRotation is null ? partyFirstKey ?? state.NextObjectKey :
             Math.Max(partyFirstKey ?? state.NextObjectKey, minimumKey);
         for (int attempt = 0; attempt < 2; attempt++)
         {
             try
             {
                 return PrepareFormalDungeonKeyRange(expected, epoch, entry, rooms, drops, items, draw, pieces,
-                    first, prepareDrops, tutorialReturn, tutorialScenes, crackRewards, shared, partyInstance, bossRush, helperRotation);
+                    first, prepareDrops, tutorialReturn, tutorialScenes, crackRewards, shared, partyInstance, bossRush, helperRotation, fiendwarExcluded);
             }
             catch (DungeonObjectKeyOverflowException)
             {
@@ -750,7 +752,8 @@ internal sealed partial class GameSession
         uint firstObjectKey,
         Func<DungeonEntryPlan, Func<DungeonPlannedMonster, DungeonDropGenerationPlan>>? prepareDrops,
         Location? tutorialReturn, TutorialScenes? tutorialScenes, CrackDimensionRewardServices? crackRewards,
-        PartyDungeonPreparation? shared, Guid? partyInstance, BossRushCatalog? bossRush, HelperRotationCapture? helperRotation)
+        PartyDungeonPreparation? shared, Guid? partyInstance, BossRushCatalog? bossRush, HelperRotationCapture? helperRotation,
+        IReadOnlySet<ushort>? fiendwarExcluded)
     {
         if (expected.DungeonState is not { } state) return RejectFormal("resources-no-dungeon-state");
         state.Validate();
@@ -980,6 +983,8 @@ internal sealed partial class GameSession
         }
         else if (prepareDrops is not null && !entry.DisableItemDrops && !entry.IsTagSystem && !entry.IsClassExperience && !entry.IsTournament && !entry.IsPractice && !entry.IsAltar && !entry.IsRevisedBeast)
             throw new InvalidDataException("集合掉落生成计划必须同时装配实际物品依赖");
+        if (fiendwarExcluded is not null)
+            next = RemapFiendwarTakeoverPlans(plans, groundReservations, dropPlans, hellRewardPlans, fiendwarExcluded);
         var route = new DungeonFixedRoute(Array.AsReadOnly(plans.ToArray()),
             Array.AsReadOnly(topology.Links!.Select(link => new DungeonRouteConnection(link.First, link.Second)).ToArray()));
         // 原生clear condition/destroy object独立发送39，不要求OBJ另声明quest type。
@@ -1041,7 +1046,7 @@ internal sealed partial class GameSession
                 error is InvalidDataException or NotSupportedException or FileNotFoundException or OverflowException)
             { return null; }
         }
-        var ground = new DungeonGroundState(run!, route.AllRooms, groundReservations, drops is null ? "" : "monster/monster.lst", passiveGrounds);
+        var ground = new DungeonGroundState(run!, route.AllRooms, groundReservations, drops is null ? "" : "monster/monster.lst", passiveGrounds, fiendwarExcluded);
         var dungeon = new FormalDungeon(run!.Entry, route, run, authority, mapSeed,
             ground, pools, draw ?? RandomNumberGenerator.GetInt32, prepareDrops, dropPlans.ToImmutable())
             { NextObjectKey = next, QuestDrops = questDrops, RewardItems = items ?? SessionItems, OrdinaryReturnPosition = ordinaryReturn, HellRewardPlans = hellRewardPlans.ToImmutable(),
@@ -1925,8 +1930,8 @@ internal sealed partial class GameSession
                 Selected = tagStore.CommitTagEvildomReturn(owner, Selected, dungeon.Run.Snapshot.Identity.InstanceId,
                     back, Selected.Return, after == before ? null : new InventoryPlan(before, after, "dungeon_retreat_stamina", new(Selected)),
                     DfoServer.Game.TagEvildom.TagEvildomPeriod.At(retreatAt).Day);
-            else if (Selected.Position != back || after != before)
-                Selected = repository.Save(owner, Selected, back, Selected.Return,
+            else if (Selected.Position != back || fiendwarReturn?.Defeat == true && Selected.Return != back || after != before)
+                Selected = repository.Save(owner, Selected, back, fiendwarReturn?.Defeat == true ? back : Selected.Return,
                     after == before ? null : new InventoryPlan(before, after, "dungeon_retreat_stamina", new(Selected)));
         }
         if (dungeon.Run.HopeCatalog is { } hope && dungeon.Run.HopeBinding is { } binding)
@@ -1937,7 +1942,7 @@ internal sealed partial class GameSession
         if (dungeon.Run.Return(dungeon.Run.Snapshot.Identity, Guid.NewGuid()).Outcome != DungeonRunOutcome.Accepted) return null;
         dungeon.Ground.ExpireRun();
         // 原生离图保留双成员并恢复队首；返城提交只更新主角记录，不能据此作废已安装的备用资料。
-        var raidChange = ReleaseCurrentRaidDungeon();
+        var raidChange = ReleaseCurrentRaidDungeon(fiendwarFailure: fiendwarReturn?.Defeat ?? true);
         if (fiendwarReturn is not null) raidChange = fiendwarReturn.Install();
         ReleaseCurrentEvildomWarDungeon();
         formalDungeon = null;

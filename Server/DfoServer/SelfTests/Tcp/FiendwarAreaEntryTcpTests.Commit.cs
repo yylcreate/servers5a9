@@ -14,7 +14,8 @@ namespace DfoServer.Testing;
 internal static partial class FiendwarAreaEntryTcpTests
 {
     // 复用原TCP四人及夹具库；两人准备动态遭遇，两名队员各持一个原本体Run。
-    static void VerifyCommitWindows(GameSession[] sessions, TcpTestFixture fixture, LukeRaidClockTests.Clock clock, TcpTestResources resources)
+    static void VerifyCommitWindows(GameSession[] sessions, TcpTestFixture fixture, LukeRaidClockTests.Clock clock,
+        TcpTestResources resources, FiendwarAreaTravelReservation[] areaRows)
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var admissions = sessions.Select(session => (RaidDungeonAdmission)typeof(GameSession)
@@ -25,7 +26,7 @@ internal static partial class FiendwarAreaEntryTcpTests
         var stateField = typeof(AntonRaidBattle).GetField("current", flags)!;
         var project = typeof(AntonRaidBattle).GetMethod("ProjectFiendwar", flags)!;
         var engine = new FiendwarBattlefield(battle.FiendwarDefinition!, new());
-        int enemyArea = source.FiendwarPositions[actors[0].Character];
+        int enemyArea = areaRows[0].Plan.Position!.Area;
         int enemyDungeon = battle.FiendwarDefinition!.Areas[enemyArea].DungeonId;
         var repository = new CharacterRepository(fixture.Database);
         foreach (string window in new[] { "after-commit", "delete-before-commit", "local-deadline-before-commit", "deadline-before-commit" })
@@ -35,12 +36,16 @@ internal static partial class FiendwarAreaEntryTcpTests
             field = engine.CompleteArea(field, 28, clock.GetUtcNow()).State;
             field = engine.CompleteArea(field, 29, clock.GetUtcNow()).State;
             var positions = source.FiendwarPositions;
-            for (int index = 0; index < actors.Length; index++) positions = positions.SetItem(actors[index].Character, index < 2 ? enemyArea : index == 2 ? 30 : 31);
+            for (int index = 0; index < actors.Length; index++) positions = positions.SetItem(actors[index].Character,
+                index < 2 ? source.FiendwarPositions[actors[index].Character] : index == 2 ? 30 : 31);
             var staged = (AntonRaidBattleView)project.Invoke(battle, [source with { FiendwarPositions = positions }, field])!;
             stateField.SetValue(battle, staged);
             That(staged.Fiendwar!.Areas[enemyArea].Enemy is not null && staged.Symbols["[top boss state]"] == 1 &&
                 staged.Symbols["[bot boss state]"] == 1, "真实三营锁存开放双世界，原动态敌军仍存在");
             var target = Target(enemyDungeon);
+            var rows = areaRows.Take(2).Select(row => row with { Expected = row.Actor.Session.Selected! }).ToArray();
+            That(battle.ReserveFiendwarPending(rows, positions[actors[0].Character], target) is not null,
+                "入口SQL窗口保留source安全位置，以精确pending占用目标");
             var topTarget = Target(battle.FiendwarDefinition.Areas[30].DungeonId);
             var botTarget = Target(battle.FiendwarDefinition.Areas[31].DungeonId);
             Guid runId = Guid.NewGuid(), topId = Guid.NewGuid(), botId = Guid.NewGuid();
@@ -49,6 +54,7 @@ internal static partial class FiendwarAreaEntryTcpTests
             PartyDungeonReservation[] preparedReservations = [];
             PartyDungeonInstance? instance = null;
             var originalPositions = sessions.Take(2).Select(session => session.Selected!.Position).ToArray();
+            var originalReturns = sessions.Take(2).Select(session => session.Selected!.Return).ToArray();
             if (window == "after-commit")
             {
                 var party = sessions[0].CurrentParty!.Invoke()!;
@@ -104,6 +110,10 @@ internal static partial class FiendwarAreaEntryTcpTests
                     session.CurrentFormalDungeonScene()?.Snapshot.Identity.InstanceId == runId), "SQL后目标失效仍完整安装两名原成员的正式Run");
                 That(battle.View.FiendwarExpiredRuns.Contains(runId) && !battle.View.FiendwarExpiredRuns.Contains(topId) &&
                     !battle.View.FiendwarExpiredRuns.Contains(botId), "提交后删除只标记失配原Run，两个本体Run不受影响");
+                var beforeOrdinaryExit = battle.View;
+                That(beforeOrdinaryExit.Fiendwar!.FailedTargets.GetValueOrDefault(target.Area)?.RunId != runId &&
+                    primary.All(row => !battle.CanReturnFiendwarDefeat(row.actor, runId)),
+                    "真实双世界状态2只全局删军团，未产生本Run的准确战败事实或战败退出资格");
                 using (var returning = battle.ReserveFiendwarReturn(primary[0].actor, runId))
                     That(returning is null && !battle.View.FiendwarBridgeReturns.ContainsKey(runId), "普通目标失效不伪造桥返回规则");
                 That(battle.ObserveFiendwarRun(runId, primary.Select(row => row.actor).ToArray(), reservations[0].Charge.MapId, false) is null,
@@ -114,12 +124,19 @@ internal static partial class FiendwarAreaEntryTcpTests
                     var returned = instance!.Execute(_ => sessions[member].ReturnFromFormalDungeon());
                     That(returned is not null && sessions[index].Phase == SessionPhase.Town &&
                         sessions[index].CurrentFormalDungeonScene() is null && returned.Character.Position == originalPositions[index] &&
-                        battle.FiendwarPosition(actors[index].Character) == enemyArea,
+                        returned.Character.Return == originalReturns[index] &&
+                        battle.FiendwarPosition(actors[index].Character) == originalPositions[index].Area,
                         "原系统退场入口消费过期Run并返回既有安全点，保留原区域身份");
                     _ = instance.Detach(sessions[index]);
                 }
                 That(!battle.View.FiendwarExpiredRuns.Contains(runId) && battle.IsFiendwarRunCurrent(topId) &&
                     battle.IsFiendwarRunCurrent(botId), "退场释放原Run且不释放两个有效本体Run");
+                That(actors.All(actor => battle.View.FiendwarFailureCounts.GetValueOrDefault(actor.Character) ==
+                        beforeOrdinaryExit.FiendwarFailureCounts.GetValueOrDefault(actor.Character) &&
+                    battle.View.FiendwarRecoveryEnds.GetValueOrDefault(actor.Character) ==
+                        beforeOrdinaryExit.FiendwarRecoveryEnds.GetValueOrDefault(actor.Character)) &&
+                    battle.View.Fiendwar!.FailedTargets == beforeOrdinaryExit.Fiendwar!.FailedTargets,
+                    "普通全局失效经真实退场返回source且保留Return，不给本人或其它原成员新增次数/禁闭或军团失败事实");
             }
             else
             {

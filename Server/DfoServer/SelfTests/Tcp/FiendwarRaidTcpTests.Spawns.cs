@@ -17,8 +17,13 @@ internal static partial class FiendwarRaidTcpTests
                 109008128 or 109008129 or 109008113 or 109008107).ToArray();
         if (parents.Length == 0) return false;
         var leader = team[0];
-        That(rooms.TryGetValue(leader.Id, out var room) && room.Length is 56 or 80,
-            "动态生成通过正式MAI取得本房serial、地图和种子");
+        That(rooms.TryGetValue(leader.Id, out var room) && (room.Length switch
+        {
+            56 => U32(room) == 0x3149414D,
+            72 => U32(room) == 0x3249414D,
+            80 => U32(room) == 0x3349414D,
+            _ => false
+        }), "动态生成通过长度与magic精确匹配的正式MAI取得本房serial、地图和种子");
         bool guide = U32(room!, 8) is >= 5350 and <= 5358;
         var occupied = Enumerable.Range(0, map[18]).Select(index => U16(map, 19 + index * 22 + 6))
             .Concat(team.Select(peer => peer.Id)).ToHashSet();

@@ -17,9 +17,12 @@ internal static partial class FiendwarBattlefieldTests
     internal static void RunNeutralRules(PvfArchive pvf)
     {
         int before = Count;
+        FiendwarEncounterTests.RunCore();
+        SinglePlayerDungeonRunTests.RunFiendwarGradeMonsterAi();
         var definition = RaidCatalog.Load(pvf).Find(2)!;
         var resources = RaidResourceLoader.Load(pvf, definition, SelfTestCatalogs.Dungeons(pvf), new ItemResources(pvf).Items);
         var script = resources.Fiendwar!;
+        VerifyFailuresAndProduction(script);
         var entryCatalog = resources.EntryCatalog!;
         var rooms = SelfTestCatalogs.Rooms(pvf);
 
@@ -92,34 +95,42 @@ internal static partial class FiendwarBattlefieldTests
 
         var battleCoexist = new AntonRaidBattle(script.Script, kind: RaidKind.Fiendwar,
             clock: new LukeRaidClockTests.Clock(now), fiendwar: script);
+        area20WithBoth = area20WithBoth with { Instance = battleCoexist.Instance };
         SetFiendwarState(battleCoexist, area20WithBoth);
 
         That(battleCoexist.AllowsFiendwarEntry(area20Dungeon) &&
-            battleCoexist.FiendwarMaze(area20Dungeon, allCandidates) == 3,
-            "enemy_monster 并存时优先进入 Enemy 对应迷宫(Kind 4 -> ordinal 3 超合金恶魔)");
+            battleCoexist.FiendwarMaze(area20Dungeon, allCandidates) == 5,
+            "enemy_monster 并存时优先进入中立怪迷宫 ordinal 5");
+        var monsterTarget = battleCoexist.FiendwarTarget(area20Dungeon, allCandidates)!;
+        That(monsterTarget.Side == FiendwarTargetSide.Monster && monsterTarget.SelectedSerial == 201 && monsterTarget.Grade == 1,
+            "原target显式冻结本次中立侧及serial，仍保留两侧身份");
 
-        var afterEnemyCleared = coexistEngine.CompleteArea(area20WithBoth, 20, now.AddSeconds(5)).State;
-        That(afterEnemyCleared.Areas[20].Enemy is null &&
-            !afterEnemyCleared.Areas[20].Warning &&
-            afterEnemyCleared.Areas[20].Monster == new FiendwarUnit(201, 1) &&
-            afterEnemyCleared.Areas[20].Occupied &&
+        var afterMonsterCleared = coexistEngine.CompleteArea(area20WithBoth, 20, now.AddSeconds(5), monsterTarget).State;
+        That(afterMonsterCleared.Areas[20].Monster is null && afterMonsterCleared.Areas[20].Enemy == new FiendwarUnit(101, 4) &&
+            afterMonsterCleared.Areas[20].Warning && afterMonsterCleared.Areas[20].Occupied &&
+            afterMonsterCleared.Timers[new("move_enemy", 20)] == area20WithBoth.Timers[new("move_enemy", 20)] &&
+            afterMonsterCleared.Timers[new("warning_enemy", 20)] == area20WithBoth.Timers[new("warning_enemy", 20)] &&
+            afterMonsterCleared.Dungeons[area20Dungeon] == "open",
+            "中立侧通关仅清原中立serial，军团、预警及原End保持");
+
+        SetFiendwarState(battleCoexist, afterMonsterCleared);
+        That(battleCoexist.AllowsFiendwarEntry(area20Dungeon) &&
+            battleCoexist.FiendwarMaze(area20Dungeon, allCandidates) == 3 &&
+            !battleCoexist.IsFiendwarTargetCurrent(monsterTarget, area20Dungeon, monsterTarget.MazeOrdinal),
+            "中立通关后剩余军团仍可进图，旧中立target不能再次清除");
+
+        var enemyTarget = battleCoexist.FiendwarTarget(area20Dungeon, allCandidates)!;
+        var afterEnemyCleared = coexistEngine.CompleteArea(afterMonsterCleared, 20, now.AddSeconds(10), enemyTarget).State;
+        That(afterEnemyCleared.Areas[20] is { Enemy: null, Monster: null, Occupied: true, Warning: false } &&
             !afterEnemyCleared.Timers.ContainsKey(new("move_enemy", 20)) &&
             !afterEnemyCleared.Timers.ContainsKey(new("warning_enemy", 20)) &&
-            afterEnemyCleared.Dungeons[area20Dungeon] == "open",
-            "击败并存格敌军仅清除 Enemy、Warning 与敌军移动/预警计时，保留原中立怪、占领与 open 状态");
+            afterEnemyCleared.Dungeons[area20Dungeon] == "open", "军团侧第二战只清敌军及其时钟，普通区域保持open");
+        bool staleRejected = false;
+        try { _ = coexistEngine.CompleteArea(afterMonsterCleared, 20, now.AddSeconds(10), monsterTarget); }
+        catch (FiendwarEntryChangedException) { staleRejected = true; }
+        That(staleRejected, "迟到中立clear不能借现存Enemy清除另一侧");
 
-        SetFiendwarState(battleCoexist, afterEnemyCleared);
-        That(battleCoexist.AllowsFiendwarEntry(area20Dungeon) &&
-            battleCoexist.FiendwarMaze(area20Dungeon, allCandidates) == 5,
-            "清除敌军后剩余中立怪仍可进图，且命中 ordinal 5(兽人队长)");
-
-        var afterMonsterCleared = coexistEngine.CompleteArea(afterEnemyCleared, 20, now.AddSeconds(10)).State;
-        That(afterMonsterCleared.Areas[20].Monster is null &&
-            afterMonsterCleared.Areas[20].Occupied &&
-            afterMonsterCleared.Dungeons[area20Dungeon] == "open",
-            "清除中立怪后普通战场区域保持 open 与 Occupied，允许后续刷怪或移动再次进图");
-
-        var facilityCleared = coexistEngine.CompleteArea(afterMonsterCleared, 15, now.AddSeconds(12)).State;
+        var facilityCleared = coexistEngine.CompleteArea(afterEnemyCleared, 15, now.AddSeconds(12)).State;
         That(facilityCleared.Dungeons[script.Areas[15].DungeonId] == "clear",
             "设施、营地等固定区域通关后仍正常转为 clear");
 

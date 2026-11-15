@@ -1,7 +1,9 @@
 using System.Collections.Immutable;
 using System.Reflection;
+using System.Buffers.Binary;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
+using DfoServer.Game.Dungeons;
 using DfoServer.Game.Inventory.Services;
 using DfoServer.Game.Raids;
 using DfoServer.Game.Session;
@@ -10,6 +12,7 @@ using DfoServer.GameWorld.Raids;
 using DfoServer.GameWorld.Towns;
 using DfoServer.Network;
 using DfoServer.Network.Protocol;
+using DfoServer.Network.Parsers;
 using DfoServer.Persistence;
 using static DfoServer.Testing.TestCheck;
 using static DfoServer.Testing.TcpPeer;
@@ -42,7 +45,7 @@ internal static class FiendwarNeutralTcpTests
             });
             var items = resources.ItemResources;
             InventoryService.Commit(repository, owner, role,
-                new InventoryService(items.Items, items.GoldLimits, items.EpicPieces).Grant(role, [new(10306760, 2)]));
+                new InventoryService(items.Items, items.GoldLimits, items.EpicPieces).Grant(role, [new(10306760, 2), new(1000, 2)]));
         }
 
         var raid = RaidCatalog.Load(resources.Archive).PrepareResources(resources.Archive,
@@ -90,39 +93,164 @@ internal static class FiendwarNeutralTcpTests
         That(fieldEnemies.Contains(20) && fieldMonsters.Contains(20), "并存场景 1527 与 1526 同时包含区域 20");
 
         TravelTo(20, clearTarget: false);
-        var firstMonsters = EnterAndClearCurrentArea(20);
-        That(firstMonsters.Contains(107013152u) && !firstMonsters.Contains(107013145u),
-            "区域 20 enemy_monster 并存时首次进图优先出战 Enemy(Kind 4 -> 107013152 超合金恶魔)");
-        Read("after coexistence first clear");
-        That(!fieldEnemies.Contains(20) && fieldMonsters.Contains(20) && battle.AllowsFiendwarEntry(291100354),
-            "并存区域首战击败 Enemy 后只清除 1527 敌军，1526 中立怪仍在且区域 20 保持可再入场");
+        var sourcePosition = peer.SavedTownPosition();
+        SinglePlayerDungeonRun? capturedSourceRun = null;
+        HashSet<ushort>? capturedOldKeys = null;
+        SinglePlayerDungeonRun sourceRun;
+        HashSet<ushort> oldKeys;
+        List<WirePacket> takeoverFrames = [];
+        int takeoverStart = -1;
+        WirePacket? sourceOffer = null;
+        var session = ProbeSession();
+        var previousCancel = session.FiendwarTakeoverCancelArrived!;
+        var retired = new TaskCompletionSource<AntonRaidBattle.FiendwarTakeover>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.FiendwarTakeoverCancelArrived = async transfer =>
+        {
+            bool written = await previousCancel(transfer);
+            retired.TrySetResult(transfer);
+            await resume.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            return written;
+        };
+        HashSet<uint> firstMonsters;
+        try
+        {
+            firstMonsters = EnterAndClearCurrentArea(20, segment: true, output: takeoverFrames, beforeClear: () =>
+            {
+                // Enter内部完成真实FWL与安装后，首个清怪回调尚未上报终杀，才能读取原formal。
+                capturedSourceRun ??= ProbeRun();
+                capturedOldKeys ??= capturedSourceRun.FiendwarPreviousKeys().ToHashSet();
+                // 每房更新真实清怪前水位，最终窗口从末房终杀之前起算，不混入首次36的合法15。
+                takeoverStart = takeoverFrames.Count;
+                sourceOffer = takeoverFrames.Last(row => row is { Kind: 0, Opcode: FiendwarKeyLeaseRequests.Opcode, Body.Length: 80 } &&
+                    row.Body[4] == (byte)FiendwarKeyLeaseKind.Offer &&
+                    new Guid(row.Body.AsSpan(24, 16)) == capturedSourceRun.Snapshot.Identity.InstanceId);
+            });
+            sourceRun = capturedSourceRun ?? throw new InvalidOperationException("真实入场清怪前未捕获source Run");
+            oldKeys = capturedOldKeys ?? throw new InvalidOperationException("真实入场清怪前未捕获source对象键");
+            var transfer = await retired.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var sourceField = typeof(GameSession).GetField("fiendwarTakeoverSource", flags)!;
+            var retiredSource = sourceField.GetValue(session)!;
+            var actor = transfer.Pending.Members.Single().Actor;
+            That(transfer.Stage == AntonRaidBattle.FiendwarTakeoverStage.Retired &&
+                session.GetState() == UserState.DungeonSelect && !session.CheckState(UserStateRequirement.DungeonContext) &&
+                session.CheckState(UserStateRequirement.WorldReady) && ReferenceEquals(ProbeRun(), sourceRun),
+                "真实中立终点Retire后的Returned只在准确接管凭证下投影为不可战斗的DungeonSelect，不提前安装新Run");
+            actor.Owner.Execute(() =>
+            {
+                sourceField.SetValue(session, null);
+                bool rejected = false;
+                try { session.GetState(); }
+                catch (InvalidOperationException) { rejected = true; }
+                finally { sourceField.SetValue(session, retiredSource); }
+                That(rejected, "移除精确接管source后普通Returned仍拒绝状态读取，未全局放行");
+                return true;
+            });
+            var original = session.Selected!;
+            var beforeRun = sourceRun.Snapshot;
+            var fact = sourceRun.ClearFact;
+            var formal = typeof(GameSession).GetProperty("formalDungeon", flags)!.GetValue(session)!;
+            var ground = (DungeonGroundState)formal.GetType().GetProperty("Ground")!.GetValue(formal)!;
+            var beforeGround = ground.Snapshot;
+            var occupied = ground.OccupiedKeysSnapshot().Order().ToArray();
+            string beforeSql = RetiredSql();
+            var discardSource = original.Inventory.Items.Single(item => item.Core.ItemId == 1000);
+            byte[] discard = new byte[12];
+            BinaryPrimitives.WriteUInt16LittleEndian(discard, 1453);
+            BinaryPrimitives.WriteUInt16LittleEndian(discard.AsSpan(2), 266);
+            discard[4] = (byte)discardSource.Position.List;
+            BinaryPrimitives.WriteUInt16LittleEndian(discard.AsSpan(5), checked((ushort)discardSource.Position.Index));
+            BinaryPrimitives.WriteUInt32LittleEndian(discard.AsSpan(7), 1);
+            peer.Send(37, new byte[8]);
+            takeoverFrames.AddRange(Read("retired old loading"));
+            peer.Send(39, FormalDungeonTcpTests.Death(oldKeys.First(key => key != peer.Id), peer.Id, 95));
+            takeoverFrames.AddRange(Read("retired old death"));
+            peer.Send(47, discard);
+            takeoverFrames.AddRange(Read("retired old discard"));
+            var afterGround = ground.Snapshot;
+            That(ReferenceEquals(session.Selected, original) && ReferenceEquals(sourceRun.ClearFact, fact) &&
+                sourceRun.Snapshot.Identity == beforeRun.Identity && sourceRun.Snapshot.Phase == beforeRun.Phase &&
+                sourceRun.Snapshot.CurrentMap == beforeRun.CurrentMap && sourceRun.Snapshot.LivingMonsters.SequenceEqual(beforeRun.LivingMonsters) &&
+                afterGround.Identity == beforeGround.Identity && afterGround.Map == beforeGround.Map &&
+                afterGround.Items.SequenceEqual(beforeGround.Items) && ground.OccupiedKeysSnapshot().Order().SequenceEqual(occupied) &&
+                !ground.HasPendingOperation && RetiredSql() == beforeSql && session.CurrentFiendwarKeyPreparation() is null,
+                "退休暂停窗口的真实registry 37/39/47不改变Selected、库存、原Run/ClearFact、Ground、SQL或建立半个新场景");
 
-        // 同格剩余中立怪：从邻格再次走入区域 20 验证第二次进图命中兽人队长(107013145)。
-        int adjacent = raid.Fiendwar!.Areas[20].Neighbours
-            .FirstOrDefault(next => !fieldEnemies.Contains(next) && !fieldMonsters.Contains(next));
-        if (adjacent == 0) adjacent = raid.Fiendwar!.Areas[20].Neighbours[0];
-        TravelTo(adjacent, clearTarget: true);
-        TravelTo(20, clearTarget: false);
-        var secondMonsters = EnterAndClearCurrentArea(20);
-        That(secondMonsters.Contains(107013145u) && !secondMonsters.Contains(107013152u),
-            "区域 20 残留中立怪再次进图必须命中兽人队长(107013145)");
+            string RetiredSql() => fixture.Snapshot("SELECT * FROM characters ORDER BY id") +
+                fixture.Snapshot("SELECT * FROM character_dungeon_state ORDER BY character_id") +
+                fixture.Snapshot("SELECT * FROM character_inventory_items ORDER BY item_uid") +
+                fixture.Snapshot("SELECT * FROM inventory_audit_log ORDER BY rowid");
+        }
+        finally
+        {
+            resume.TrySetResult();
+            session.FiendwarTakeoverCancelArrived = previousCancel;
+        }
+        That(firstMonsters.Contains(107013145u) && !firstMonsters.Contains(107013152u),
+            "区域20并存时首次进入中立怪兽人队长，选图冻结中立serial");
+        takeoverFrames.AddRange(Read("after coexistence first clear"));
+        for (int budget = 0; ProbeRun().Snapshot.Identity.InstanceId == sourceRun.Snapshot.Identity.InstanceId && budget < 8; budget++)
+            takeoverFrames.AddRange(Read("automatic takeover ready"));
+        var enemyRun = ProbeRun();
+        int? resourceCoinLimit = raid.EntryCatalog!.Find(291100354)!.CoinLimit;
+        That(resourceCoinLimit is > 0 and <= byte.MaxValue && enemyRun.Entry.CoinLimit == resourceCoinLimit,
+            "自动接管沿同份真实DGN冻结复活次数限制，不遗漏正式团队入场必需的CoinLimit");
+        That(fieldEnemies.Contains(20) && fieldMonsters.Contains(20) && sourceRun.Phase == SinglePlayerDungeonPhase.Returned &&
+            enemyRun.Snapshot.Identity.InstanceId != sourceRun.Snapshot.Identity.InstanceId &&
+            peer.SavedTownPosition() == sourcePosition && oldKeys.Where(key => key != peer.Id).All(enemyRun.CanLeaseFiendwarObjectKey) &&
+            !oldKeys.Contains(AntonTcpProbe.PeekFiendwarKey(peer)),
+            "真实中立终点不清场地或提交目标位置，自动安装新Guid敌军Run且排除全部旧静态/动态/账本键");
+        That(session.GetState() == UserState.Dungeon && session.CheckState(UserStateRequirement.DungeonContext) &&
+            typeof(GameSession).GetField("fiendwarTakeoverSource", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(session) is null &&
+            session.CurrentFiendwarPending()?.Takeover?.Stage == AntonRaidBattle.FiendwarTakeoverStage.Installed,
+            "新Offer候选及ready均经真实registry完成安装后恢复真实Dungeon资格并清原source");
+        That(takeoverStart >= 0 && sourceOffer is not null, "自动接管窗口绑定末房真实清怪前水位和最后收到的完整旧Offer");
+        var automaticFrames = takeoverFrames.Skip(takeoverStart).ToList();
+        bool OriginalCancel(WirePacket row) => row is { Kind: 0, Opcode: FiendwarKeyLeaseRequests.Opcode, Body.Length: 80 } &&
+            row.Body[4] == (byte)FiendwarKeyLeaseKind.Cancel && row.Body[5] == 1 &&
+            row.Body.AsSpan(8, 72).SequenceEqual(sourceOffer!.Body.AsSpan(8, 72));
+        int cancelled = automaticFrames.FindIndex(OriginalCancel);
+        int offered = automaticFrames.FindIndex(row => row is { Kind: 0, Opcode: FiendwarKeyLeaseRequests.Opcode, Body.Length: 80 } &&
+            row.Body[4] == (byte)FiendwarKeyLeaseKind.Offer && U32(row.Body, 64) == 0 &&
+            new Guid(row.Body.AsSpan(24, 16)) == enemyRun.Snapshot.Identity.InstanceId);
+        That(cancelled >= 0 && offered > cancelled &&
+            automaticFrames.Count(OriginalCancel) == 1 &&
+            !automaticFrames.Any(row => row is { Kind: 1, Opcode: 15 or 36 or 42 } or { Kind: 0, Opcode: 23 or 24 }),
+            "原实际FWL批次status1 Cancel先于新Run Offer；自动接管不需36/15/42或成功23/24中转");
+        var secondMonsters = EnterAndClearCurrentArea(20, takeover: true);
+        That(secondMonsters.Contains(107013152u) && !secondMonsters.Contains(107013145u),
+            "区域20自动接管的新迷宫命中超合金恶魔");
         Read("after coexistence second clear");
-        That(!fieldMonsters.Contains(20) &&
+        That(!fieldMonsters.Contains(20) && !fieldEnemies.Contains(20) &&
             battle.View.Dungeons[291100354] == RaidDungeonState.Open &&
             !battle.AllowsFiendwarEntry(291100354),
-            "击败残留中立怪后 1526 清除中立怪，区域 20 恢复 Open 且无残留怪可进图");
+            "敌军终段真实ClearFact一次双删准确Enemy/Monster，区域20保持Open并提交目标安全点");
 
         Console.WriteLine($"PASS {Count - before} 漩涡中立怪与并存区域 TCP 端到端断言");
 
-        AntonRaidBattle ProbeBattle()
+        GameSession ProbeSession()
         {
             const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
             var host = typeof(TcpTestFixture).GetField("runtimeHost", flags)!.GetValue(fixture)!;
             var protocol = host.GetType().GetFields(flags).Select(field => field.GetValue(host)).OfType<GameProtocolHandler>().Single();
             var directory = typeof(GameProtocolHandler).GetFields(flags).Select(field => field.GetValue(protocol)).OfType<OnlineSessionDirectory>().Single();
-            var session = directory.Find("fiendneutral")!;
+            return directory.Find("fiendneutral")!;
+        }
+
+        AntonRaidBattle ProbeBattle()
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var session = ProbeSession();
             var binding = typeof(GameSession).GetField("raidCombat", flags)!.GetValue(session)!;
             return (AntonRaidBattle)binding.GetType().GetProperty("Battle", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!.GetValue(binding)!;
+        }
+
+        SinglePlayerDungeonRun ProbeRun()
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var formal = typeof(GameSession).GetProperty("formalDungeon", flags)!.GetValue(ProbeSession())!;
+            return (SinglePlayerDungeonRun)formal.GetType().GetProperty("Run")!.GetValue(formal)!;
         }
 
         void InjectArea20Coexistence(AntonRaidBattle targetBattle)
@@ -183,18 +311,20 @@ internal static class FiendwarNeutralTcpTests
             }
         }
 
-        HashSet<uint> EnterAndClearCurrentArea(int area)
+        HashSet<uint> EnterAndClearCurrentArea(int area, bool segment = false, bool takeover = false,
+            List<WirePacket>? output = null, Action? beforeClear = null)
         {
             int dungeon = raid.Fiendwar!.Areas[area].DungeonId;
             var monsters = new HashSet<uint>();
-            var report = new AntonTcpProbe.AntonProbeReport { Observe = packet => Observe([packet]) };
-            AntonTcpProbe.Enter(peer, raid.EntryCatalog!, dungeon, report, clear: true, requireClearNotice: false,
+            var report = new AntonTcpProbe.AntonProbeReport { Observe = packet => { Observe([packet]); output?.Add(packet); } };
+            AntonTcpProbe.Enter(peer, raid.EntryCatalog!, dungeon, report, clear: true, leave: !segment, requireClearNotice: false,
                 beforeRoomClear: map =>
                 {
+                    beforeClear?.Invoke();
                     for (int i = 0; i < map[18]; i++)
                         monsters.Add(U32(map, 19 + i * 22 + 8));
-                });
-            That(peer.SavedTownPosition().Area == area, "清图退场返回原区域 " + area);
+                }, fiendwarTakeover: takeover);
+            if (!segment) That(peer.SavedTownPosition().Area == area, "清图退场返回原区域 " + area);
             return monsters;
         }
 

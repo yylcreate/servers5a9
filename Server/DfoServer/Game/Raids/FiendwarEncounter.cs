@@ -9,18 +9,29 @@ internal sealed record FiendwarCombatScale
     public ImmutableArray<ushort> Participants { get; }
     public int HpPercent { get; }
     public int AttackPercent { get; }
-    public FiendwarCombatScale(IEnumerable<ushort> participants, bool sharedBoss = false, bool original = false)
+    public int Grade { get; }
+    public float GradeMultiplier => (Grade + 2) / 3f;
+    public float HpMultiplier => HpPercent / 100f * GradeMultiplier;
+    public FiendwarCombatScale(IEnumerable<ushort> participants, bool sharedBoss = false, bool original = false, int grade = 1)
     {
         Participants = participants.Order().ToImmutableArray();
         if (Participants.Length < 1 || Participants.Length > (sharedBoss ? 8 : 4) ||
-            Participants.Distinct().Count() != Participants.Length)
+            Participants.Distinct().Count() != Participants.Length || grade is < 1 or > 3 || (original || sharedBoss) && grade != 1)
             throw new ArgumentException("漩涡遭遇参与者无效", nameof(participants));
         int count = Math.Min(4, Participants.Length);
         HpPercent = original ? 100 : count * 25;
         AttackPercent = original ? 100 : 40 + count * 15;
+        Grade = grade;
     }
-    public ulong ScaleHp(ulong original) => original == 0 ? 0 : Math.Max(1UL, (ulong)((UInt128)original * (uint)HpPercent / 100));
+    public ulong ScaleHp(ulong original) => Scale(original, (uint)(HpPercent * (Grade + 2)), 300);
+    public ulong ScaleDefense(ulong original) => Scale(original, (uint)(Grade + 2), 3);
     public ulong ScaleAttack(ulong original) => original == 0 ? 0 : Math.Max(1UL, (ulong)((UInt128)original * (uint)AttackPercent / 100));
+    static ulong Scale(ulong original, uint numerator, uint denominator)
+    {
+        if (original == 0) return 0;
+        var scaled = (UInt128)original * numerator / denominator;
+        return scaled > ulong.MaxValue ? ulong.MaxValue : Math.Max(1UL, (ulong)scaled);
+    }
 }
 
 internal sealed record FiendwarEncounter(Guid Instance, int Area, int Dungeon, int MazeOrdinal,

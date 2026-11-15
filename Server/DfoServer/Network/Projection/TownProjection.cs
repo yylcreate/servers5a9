@@ -496,12 +496,20 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
     public Task TravelAsync(GameConnectionContext context, TownTravelReceipt receipt, bool auraTeleport = false, bool partyTeleport = false) =>
         TravelCoreAsync(context, receipt, auraTeleport, partyTeleport, false);
 
-    internal Task<bool> TravelFiendwarAsync(GameConnectionContext context, TownTravelReceipt receipt) =>
-        TravelCoreAsync(context, receipt, false, false, true);
+    internal Task<bool> TravelFiendwarAsync(GameConnectionContext context, Game.Raids.FiendwarTransitionReceipt receipt) =>
+        LocationAsync(context, receipt.Display, canSend: () => context.Session.CanPublishFiendwarTransition(receipt), confirmArea: true);
+
+    internal void RestoreFiendwarArea(GameConnectionContext context, Game.Raids.FiendwarTransitionReceipt receipt)
+    {
+        bool Guard() => context.Session.CanPublishFiendwarTransition(receipt);
+        context.Sender.Post(0, (ushort)NotiPacketType.USER_AREA, TownPackets.Position(receipt.Display, true), "fiendwar_source_restore", Guard,
+            () => context.Session.FinishFiendwarSourceRestore(receipt));
+        context.Sender.Post(0, (ushort)NotiPacketType.AREA_USERS, TownPackets.Transition(receipt.Display), "fiendwar_source_transition", Guard);
+    }
 
     async Task<bool> TravelCoreAsync(GameConnectionContext context, TownTravelReceipt receipt, bool auraTeleport, bool partyTeleport, bool confirmArea)
     {
-        bool CanSend() => confirmArea ? context.Session.CanPublishFiendwarAreaTravel(receipt) : context.Session.CanPublishTravel(receipt);
+        bool CanSend() => context.Session.CanPublishTravel(receipt);
         if (confirmArea && !CanSend()) return false;
         if (marriage is not null)
             await marriage.WeddingSceneAsync(context, receipt.Character, arrival: false, CanSend);

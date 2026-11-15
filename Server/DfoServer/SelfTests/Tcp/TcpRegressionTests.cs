@@ -49,6 +49,7 @@ internal static class TcpRegressionTests
         ("fiendwar-facility-rules", (_, _, resources) => FiendwarBattlefieldTests.RunFacilitiesAsync(resources.Archive)),
         ("fiendwar-neutral-rules", (_, _, resources) =>
         {
+            FiendwarResourceTests.RunCore();
             FiendwarBattlefieldTests.RunNeutralRules(resources.Archive);
             return Task.CompletedTask;
         }),

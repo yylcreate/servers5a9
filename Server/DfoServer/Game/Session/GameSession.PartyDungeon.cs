@@ -142,7 +142,7 @@ internal sealed partial class GameSession
         if (!Ready || SelectionEpoch != plan.SelectionEpoch || !ReferenceEquals(Selected, plan.Character) ||
             !(Phase == SessionPhase.MapSelect && formalDungeon is null ||
                 Phase == SessionPhase.Settlement && FormalDungeonResultFocus() is not null || CanReserveStrongway2019Matching(plan) ||
-                CanReserveAntonHatchery(plan)) || HasPendingTownQuestCommit) return null;
+                CanReserveAntonHatchery(plan) || CanReserveFiendwarTakeover(plan)) || HasPendingTownQuestCommit) return null;
         var dungeon = plan.Dungeon;
         if (dungeon.EvildomWarChallengeEntry is { } challenge && !IsCurrentEvildomWarChallengeAdmission(challenge)) return null;
         if (dungeon.Strongway2019Admission is { } strongway && !IsCurrentStrongway2019Admission(strongway)) return null;
@@ -226,6 +226,10 @@ internal sealed partial class GameSession
         if (!ReferenceEquals(Selected, plan.Character) || SelectionEpoch != plan.SelectionEpoch ||
             committed.Id != plan.Character.Id || committed.Revision <= plan.Character.Revision)
             throw new InvalidOperationException("已提交组队入场的成员身份变化");
+        var takeoverInstall = plan.FiendwarInstallation;
+        if (plan.FiendwarTakeover is not null && (takeoverInstall is null || Phase != takeoverInstall.Phase ||
+            !ReferenceEquals(fiendwarTakeoverSource, takeoverInstall.Source) || !ReferenceEquals(formalDungeon, takeoverInstall.Source.Dungeon)))
+            throw new InvalidOperationException("已提交接管安装失去原冻结来源");
         // 入场名册与本人槽位属于本次Run；队友离线后结算仍沿用原槽位。
         var installing = plan.Dungeon with
         {
@@ -240,9 +244,10 @@ internal sealed partial class GameSession
         }
         if (formalDungeon is { } previous)
         {
-            if (previous.Run.Return(previous.Run.Snapshot.Identity, Guid.NewGuid()).Outcome != DungeonRunOutcome.Accepted)
+            bool retiredSource = takeoverInstall?.Source.Dungeon == previous;
+            if (!retiredSource && previous.Run.Return(previous.Run.Snapshot.Identity, Guid.NewGuid()).Outcome != DungeonRunOutcome.Accepted)
                 throw new InvalidOperationException("已提交组队再挑战不能结束原结算实例");
-            previous.Ground.ExpireRun();
+            if (!retiredSource) previous.Ground.ExpireRun();
         }
         installing.Run.FreezeFatigueAcceleration(PremiumPcRoom ? reservation.Charge.FatigueAccelerationPercent : 0);
         installing.Ground.PublishPassiveEntry();
@@ -258,9 +263,15 @@ internal sealed partial class GameSession
         CurrentDungeonSelection = null;
         pendingDungeonContinuation = null;
         pendingQuestReplay = null;
-        SetState(SessionPhase.Loading);
+        if (takeoverInstall is { Phase: SessionPhase.Loading, Source.Dungeon: not null })
+        {
+            // 换Run仍须清旧电影状态、FWL准备及其它入场状态；不是开放普通Loading自环。
+            pendingCinematicClear = null;
+            ApplyState(SessionPhase.Loading);
+        }
+        else SetState(SessionPhase.Loading);
         var payment = reservation.Charge.InventoryPayment;
-        return FormalReceipt() with { EntryItemConsumedSlots = installing.HellTicket is null ? payment?.ChangedSlots ?? [] : [],
+        var receipt = FormalReceipt() with { EntryItemConsumedSlots = installing.HellTicket is null ? payment?.ChangedSlots ?? [] : [],
             FatigueEnergySlots = QuickSlotEquipmentEnergy.ChangedSlots(plan.Character.Inventory, committed.Inventory),
             HellConsumedSlots = installing.HellTicket is not null ? payment?.ChangedSlots ?? [] : [],
             HellTicket = installing.HellTicket, LegendTicket = installing.LegendTicket,
@@ -268,6 +279,8 @@ internal sealed partial class GameSession
             BattlePassMissionClock = reservation.Charge.Fatigue > 0 ? reservation.Charge.BattlePassMissionClock : null, EnterCounts = result.EnterCounts,
             EntryChangedCurrencies = payment?.ChangedCurrencies ?? [],
             ChannelConsumedSlots = installing.ChannelCost?.Consume is not null ? payment?.ChangedSlots ?? [] : [] };
+        fiendwarTakeoverSource = null;
+        return receipt;
     });
 
     internal void RemovePartyDungeon(PartyDungeonInstance instance)
@@ -276,7 +289,11 @@ internal sealed partial class GameSession
             PartyDungeon = null;
     }
 
-    internal sealed record PartyExitPreparation(PartyDungeonExitReservation Reservation, long Epoch, object Context, PartyDungeonExitKind Kind);
+    internal sealed record PartyExitPreparation(PartyDungeonExitReservation Reservation, long Epoch, object Context, PartyDungeonExitKind Kind) : IDisposable
+    {
+        internal DfoServer.Game.Raids.AntonRaidBattle.FiendwarMovement? FiendwarReturn { get; init; }
+        public void Dispose() => FiendwarReturn?.Dispose();
+    }
 
     internal PartyExitPreparation? PreparePartyExit(PartyDungeonExitKind kind) => owner.Execute(() =>
     {
@@ -288,7 +305,7 @@ internal sealed partial class GameSession
             ValidateDungeonSelection();
             return new PartyExitPreparation(new(owner, character, selection.ReturnPosition, null), SelectionEpoch, selection, kind);
         }
-        if (!(kind == PartyDungeonExitKind.FiendwarKeyRecovery ? PartyDungeon is { IsExecuting: true } : CanMutatePartyDungeon) || formalDungeon is not { } dungeon ||
+        if (!(kind is PartyDungeonExitKind.FiendwarKeyRecovery or PartyDungeonExitKind.FiendwarDefeat ? PartyDungeon is { IsExecuting: true } : CanMutatePartyDungeon) || formalDungeon is not { } dungeon ||
             dungeon.Ground.HasPendingOperation || HasPendingFormalCard || pendingQuestCompletion is not null ||
             dungeon.HasPendingFatigue || HasPendingQuestScene || dungeon.Run.HasPendingDeath || dungeon.Run.HasPendingSettlement ||
             dungeon.PendingHopeReward is not null && !dungeon.HopeRewardConfirmed ||
@@ -298,6 +315,7 @@ internal sealed partial class GameSession
             PartyDungeonExitKind.HellSelection => CanBeginClearedHellSelection(0),
             PartyDungeonExitKind.EvildomWarRetreat => CanRetreatEvildomWar(),
             PartyDungeonExitKind.FiendwarKeyRecovery => CanRecoverFiendwarKeys(dungeon.Run.Scene.Identity.InstanceId),
+            PartyDungeonExitKind.FiendwarDefeat => raidCombat?.Battle.CanReturnFiendwarDefeat(raidCombat.Actor, dungeon.Run.Scene.Identity.InstanceId) == true,
             PartyDungeonExitKind.ResultSelection or PartyDungeonExitKind.ResultReturn =>
                 FormalDungeonResultFocus() is not null || RaidDungeonResultFocus() is not null,
             _ => FormalDungeonResultFocus() is not null
@@ -313,10 +331,14 @@ internal sealed partial class GameSession
         var inventory = after == character.Inventory ? null : new InventoryPlan(character.Inventory, after, "dungeon_retreat_stamina", new(character));
         var activeHope = dungeon.Run.HopeBinding is { } binding
             ? character.ActiveMainQuests.SingleOrDefault(q => q.AcceptanceId == binding.Acceptance.AcceptanceId) : null;
-        if (RaidDungeonExitPosition(dungeon, character) is not { } destination) return null;
+        var movement = kind == PartyDungeonExitKind.FiendwarDefeat && raidCombat is { } fiendwar
+            ? fiendwar.Battle.ReserveFiendwarReturn(fiendwar.Actor, dungeon.Run.Scene.Identity.InstanceId) : null;
+        if (kind == PartyDungeonExitKind.FiendwarDefeat && movement is null) return null;
+        var destination = movement is null ? RaidDungeonExitPosition(dungeon, character) : FiendwarReturnPosition(movement.Destination);
+        if (destination is null) { movement?.Dispose(); return null; }
         return new PartyExitPreparation(new(owner, character, destination, inventory)
-            { Hope = activeHope is null ? null : new(dungeon.Run.HopeCatalog!,activeHope) },
-            SelectionEpoch, dungeon, kind);
+            { Hope = activeHope is null ? null : new(dungeon.Run.HopeCatalog!,activeHope), ReturnPosition = movement?.Defeat == true ? destination : null },
+            SelectionEpoch, dungeon, kind) { FiendwarReturn = movement };
     });
 
     internal PartyDungeonNotice InstallPartyExit(PartyExitPreparation prepared, Character committed,
@@ -338,7 +360,8 @@ internal sealed partial class GameSession
             bool isHope = dungeon.Entry.Hope is not null;
             uint dungeonId = dungeon.Entry.DungeonId;
             dungeon.Ground.ExpireRun();
-            raidChange = ReleaseCurrentRaidDungeon();
+            raidChange = ReleaseCurrentRaidDungeon(fiendwarFailure: prepared.Kind != PartyDungeonExitKind.FiendwarKeyRecovery);
+            if (prepared.FiendwarReturn is { } movement) raidChange = movement.Install();
             ReleaseCurrentEvildomWarDungeon();
             formalDungeon = null;
             CrossConsumableCooldownBoundary(ConsumableMaintenance.Town);
@@ -357,7 +380,7 @@ internal sealed partial class GameSession
         }
         return prepared.Kind switch
         {
-            PartyDungeonExitKind.ResultReturn or PartyDungeonExitKind.EvildomWarRetreat or PartyDungeonExitKind.FiendwarKeyRecovery => new PartyDungeonNotice(PartyDungeonNoticeKind.ResultReturn, member, members,
+            PartyDungeonExitKind.ResultReturn or PartyDungeonExitKind.EvildomWarRetreat or PartyDungeonExitKind.FiendwarKeyRecovery or PartyDungeonExitKind.FiendwarDefeat => new PartyDungeonNotice(PartyDungeonNoticeKind.ResultReturn, member, members,
                 Travel: new(committed, owner.Generation, SelectionEpoch) { RaidBattleChange = raidChange,
                     ConsumableCooldowns = consumableStates.Cooldowns, ConsumableEffects = consumableStates.Effects, EnterCounts = exitCounts }),
             _ => new PartyDungeonNotice(prepared.Kind == PartyDungeonExitKind.SelectionReturn ? PartyDungeonNoticeKind.SelectionReturn :
