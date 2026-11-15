@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Dungeons;
@@ -31,6 +32,7 @@ internal static class QuestSceneTests
         var growth = global::DfoServer.Testing.SelfTestCatalogs.Growth(pvf, skills); var parameters = global::DfoServer.Testing.SelfTestCatalogs.QuestRewardParameters(pvf);
         var dungeons = global::DfoServer.Testing.SelfTestCatalogs.Dungeons(pvf); var rooms = global::DfoServer.Testing.SelfTestCatalogs.Rooms(pvf); var kills = global::DfoServer.Testing.SelfTestCatalogs.KillExperience(pvf);
         DungeonSpecificCardRewardsTests.RunResources(towns, pvf, characters, items, quests, skills);
+        VerifySolveClearDialogue(quests);
         VerifyRepeatedPassiveHunt(towns, characters, items, quests, skills, growth, dungeons, rooms, kills);
         VerifyOuterGentCages(towns, characters, items, quests, skills, growth, dungeons, rooms, kills);
         VerifyBossRoomAntNests(towns, characters, items, quests, skills, growth, dungeons, rooms, kills);
@@ -200,6 +202,43 @@ internal static class QuestSceneTests
             global::DfoServer.Testing.SelfTestCatalogs.ClearExperience(pvf),parameters);
         NonoraDungeonEntryTests.Run(towns,pvf,characters,items,quests,skills,growth,dungeons,rooms);
         Console.WriteLine($"PASS {Count-checks} 实际父子剧情、物件结算、清图交付与恢复断言（非实机）");
+    }
+
+    static void VerifySolveClearDialogue(QuestCatalog quests)
+    {
+        var parent = quests.Get(3273); var child = quests.Get(5150);
+        That(child is { CompleteNpc: -1, Condition: "[clear map]", MainQuest: 3273 } &&
+            child.IntData.SequenceEqual([70154]) && QuestRelationProgress.ClearDialogueChild(child,quests) &&
+            !QuestRelationProgress.ClearDialogueNeedsCards(child,quests),
+            "5150真实solve末清图保留达成回调，但不借用正NPC的翻牌门禁");
+        var active = new ActiveMainQuest(1,5150,0) { AcceptanceId = Guid.NewGuid() };
+        That(QuestRelationProgress.Initial(parent,quests,[5149],[active]) == 0 &&
+            QuestRelationProgress.Initial(parent,quests,[],[active]) == 2 &&
+            QuestRelationProgress.Initial(parent,quests,[5149],[active with { ConditionState = 1 }]) == 1 &&
+            QuestRelationProgress.Initial(parent,quests,[5149],[active with { AcceptanceId = Guid.Empty }]) == 1,
+            "有solve末子仍须全部前序、真实达成和原接取，不能凭文案归零父任务");
+        var noSolve = child with { Definition = child.Definition! with
+            { Fields = child.Definition!.Fields.Where(field => field.Name is not
+                ("solve message" or "male solve message" or "solve message depend on job")).ToImmutableArray() } };
+        That(!QuestRelationProgress.ClearDialogueChild(noSolve,quests) &&
+            !QuestRelationProgress.ClearDialogueChild(child with { Condition = "[seeking]" },quests) &&
+            !QuestRelationProgress.ClearDialogueChild(child with { IntData = [70154,70161] },quests) &&
+            !QuestRelationProgress.ClearDialogueChild(child with { Rewards = [new(0,10165046,null),new(0,1,null)] },quests) &&
+            !QuestRelationProgress.ClearDialogueChild(child with { Attributes = [] },quests) &&
+            !QuestRelationProgress.ClearDialogueChild(child with { MainQuest = null },quests),
+            "无solve、非清图、非零奖励合同或非父子任务不进入新的对白保留边界");
+        var jobOnly = child with { Definition = child.Definition! with
+            { Fields = child.Definition!.Fields.Where(field => field.Name is not ("solve message" or "male solve message")).ToImmutableArray() } };
+        var blank = noSolve with { Definition = noSolve.Definition! with
+            { Fields = noSolve.Definition!.Fields.Add(new("solve message",[new(6,0," \r\n")],[])) } };
+        That(QuestRelationProgress.ClearDialogueChild(jobOnly,quests) && !QuestRelationProgress.ClearDialogueChild(blank,quests),
+            "保留5150真实职业solve变体，空白描述不制造对白生命周期");
+        var reversed = new QuestCatalog(new Dictionary<int,StoryQuest>
+            { [3273] = parent with { IntData = [5150,5149] }, [5149] = quests.Get(5149), [5150] = child });
+        That(!QuestRelationProgress.ClearDialogueChild(child,reversed),"有solve但不是顺序末子仍沿原自动收尾");
+        That(QuestRelationProgress.ClearDialogueChild(quests.Get(3054),quests) &&
+            QuestRelationProgress.ClearDialogueNeedsCards(quests.Get(3054),quests),
+            "已有正完成NPC末清图继续要求实际结算和免费翻牌");
     }
 
     public static void RunStageBudgets(TcpTestResources r)
