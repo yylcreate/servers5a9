@@ -17,10 +17,14 @@ internal static class MonsterAiProjection
             (Game.Titles.FiendwarTitleFacts.IsTeamDungeon(receipt.Entry.DungeonId) || receipt.Entry.DungeonId is >= 5350 and <= 5358);
         bool dynamicRoom = counterRoom || receipt.Entry.DungeonId == EvildomWarChallengeEntryPolicy.DungeonId &&
             receipt.Entry.Difficulty == 2 && EvildomWarChallengeEntryPolicy.AllowsPartyCount(receipt.Entry.PartyMemberCount) && receipt.Entry.RaidEntry is null;
-        if (receipt.MonsterAi is not { } && receipt.HelperLanding is null && !dynamicRoom && !antonRoom) return;
+        if (receipt.MonsterAi is not { } && receipt.HelperLanding is null && !dynamicRoom && !antonRoom && receipt.SupportMembers.IsEmpty) return;
         var profile = receipt.MonsterAi ?? MonsterAiProfile.Native;
         DungeonMap map = receipt.Snapshot.CurrentMap;
         uint serial = context.NextMonsterAiSerial();
+        bool Current() => context.Session.CanPublishNativeScene(receipt) && canSend?.Invoke() != false;
+        if (!context.Sender.TryPost(0, DungeonSupportPackets.Opcode, DungeonSupportPackets.Roster(receipt, serial),
+            "dungeon_support_roster", Current))
+            throw new IOException("支援名册入队失败");
         byte[] body = MonsterAiPackets.Encode(serial, receipt.Entry.DungeonId, checked((uint)map.Id),
             receipt.MapSeed, map.Position, profile, receipt.HelperLanding);
         context.FiendwarCounterRoom = dynamicRoom ? new(serial, receipt) : null;
@@ -33,7 +37,7 @@ internal static class MonsterAiProjection
                 throw new IOException("安徒恩对象观测场景入队失败");
             return;
         }
-        await context.Sender.Send(0, MonsterAiPackets.Opcode, body, action, canSend);
+        await context.Sender.Send(0, MonsterAiPackets.Opcode, body, action, Current);
         if (dynamicRoom && context.Session.FiendwarSceneKeyOffer(receipt, serial) is { } offer)
             await context.Sender.Send(0, FiendwarKeyLeasePackets.Opcode, FiendwarKeyLeasePackets.Build(offer),
                 "fiendwar_key_scene_offer", () => canSend?.Invoke() != false && context.Session.CanPublishFiendwarKeyMessage(offer));

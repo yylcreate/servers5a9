@@ -845,7 +845,7 @@ internal sealed partial class GameSession
             !entry.IsTournament && entry.AllowsCompanionAi)
         {
             var support = debugSettings?.SupportConfiguration ?? SupportCompanionConfiguration.Default;
-            var companionRows = DungeonCompanion.EnabledRows(support.SelectionMask);
+            var companionRows = DungeonCompanion.EnabledRows(support.SelectionMask, entry.PartyMemberCount);
             if (!companionRows.IsEmpty) entry = entry with { CompanionMapRows = companionRows,
                 CompanionProfiles = DungeonCompanion.FreezeProfiles(support, debugSettings?.SupportProfiles ?? SupportCompanionCatalog.Empty,
                     draw ?? RandomNumberGenerator.GetInt32) };
@@ -1993,6 +1993,11 @@ internal sealed partial class GameSession
             PartyActors = dungeon.PartyActors,
             GuildMemberships = dungeon.GuildMemberships,
             PartySlot = dungeon.PartySlot,
+            SupportPlayerMask = checked((byte)(PartyDungeon?.Members.Aggregate(0, (mask, member) => mask | 1 << member.Slot)
+                ?? 1 << dungeon.PartySlot)),
+            SupportMembers = DungeonSupportParty.Arrange(
+                PartyDungeon?.Members.Select(member => member.Slot) ?? [dungeon.PartySlot],
+                dungeon.Run.PartyCompanions()),
             Dazzlement = dungeon.Dazzlement,
             ClearTimeMilliseconds = dungeon.ClearTimeMilliseconds
         };
