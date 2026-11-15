@@ -188,6 +188,7 @@ internal static class DevilContractTcpTests
             That(State() == repairedState, "迟到23不再次消费次数、不写库或重发背包");
         }
         VerifyStaminaExemptions(fixture, clock);
+        FormalDungeonTcpTests.VerifyBlackDiamondHellRetreat(fixture, resources, clock.GetUtcNow());
         await fixture.StopAsync();
         await VerifyNaturalRepair(source, root, resources);
 

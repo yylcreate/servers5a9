@@ -172,7 +172,9 @@ internal static partial class FormalDungeonTcpTests
                     "双人组队进入正式副本3并收到NOTI28");
                 peer0.Send(37, new byte[8]); Drain(peer0); Drain(peer1);
                 peer1.Send(37, new byte[8]);
-                That(Drain(peer0).Any(p => p is { Kind: 0, Opcode: 30 }) && Drain(peer1).Any(p => p is { Kind: 0, Opcode: 30 }),
+                var loaded1 = Drain(peer1);
+                var loaded0 = Drain(peer0);
+                That(loaded0.Any(p => p is { Kind: 0, Opcode: 30 }) && loaded1.Any(p => p is { Kind: 0, Opcode: 30 }),
                     "双人组队完成加载确认并收到NOTI30");
                 long before = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 peer0.Send(40, [0x74, 0, 4, 1, 0, 0]);
