@@ -203,7 +203,7 @@ internal sealed partial class InventoryCashShopService(ItemCatalog catalog, Cash
                 bool importedAvatarPackage = requested.PaymentMode == 1 && !selectedPackage &&
                     requested.RelatedItemId == 0 && requested.RelatedSlot == 0 &&
                     (product.Section == "package" && product.ItemId is >= 491000001 and <= 491000428 ||
-                     product.Section == "community package" && product.ItemId is >= 491010001 and <= 491011208) &&
+                     product.Section == "community package" && product.ItemId is >= 491010001 and <= 491011262) &&
                     avatars?.Get(product.ItemId).Available == true;
                 if (requested.PaymentMode != 0 && !importedAvatarPackage || product.CeraPrice < 0)
                     return InventoryResult.Reject(17) with { RejectReason = "cash_shop_product_payment_mode" };
