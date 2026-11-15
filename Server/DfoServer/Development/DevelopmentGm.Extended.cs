@@ -37,35 +37,11 @@ internal static partial class DevelopmentGm
         switch (request.Action)
         {
             case DevelopmentAction.ItemCategories:
-                return Ok(new
-                {
-                    maxRefinement = resources.Refinement.MaximumLevel, jobs = DevelopmentCatalog.JobList,
-                    categories = catalog.Items.GroupBy(row => (row.Equipment, row.Tag)).OrderBy(group => !group.Key.Equipment).ThenBy(group => group.Key.Tag)
-                        .Select(group => new { equipment = group.Key.Equipment, tag = group.Key.Tag, count = group.Count(), real = group.Count(row => !row.Placeholder) }),
-                    // 武器子类（PVF 路径目录名）与数量；real 为去掉占位模板后的数量。
-                    weaponSubs = catalog.Items.Where(row => row.Equipment && row.Sub.Length > 0).GroupBy(row => row.Sub).OrderBy(group => group.Key, StringComparer.Ordinal)
-                        .Select(group => new { sub = group.Key, count = group.Count(), real = group.Count(row => !row.Placeholder) }),
-                    // item-search / item-filter 支持的扩展选项，客户端据此决定是否在服务端做多分类、子类与排序。
-                    searchOptions = new[] { "tags", "kind", "sub", "real", "sort" }
-                });
-            case DevelopmentAction.IndexStatus:
-            {
-                var state = catalog.IndexState;
-                return Ok(new { items = state.Items, quests = state.Quests, attributes = state.Attributes });
-            }
-            case DevelopmentAction.ItemStatCounts:
-            {
-                // 词条命中数（用于词条筛选下拉）：词条索引未就绪时只触发预热并返回 ready=false，不阻塞。
-                if (!catalog.AttributesReady) { catalog.StartWarmup(); return Ok(new { ready = false }); }
-                var counts = new Dictionary<string, int>();
-                foreach (var attrs in catalog.Attributes.Values)
-                    foreach (string key in attrs.Stats) counts[key.Replace(' ', '_')] = counts.GetValueOrDefault(key.Replace(' ', '_')) + 1;
-                return Ok(new { ready = true, counts, period = new { any = catalog.Attributes.Values.Count(a => a.Period > 0) }, indexed = catalog.Attributes.Count });
-            }
             case DevelopmentAction.ItemSearch:
-                return SearchItems(catalog, args, false);
             case DevelopmentAction.ItemFilter:
-                return SearchItems(catalog, args, true);
+            case DevelopmentAction.ItemStatCounts:
+            case DevelopmentAction.IndexStatus:
+                throw new InvalidDataException("展示目录已迁至独立 GM，请在工具本地查询或重建目录");
             case DevelopmentAction.NpcFavorMax:
             {
                 // 全量资源解析在账号锁外，提交只处理有界的好感度行。
@@ -218,8 +194,11 @@ internal static partial class DevelopmentGm
             {
                 int index = (int)Number(args[0], int.MaxValue), upgrade = (int)Number(args[1], 31), refinement = (int)Number(args[2], resources.Refinement.MaximumLevel);
                 var role = Target(live, owners, repository, request, false, (_, character) => (character.Job, character.GrowType));
-                var templates = SetMembers(catalog, index, role.Job, (byte)(role.GrowType & 15));
-                var amplify = ParseAmplify(args.Length > 4 ? args[4] : null, false);
+                var templates = SetMembers(catalog, index, role.Job, (byte)(role.GrowType & 15), args.FirstOrDefault(token => token.StartsWith("members:", StringComparison.Ordinal)));
+                var amplify = ParseAmplify(args.Skip(4).FirstOrDefault(token => token.StartsWith("amp:", StringComparison.Ordinal)), false);
+                if (args.Skip(4).Any(token => !token.StartsWith("members:", StringComparison.Ordinal) && !token.StartsWith("amp:", StringComparison.Ordinal)) ||
+                    args.Count(token => token.StartsWith("members:", StringComparison.Ordinal)) != 1 || args.Count(token => token.StartsWith("amp:", StringComparison.Ordinal)) > 1)
+                    throw new InvalidDataException("套装须指定一次成员清单，增幅参数不可重复");
                 var rewards = templates.Select(template => new InventoryReward(template.Id, 1,
                     template.Kind == ItemKind.Equipment ? (byte)upgrade : (byte)0, template.Kind == ItemKind.Equipment && template.EquipmentSlot == 12 ? (byte)refinement : (byte)0)).ToArray();
                 if (args[3] == "mail")
@@ -254,7 +233,7 @@ internal static partial class DevelopmentGm
             {
                 int index = (int)Number(args[0], int.MaxValue);
                 var role = Target(live, owners, repository, request, false, (_, character) => (character.Job, character.GrowType));
-                var members = SetMembers(catalog, index, role.Job, (byte)(role.GrowType & 15));
+                var members = SetMembers(catalog, index, role.Job, (byte)(role.GrowType & 15), args.FirstOrDefault(token => token.StartsWith("members:", StringComparison.Ordinal)));
                 return Ok(new
                 {
                     set = index,
@@ -738,233 +717,21 @@ internal static partial class DevelopmentGm
         });
     }
 
-    static readonly Dictionary<string, HashSet<string>> ItemGroups = new()
+    // GM 提交有界的完整成员清单；服务端仅逐件复验实际模板及套装归属，不建立全表检索索引。
+    static ItemTemplate[] SetMembers(DevelopmentCatalog catalog, int index, byte job, byte branch, string? memberToken)
     {
-        ["equip"] = new(["weapon", "coat", "shoulder", "pants", "shoes", "waist", "amulet", "wrist", "ring", "earring", "support", "magic stone", "support weapon", "title name", "name tag"], StringComparer.OrdinalIgnoreCase),
-        ["use"] = new(["waste", "unlimited waste", "waste instant item", "booster", "booster selection", "booster random", "cera booster", "cera package", "usable cera package", "enchant waste", "dye", "throw", "teleport potion", "npc teleport potion", "expert town potion", "contract", "coupon", "disguise", "random disguise", "quiz item", "etc", "unlimited etc", "only effect", "virtual", "town and dungeon", "unlimited town and dungeon"], StringComparer.OrdinalIgnoreCase),
-        ["mat"] = new(["material", "material instant item"], StringComparer.OrdinalIgnoreCase),
-        ["prof"] = new(["material expert job"], StringComparer.OrdinalIgnoreCase),
-        ["quest"] = new(["quest", "quest receive", "stackable"], StringComparer.OrdinalIgnoreCase),
-        ["avatar"] = new(["hat avatar", "hair avatar", "face avatar", "coat avatar", "breast avatar", "waist avatar", "pants avatar", "shoes avatar", "skin avatar", "aurora avatar", "weapon avatar"], StringComparer.OrdinalIgnoreCase),
-        ["emblem"] = new(["avatar emblem"], StringComparer.OrdinalIgnoreCase),
-        ["pet"] = new(["creature"], StringComparer.OrdinalIgnoreCase),
-        ["peteq"] = new(["artifact red", "artifact blue", "artifact green"], StringComparer.OrdinalIgnoreCase),
-        ["petuse"] = new(["feed", "creature expitem"], StringComparer.OrdinalIgnoreCase),
-        ["talisman"] = new(["talisman"], StringComparer.OrdinalIgnoreCase),
-        ["rune"] = new(["rune", "charm"], StringComparer.OrdinalIgnoreCase),
-        ["medal"] = new(["flag"], StringComparer.OrdinalIgnoreCase),
-        ["gem"] = new(["flag gem"], StringComparer.OrdinalIgnoreCase),
-    };
-
-    static string SearchItems(DevelopmentCatalog catalog, ImmutableArray<string> args, bool advanced)
-    {
-        int keywordAt = advanced ? 8 : 5;
-        string? stat = null, skillJob = null; string period = "*";
-        if (advanced)
-        {
-            stat = args[5] == "*" ? null : args[5].Replace('_', ' ');
-            if (stat is not null && !GmItemStatSpecs.Table.Values.Any(spec => spec.Key == stat)) throw new InvalidDataException("词条键无效: " + args[5]);
-            period = args[6];
-            if (period is not ("*" or "none" or "rel" or "abs" or "any")) throw new InvalidDataException("期限须为 *、none、rel、abs 或 any");
-            skillJob = args[7] == "*" ? null : args[7].Replace('_', ' ').ToLowerInvariant();
-            if (skillJob is not (null or "all") && !DevelopmentCatalog.JobKnown(skillJob)) throw new InvalidDataException("技能职业无效: " + args[7]);
-        }
-        var attributes = advanced && (stat is not null || period != "*" || skillJob is not null) ? catalog.Attributes : null;
-        string[] offsetArg = args[0].Split('/');
-        int offset = (int)Number(offsetArg[0], 1_000_000), pageSize = offsetArg.Length > 1 ? (int)Math.Clamp(Number(offsetArg[1], 200), 1, 200) : 50, minimum = (int)Number(args[1], 255), maximum = (int)Number(args[2], 255);
-        int? rarity = args[3] == "*" ? null : (int)Number(args[3], 99);
-        string? tag = args[4] == "*" ? null : args[4].Replace('_', ' ');
-        bool listSets = tag == "sets";
-        if (listSets) tag = null;
-        string? group = null;
-        if (tag is not null && tag.StartsWith("g:", StringComparison.Ordinal))
-        {
-            group = tag[2..];
-            if (!ItemGroups.ContainsKey(group)) throw new InvalidDataException("分类无效");
-            tag = null;
-        }
-        int? setIndex = null;
-        bool setOnly = false;
-        if (tag is not null && tag.StartsWith("set:", StringComparison.Ordinal))
-        {
-            if (tag == "set:*") setOnly = true;
-            else setIndex = (int)Number(tag[4..], 1_000_000);
-            tag = null;
-        }
-        int? wearer = null, branch = null;
-        var words = new List<string>();
-        var options = new SearchOptions();
-        for (int i = keywordAt; i < args.Length; i++)
-        {
-            if (args[i].StartsWith("job:", StringComparison.Ordinal))
-                wearer = args[i][4..] == "*" ? null : (int)Number(args[i][4..], 15);
-            else if (args[i].StartsWith("grow:", StringComparison.Ordinal))
-                branch = args[i][5..] == "*" ? null : (int)Number(args[i][5..], 15);
-            else if (!options.TryParse(args[i])) words.Add(args[i]);
-        }
-        if (options.Tags is not null && (tag is not null || group is not null || setIndex is not null || setOnly || listSets))
-            throw new InvalidDataException("tags: 不能与单个分类同时使用");
-        string keyword = string.Join(' ', words);
-        // 关键字是正整数时才按 ID 匹配；否则 TryParse 失败留下的 0 会把 ID 0（金币）混进任何中文关键字的结果。
-        bool byId = int.TryParse(keyword, NumberStyles.None, CultureInfo.InvariantCulture, out int id) && id > 0;
-        // 没选角色时不套职业或分支。通用职业位和没写分支的物品始终保留。
-        bool Fits(DevelopmentCatalog.ItemEntry row) =>
-            (wearer is not { } job || (row.Jobs & (1 << job)) != 0) &&
-            (branch is not { } value || (row.Grows & (1 << value)) != 0);
-        var rows = catalog.Items.Where(row => row.MinLevel >= minimum && (maximum == 0 || row.MinLevel <= maximum) &&
-            (rarity is null || row.Rarity == rarity) && (tag is null || row.Tag == tag) &&
-            (group is null || ItemGroups[group].Contains(row.Tag)) &&
-            (setIndex is null || row.SetIndex == setIndex) && (!setOnly || row.SetIndex > 0) && (!listSets || row.SetIndex > 0) &&
-            Fits(row) && options.Matches(row) &&
-            (keyword.Length == 0 || (byId && row.Id == id) || row.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase) || (listSets && row.SetIndex.ToString(CultureInfo.InvariantCulture) == keyword)) &&
-            (attributes is null || AttributeMatches(attributes.GetValueOrDefault(row.Id), stat, period, skillJob))).ToArray();
-        rows = options.Sort(rows);
-        if (listSets)
-        {
-            var groups = catalog.Items.Where(row => row.SetIndex > 0 && Fits(row)).GroupBy(row => row.SetIndex);
-            if (keyword.Length > 0)
-                groups = groups.Where(group => group.Key.ToString(CultureInfo.InvariantCulture) == keyword || group.Any(row => (byId && row.Id == id) || row.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase)));
-            var pageGroups = groups.OrderBy(group => group.Key).ToArray();
-            return Ok(new
-            {
-                total = pageGroups.Length, offset, pageSize, page = offset / pageSize + 1,
-                items = pageGroups.Skip(offset).Take(pageSize).Select(group =>
-                {
-                    var sample = group.Where(Fits).OrderBy(row => row.Id).First();
-                    return new { id = sample.Id, name = sample.Name, equipment = sample.Equipment, tag = sample.Tag, minLevel = sample.MinLevel, rarity = sample.Rarity, set = group.Key, pieces = group.Where(Fits).Select(row => row.Tag).Distinct(StringComparer.OrdinalIgnoreCase).Count() };
-                })
-            });
-        }
-        return Ok(new
-        {
-            total = rows.Length, offset, pageSize, page = offset / pageSize + 1,
-            // 回显本次生效的扩展筛选；旧服务端没有这个字段，客户端据此判断能否用 tags/kind/sub/real/sort。
-            options = options.Echo(),
-            items = rows.Skip(offset).Take(pageSize).Select(row => new
-            {
-                id = row.Id, name = row.Name, equipment = row.Equipment, tag = row.Tag, minLevel = row.MinLevel, rarity = row.Rarity, set = row.SetIndex, sub = row.Sub
-            })
-        });
-    }
-
-    // item-search / item-filter 关键字区的扩展选项（与 job:/grow: 相同写法，空格写成 _）；不写时行为与旧版完全一致。
-    //   tags:<标签>[@e|@s],…  多个分类取并集；@e 只要装备、@s 只要道具；也可写 g:<分组>。
-    //   kind:e|s               只要装备 / 只要道具。
-    //   sub:<武器子类>,…       武器子类（PVF 路径 weapon/ 后的目录名），多个取并集。
-    //   real:1                 隐藏没有名字或名字为 name_数字 的占位模板。
-    //   sort:id|-id|level|-level|rarity|-rarity|name   排序；不写时按目录顺序（equipment.lst 后接 stackable.lst）。
-    internal sealed class SearchOptions
-    {
-        public List<(string Tag, bool? Equipment, string? Group)>? Tags { get; private set; }
-        public bool? Equipment { get; private set; }
-        public HashSet<string>? Subs { get; private set; }
-        public bool Real { get; private set; }
-        public string? Order { get; private set; }
-
-        public bool TryParse(string token)
-        {
-            int colon = token.IndexOf(':');
-            if (colon <= 0) return false;
-            string key = token[..colon], value = token[(colon + 1)..];
-            switch (key)
-            {
-                case "tags":
-                    if (Tags is not null) throw new InvalidDataException("tags: 重复");
-                    var list = new List<(string, bool?, string?)>();
-                    foreach (string part in value.Split(',', StringSplitOptions.RemoveEmptyEntries))
-                    {
-                        string name = part; bool? equipment = null;
-                        if (name.EndsWith("@e", StringComparison.Ordinal)) { equipment = true; name = name[..^2]; }
-                        else if (name.EndsWith("@s", StringComparison.Ordinal)) { equipment = false; name = name[..^2]; }
-                        name = name.Replace('_', ' ').Trim();
-                        if (name.Length is 0 or > 80) throw new InvalidDataException("tags: 分类无效");
-                        if (name.StartsWith("g:", StringComparison.Ordinal))
-                        {
-                            if (!ItemGroups.ContainsKey(name[2..])) throw new InvalidDataException("tags: 分组无效: " + name);
-                            list.Add(("", equipment, name[2..]));
-                        }
-                        else list.Add((name.ToLowerInvariant(), equipment, null));
-                    }
-                    if (list.Count is 0 or > 64) throw new InvalidDataException("tags: 须为 1–64 个分类");
-                    Tags = list;
-                    return true;
-                case "kind":
-                    if (Equipment is not null) throw new InvalidDataException("kind: 重复");
-                    Equipment = value switch { "e" or "equipment" => true, "s" or "stackable" => false, _ => throw new InvalidDataException("kind: 须为 e 或 s") };
-                    return true;
-                case "sub":
-                    if (Subs is not null) throw new InvalidDataException("sub: 重复");
-                    var subs = value.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(x => x.Replace('_', ' ').Trim().ToLowerInvariant()).Where(x => x.Length > 0).ToHashSet(StringComparer.Ordinal);
-                    if (subs.Count is 0 or > 64 || subs.Any(x => x.Length > 40)) throw new InvalidDataException("sub: 武器子类无效");
-                    Subs = subs;
-                    return true;
-                case "real":
-                    Real = value switch { "1" or "true" => true, "0" or "false" => false, _ => throw new InvalidDataException("real: 须为 1 或 0") };
-                    return true;
-                case "sort":
-                    if (value is not ("id" or "-id" or "level" or "-level" or "rarity" or "-rarity" or "name")) throw new InvalidDataException("sort: 须为 id、-id、level、-level、rarity、-rarity 或 name");
-                    Order = value;
-                    return true;
-                default:
-                    return false;
-            }
-        }
-
-        public bool Matches(DevelopmentCatalog.ItemEntry row)
-        {
-            if (Equipment is { } equipment && row.Equipment != equipment) return false;
-            if (Real && row.Placeholder) return false;
-            if (Subs is not null && !Subs.Contains(row.Sub)) return false;
-            if (Tags is null) return true;
-            foreach (var (tag, wanted, group) in Tags)
-                if ((wanted is null || wanted == row.Equipment) && (group is null ? row.Tag == tag : ItemGroups[group].Contains(row.Tag)))
-                    return true;
-            return false;
-        }
-
-        public DevelopmentCatalog.ItemEntry[] Sort(DevelopmentCatalog.ItemEntry[] rows) => Order switch
-        {
-            "id" => [.. rows.OrderBy(row => row.Id)],
-            "-id" => [.. rows.OrderByDescending(row => row.Id)],
-            "level" => [.. rows.OrderBy(row => row.MinLevel).ThenBy(row => row.Id)],
-            "-level" => [.. rows.OrderByDescending(row => row.MinLevel).ThenBy(row => row.Id)],
-            "rarity" => [.. rows.OrderBy(row => row.Rarity).ThenBy(row => row.Id)],
-            "-rarity" => [.. rows.OrderByDescending(row => row.Rarity).ThenBy(row => row.Id)],
-            "name" => [.. rows.OrderBy(row => row.Name, StringComparer.Ordinal).ThenBy(row => row.Id)],
-            _ => rows
-        };
-
-        public object Echo() => new
-        {
-            tags = Tags?.Select(t => (t.Group is null ? t.Tag : "g:" + t.Group) + (t.Equipment switch { true => "@e", false => "@s", _ => "" })).ToArray(),
-            kind = Equipment switch { true => "e", false => "s", _ => null },
-            sub = Subs?.Order(StringComparer.Ordinal).ToArray(),
-            real = Real,
-            sort = Order
-        };
-    }
-
-    static bool AttributeMatches(GmItemAttributes.Attrs? attrs, string? stat, string period, string? skillJob)
-    {
-        bool periodOk = period switch
-        {
-            "*" => true, "none" => attrs is not { Period: > 0 }, "rel" => attrs?.Period == 1, "abs" => attrs?.Period == 2, "any" => attrs is { Period: > 0 }, _ => false
-        };
-        if (!periodOk) return false;
-        if (stat is not null && attrs?.Stats.Contains(stat) != true) return false;
-        if (skillJob is null) return true;
-        return attrs is not null && (skillJob == "all" ? attrs.AllSkill : attrs.AllSkill || attrs.SkillJobs.Contains(skillJob));
-    }
-
-    // 套装按 part set index 汇总当前职业可用的装备；同部位多件时取编号最小者，保证一套每部位一件。
-    static ItemTemplate[] SetMembers(DevelopmentCatalog catalog, int index, byte job, byte branch)
-    {
-        if (index <= 0) throw new InvalidDataException("套装编号无效");
-        var members = catalog.Items.Where(row => row.Equipment && row.SetIndex == index && (row.Jobs & (1 << job)) != 0 && (row.Grows & (1 << branch)) != 0)
-            .Select(row => catalog.Resources.Items.Get(row.Id)).GroupBy(template => template.EquipmentSlot)
-            .Select(group => group.OrderBy(template => template.Id).First()).OrderBy(template => template.EquipmentSlot).ToArray();
-        if (members.Length is < 2 or > 20) throw new InvalidDataException("该套装对当前职业没有2–20件可发放的部位");
-        return members;
+        if (index <= 0 || memberToken is null || !memberToken.StartsWith("members:", StringComparison.Ordinal))
+            throw new InvalidDataException("请使用新版 GM 提交明确的套装成员清单");
+        string[] parts = memberToken[8..].Split(',');
+        if (parts.Length is < 2 or > 20) throw new InvalidDataException("套装成员须为 2–20 件");
+        int[] ids = parts.Select(value => (int)Number(value, int.MaxValue)).ToArray();
+        if (ids.Distinct().Count() != ids.Length) throw new InvalidDataException("套装成员不可重复");
+        var templates = ids.Select(catalog.Resources.Items.Get).ToArray();
+        if (job >= 16 || templates.Any(template => !catalog.Resources.Items.ContainsEquipment(template.Id) ||
+            !template.PartSetIds.Contains(index) || (template.Jobs & (1 << job)) == 0 || !catalog.Resources.Items.AllowsEquipmentGrowType(template.Id, branch)) ||
+            templates.Select(template => template.EquipmentSlot).Distinct().Count() != templates.Length)
+            throw new InvalidDataException("套装成员、职业或部位与当前资源不符，整套未发放");
+        return templates.OrderBy(template => template.EquipmentSlot).ToArray();
     }
 
     static IReadOnlyList<int> PrerequisiteGroup(DevelopmentCatalog catalog, StoryQuest quest, byte job)
@@ -1089,12 +856,7 @@ internal static partial class DevelopmentGm
     static (Character Character, string Note) FinishGrowthQuests(ICharacterRepository repository, AccountOwners owners, GameSession? live,
         DevelopmentRequest request, CharacterProgressReset progress, DevelopmentCatalog catalog, Character character)
     {
-        ImmutableDictionary<int, string> names;
-        try { names = catalog.QuestNames; }
-        catch (InvalidOperationException ex) when (ex.Message.Contains("正在后台构建", StringComparison.Ordinal))
-        {
-            return (character, " 任务名称索引还在构建，转职已写入，对应任务未补，请稍后再执行一次相同转职。");
-        }
+        var names = catalog.QuestNames;
         try
         {
             var option = progress.GetOptions(character.Job).GrowTypes.SingleOrDefault(value => value.Value == (character.GrowType & 15));

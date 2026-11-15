@@ -243,6 +243,7 @@ internal static class SelfTestRunner
         await BufferedLogTests.RunAsync();
         await ServerLogTests.RunAsync();
         await DevelopmentGmTests.RunCoreAsync();
+        DevelopmentCatalogNameTests.RunCore();
         LukeRewardRecoveryTests.RunCore();
         LukeResourceCompletionTests.RunCore();
         RaidSongQuotaTests.RunCore();
@@ -533,6 +534,7 @@ internal static class SelfTestRunner
         RaidEntryScheduleTests.Run();
         RaidEntryEventsTests.Run();
         RaidCreateFlowTests.RunCore();
+        RaidStartConfigurationTests.Run();
         FiendwarKeyLeaseTests.RunCore();
         DisasterDungeonTests.RunCore();
         // 卢克重启子进程在方法开头返回，不会走到这里。完整 --selftest 自己带档案，不再读第二遍。
@@ -672,6 +674,9 @@ internal static class SelfTestRunner
         await MailboxTests.RunAsync(towns, characters, itemResources, pvf);
         DevelopmentAssetTests.RunResources(towns, itemResources);
         DevelopmentGmExtendedTests.RunResources(towns, itemResources, pvf, sharedQuests, characters);
+        GmProgressManagementTests.RunResources(towns, pvf);
+        GmSocialManagementTests.RunResources(towns, pvf, itemResources.Items);
+        GmAppearanceManagementTests.RunResources(towns, pvf, itemResources);
         InventoryBatchTests.Run(itemResources);
         InventoryCoreGrantTests.Run(itemResources);
         SpecialContainerTests.Run(towns, characters, itemResources);

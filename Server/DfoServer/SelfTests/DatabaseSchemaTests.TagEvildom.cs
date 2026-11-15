@@ -17,6 +17,7 @@ internal static partial class DatabaseSchemaTests
             {
                 RemoveGuildExtensionSchema(db);
                 RewindRaidLifecycle(db);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, """
                     INSERT INTO characters(account,slot,name,revision,town,area,x,y,direction,gold)
                     VALUES('tag-old',0,'TagOld',7,38,1,450,234,0,123);
@@ -62,6 +63,7 @@ internal static partial class DatabaseSchemaTests
             {
                 RemovePcRoomSchema(db);
                 // 回退点 113 高于团本生命周期 109，该步不会重跑，团本表须保持当前结构。
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, """
                     DROP TABLE account_tag_evildom_challenges;
                     INSERT INTO characters(account,slot,name,revision,town,area,x,y,direction,gold)
@@ -105,6 +107,7 @@ internal static partial class DatabaseSchemaTests
             {
                 RemoveGuildExtensionSchema(db);
                 RewindRaidLifecycle(db);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, """
                     DROP TABLE account_tag_evildom_runs;
                     INSERT INTO account_tag_evildom_clearances VALUES('legacy','tag-old',20261026,20261026,1,2);

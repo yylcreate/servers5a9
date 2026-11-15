@@ -28,6 +28,7 @@ internal static partial class DatabaseSchemaTests
                     SqliteMigrations.ReplaceTableConstraint(db, tx, table, current[start..end].TrimEnd(), previous[oldStart..oldEnd].TrimEnd());
                     tx.Commit();
                 }
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, """
                     ALTER TABLE character_dungeon_drop_pickups DROP COLUMN account_material;
                     INSERT INTO characters(account,slot,name,revision,town,area,x,y,direction,gold)

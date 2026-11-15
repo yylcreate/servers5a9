@@ -16,6 +16,7 @@ internal static partial class DatabaseSchemaTests
             using (var db = Open(path))
             {
                 Execute(db, "INSERT INTO characters(account,slot,name,revision,town,area,x,y,direction,gold) VALUES('return-old',0,'ReturnOld',7,38,1,450,234,0,777)");
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, "DROP TABLE account_returning_mission_progress; DROP TABLE account_returning_reward_claims; PRAGMA user_version=204");
                 if (scenario == "conflict") Execute(db, "CREATE TABLE account_returning_reward_claims(unknown INTEGER)");
                 if (scenario == "late-failure") Execute(db, "ALTER TABLE accounts DROP COLUMN disabled");
@@ -59,6 +60,7 @@ internal static partial class DatabaseSchemaTests
                 if (scenario == "partial205") Execute(db, "DROP TABLE account_returning_reward_claims");
                 if (scenario == "unknown-rename205") Execute(db, "ALTER TABLE character_rename_pending ADD COLUMN unknown INTEGER");
                 if (scenario == "late205") Execute(db, "ALTER TABLE accounts DROP COLUMN disabled");
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, "PRAGMA user_version=205");
             }
             string before = Snapshot(path);

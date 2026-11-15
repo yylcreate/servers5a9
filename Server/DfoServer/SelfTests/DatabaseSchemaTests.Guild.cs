@@ -28,20 +28,27 @@ internal static partial class DatabaseSchemaTests
                     """);
                 Execute(db, "DROP TABLE guild_recommended_channels");
                 if (scenario is "v130" or "channel-collision")
-                    Execute(db, "PRAGMA user_version=130");
+                    {
+                        RemoveEmptyAuctionGoldFixtureSchema(db);
+                        Execute(db, "PRAGMA user_version=130");
+                    }
                 else if (scenario == "v129")
-                    Execute(db, """
+                    {
+                        RemoveEmptyAuctionGoldFixtureSchema(db);
+                        Execute(db, """
                         DROP TABLE guild_npc_craft_receipts;
                         DROP TABLE guild_npc_craft_completions;
                         DROP TABLE guild_npc_crafts;
                         PRAGMA user_version=129;
                         """);
+                    }
                 else
                 {
                     // 回退到 100 会让团本生命周期 109 重跑，先把团本表退回该步之前的形状；
                     // v129/v130/collision 分支的版本都高于 109，不能动团本表。
                     RewindRaidLifecycle(db);
                     RemoveGuildExtensionSchema(db);
+                    RemoveEmptyAuctionGoldFixtureSchema(db);
                     Execute(db, "PRAGMA user_version=100");
                 }
                 if (scenario == "collision")

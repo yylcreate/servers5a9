@@ -37,7 +37,10 @@ internal static partial class DatabaseSchemaTests
                 f.Execute("DROP TABLE character_revised_beast_stage_rewards; DROP TABLE character_revised_beast_rewards");
             }
             bool current = scenario.StartsWith("current-", StringComparison.Ordinal);
-            if (!current) f.Execute($"PRAGMA user_version={previousVersion}");
+            if (!current) {
+                RemoveEmptyAuctionGoldFixtureSchema(f.Path);
+                f.Execute($"PRAGMA user_version={previousVersion}");
+            }
             if (scenario == "conflict") f.Execute("CREATE TABLE character_clear_reward_resets(unknown INTEGER)");
             if (scenario == "late-failure") f.Execute("ALTER TABLE accounts DROP COLUMN disabled");
             if (scenario == "current-weak") f.Execute(DungeonCardRewardSchema.ResetSql.Replace(" ON DELETE CASCADE", "", StringComparison.Ordinal));

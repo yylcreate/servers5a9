@@ -37,6 +37,7 @@ internal static class GuildHongbaoPurchaseTests
             void Sql(string sql) { using var cmd = db.CreateCommand(); cmd.CommandText = sql; cmd.ExecuteNonQuery(); }
             long Number(string sql) { using var cmd = db.CreateCommand(); cmd.CommandText = sql; return Convert.ToInt64(cmd.ExecuteScalar()); }
             That(Number("SELECT count(*) FROM character_guild_hongbao_purchases") == 0, "新库红包额度为空，不回填未知购买历史");
+            DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(path);
             Sql("DROP TABLE character_guild_hongbao_purchases; PRAGMA user_version=136");
             _ = new CharacterRepository(path);
             That(Number("PRAGMA user_version") == SqliteMigrations.CurrentVersion, "136库升级到角色购买额度结构");
@@ -45,6 +46,7 @@ internal static class GuildHongbaoPurchaseTests
             That(Number("SELECT count(*) FROM sqlite_schema WHERE name='hongbao_reopen_probe'") == 1, "重开不覆盖额度表或其业务触发器");
             Sql($"PRAGMA user_version={SqliteMigrations.CurrentVersion + 1}");
             Reject<InvalidDataException>(() => new CharacterRepository(path), "拒绝未来版本红包数据库");
+            DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(path);
             Sql("PRAGMA user_version=136; DROP TABLE character_guild_hongbao_purchases; CREATE TABLE character_guild_hongbao_purchases(character_id INTEGER)");
             Reject<InvalidDataException>(() => new CharacterRepository(path), "同名未知额度表拒绝升级");
             That(Number("PRAGMA user_version") == 136 && Number("SELECT count(*) FROM pragma_table_info('character_guild_hongbao_purchases')") == 1,

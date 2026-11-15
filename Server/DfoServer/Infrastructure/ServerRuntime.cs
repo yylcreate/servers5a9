@@ -459,7 +459,9 @@ internal static class ServerRuntime
                 new System.Text.Json.JsonSerializerOptions { UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow })
                 ?? throw new InvalidDataException("攻坚开战配置不能为空")
             : new Game.Raids.RaidStartSettings();
-        var raidDefinitions = raidSettings.Apply(GameWorld.Raids.RaidCatalog.Load(pvf));
+        var nativeRaidDefinitions = GameWorld.Raids.RaidCatalog.Load(pvf);
+        var raidDefinitions = raidSettings.Apply(nativeRaidDefinitions);
+        var raidStartConfiguration = new RaidStartConfiguration(options.DataDirectory, nativeRaidDefinitions, raidSettings);
         bool productionLukePolicy = lukeStartPolicy is null;
         if (lukeStartPolicy is null && raidDefinitions.Find(1) is { } productionLuke)
             lukeStartPolicy = Game.Raids.LukeProductionPolicy.Create(
@@ -631,7 +633,7 @@ internal static class ServerRuntime
         DungeonRoomCatalog? questRooms = null;
         DungeonCatalog? selectionDungeons = null;
         var progress = new Game.Characters.CharacterProgressReset(characters, learning, growth);
-        var developmentCatalog = new DevelopmentCatalog(pvf, itemResources, quests) { Stats = stats, Growth = growth, PvfPath = options.PvfPath, CacheDirectory = options.DataDirectory, NpcFavor = npcFavor };
+        var developmentCatalog = new DevelopmentCatalog(pvf, itemResources, quests) { Learning = learning, Stats = stats, Growth = growth, NpcFavor = npcFavor };
         IGameCommandModule dungeon;
         Strongway2019Catalog? strongwayCatalog = null;
         Strongway2019MatchingService? strongwayMatching = null;
@@ -1151,8 +1153,12 @@ internal static class ServerRuntime
         log.Write("startup", new { Stage = "Common map geometry capability", State = "complete", Maps = geometrySignatures.Count });
         Func<PacketCapture?, CancellationToken, Task> gmWeb = (capture, stop) => GmWebServer.RunWithRechargeAsync(options.GmWebPort, options.RechargeWebPort,
             new GmWebData(options, startedAt, online, new GmAccountDirectory(Path.Combine(options.DataDirectory, "game.db")),
-                DevelopmentCommand, mailbox, itemResources.GoldLimits, new Network.Management.GmItemExtras(pvf, null) { AvatarLog = message => log.Write("gm-avatar", new { Message = message }) }, new GmAudit(Path.Combine(options.DataDirectory, "gm-audit.jsonl"), options.FileLogsEnabled), raidWindows,
-                new GameWorld.Events.EventResourceCatalog(pvf), promotions, promotionConfiguration), stop, capture, options,
+                DevelopmentCommand, mailbox, itemResources.GoldLimits, new GmAudit(Path.Combine(options.DataDirectory, "gm-audit.jsonl"), options.FileLogsEnabled), raidWindows,
+                new GameWorld.Events.EventResourceCatalog(pvf), promotions, promotionConfiguration, monsterAi, dropControl,
+                new GmAccountManagement(new AuthenticationRepository(Path.Combine(options.DataDirectory, "game.db")), owners),
+                new GmProgressManagement(repository, owners, pvpRatingCatalog),
+                new GmSocialManagement(repository, repository, owners, guildNpcCatalog, marriageCatalog, itemResources.Items, guildManagement.Publish),
+                raidStartConfiguration, new GmAppearanceManagement(repository, owners, itemResources.Items, itemResources.Skins, itemResources.GoldLimits, itemResources.EpicPieces)), stop, capture, options,
                 available => { rechargeWebAvailable = available; webReady.TrySetResult(); },
                 error => log.Write("client_web_failed", new { Address = options.ListenAddress, Port = options.RechargeWebPort,
                     Reason = error.GetType().Name, error.Message, Continuing = "Game listeners remain enabled" }),
@@ -1177,8 +1183,7 @@ internal static class ServerRuntime
             try
             {
                 stop.ThrowIfCancellationRequested();
-                // 仅在管理入口真正启动时预热；装配或前置监听失败不留下后台资源读取。
-                if (gmCommands is not null || options.GmWebPort != 0) developmentCatalog.StartWarmup();
+                // 展示目录由独立 GM 预生成，开启管理接口不触发物品、属性或任务全表预热。
                 running.Add(MaintainPvp(lifetime.Token));
                 if (gmCommands is not null) running.Add(gmCommands(lifetime.Token));
                 if (gmWeb is not null) running.Add(gmWeb(capture, lifetime.Token));
@@ -1193,7 +1198,7 @@ internal static class ServerRuntime
             {
                 lifetime.Cancel();
                 // 双入口任一退出时，等待另一入口与全部索引收尾后再结束本实例。
-                try { await Task.WhenAll([.. running, developmentCatalog.StopWarmupAsync()]); }
+                try { await Task.WhenAll(running); }
                 catch (OperationCanceledException) when (failure is not null && lifetime.IsCancellationRequested) { }
                 catch (Exception cleanup) when (failure is not null && !ReferenceEquals(cleanup, failure))
                 {

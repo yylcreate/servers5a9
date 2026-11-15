@@ -36,12 +36,25 @@ internal static partial class DatabaseSchemaTests
                     if (scenario == "wrong-statistics")
                         Execute(db, "ALTER TABLE character_strongway2019_statistics ADD COLUMN unknown INTEGER");
                 }
+                // 先以真实v213迁移形成基准DDL，避免新建库与ALTER追加列的合法排版差异干扰全库对照。
+                using (var db = Open(path))
+                {
+                    RemoveEmptyAuctionGoldFixtureSchema(db);
+                    using var tx = db.BeginTransaction();
+                    AuctionGoldSchema.Upgrade(db, tx);
+                    tx.Commit();
+                }
                 string current = StrongwayReplaySnapshot(path);
+                string auctionSql;
                 Dictionary<string, (long Page, string? Sql)> existingPages;
                 using (var db = Open(path))
                 {
+                    auctionSql = (string)Query(db, "SELECT sql FROM sqlite_schema WHERE name='auction_listings'")!;
                     RewindReleasedBattlePassTables(db, previousVersion);
+                    RemoveEmptyAuctionGoldFixtureSchema(db);
                     existingPages = StrongwayReplayPages(db);
+                    // 原挂牌表的页号与全部数据保持，DDL只允许恢复刚撤回的两列。
+                    existingPages["auction_listings"] = (existingPages["auction_listings"].Page, auctionSql);
                     Execute(db, $"PRAGMA user_version={previousVersion}");
                 }
                 if (scenario == "replay")

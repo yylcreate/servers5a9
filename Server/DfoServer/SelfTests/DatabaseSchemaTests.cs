@@ -77,11 +77,22 @@ internal static partial class DatabaseSchemaTests
     // 仅用于隔离旧库夹具；沿金币寄售用例撤回空的v213结构，不删除本金事实或来源。
     internal static void RemoveEmptyAuctionGoldFixtureSchema(SqliteConnection db)
     {
+        long fields = Convert.ToInt64(Query(db, "SELECT " +
+            "(SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='auction_gold_deliveries')+" +
+            "(SELECT count(*) FROM pragma_table_info('auction_listings') WHERE name IN ('custody_source','price_currency'))"));
+        if (fields == 0) return;
+        Check(fields == 3, "旧库夹具不能将残缺的金币托管结构当作已撤回");
         Check(Query(db, "SELECT (SELECT count(*) FROM auction_gold_deliveries)+" +
             "(SELECT count(*) FROM auction_listings WHERE custody_source<>0 OR price_currency<>0)") is 0L,
             "旧库夹具只撤回空的未来金币托管结构，不丢弃真实本金与来源");
         Execute(db, "DROP TABLE auction_gold_deliveries; ALTER TABLE auction_listings DROP COLUMN price_currency; " +
             "ALTER TABLE auction_listings DROP COLUMN custody_source");
+    }
+
+    internal static void RemoveEmptyAuctionGoldFixtureSchema(string path)
+    {
+        using var db = Open(path);
+        RemoveEmptyAuctionGoldFixtureSchema(db);
     }
 
     internal static void RemoveExperienceBonusSchema(SqliteConnection db)
@@ -371,6 +382,7 @@ internal static partial class DatabaseSchemaTests
                 RemoveTutorialSchema(db);
                 RemoveTitleSchema(db);
                 RewindRaidLifecycle(db);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, "DROP TABLE IF EXISTS character_dungeon_card_options; DROP TABLE IF EXISTS character_gold_card_uses; DROP TABLE IF EXISTS account_card_memberships; DROP TABLE IF EXISTS character_dungeon_card_rewards; PRAGMA user_version=14");
                 // 挂牌表与公会两表只由 v37/v38 建出：回退到更早版本的夹具必须把它们一起移除。
                 DropLaterTables(db);
@@ -448,6 +460,7 @@ internal static partial class DatabaseSchemaTests
                 Execute(db, "INSERT INTO characters(account,slot,name,revision,town,area,x,y,direction,gold) VALUES('blacklist',0,'BlacklistOld',7,38,1,450,234,0,123)");
                 Check(Query(db, "SELECT blacklist_count FROM characters") is 0L, "完整建库为角色建立零计分列");
                 RemoveSkillTreeExpansionSchema(db);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, "ALTER TABLE characters DROP COLUMN blacklist_count; PRAGMA user_version=64");
                 if (scenario == "conflict")
                     Execute(db, "ALTER TABLE characters ADD COLUMN blacklist_count TEXT NOT NULL DEFAULT '0'");
@@ -491,6 +504,7 @@ internal static partial class DatabaseSchemaTests
             {
                 RemoveGuildExtensionSchema(db);
                 RewindRaidLifecycle(db);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, "DROP TABLE character_boss_selection_buff; PRAGMA user_version=103");
                 if (conflict) Execute(db, "CREATE TABLE character_boss_selection_buff(character_id INTEGER,account TEXT,state_json TEXT)");
             }
@@ -525,6 +539,7 @@ internal static partial class DatabaseSchemaTests
             using (var db = Open(path))
             {
                 RemoveSkillTreeExpansionSchema(db);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, "DROP TABLE character_consumable_states; PRAGMA user_version=63");
                 if (conflict) Execute(db, "CREATE VIEW character_consumable_states AS SELECT 1 AS character_id");
             }
@@ -564,6 +579,7 @@ internal static partial class DatabaseSchemaTests
                     """);
                 RewindPickupUids(db);
                 RewindRaidLifecycle(db);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, "DROP TABLE character_dungeon_passive_pickups; PRAGMA user_version=44");
                 if (mode == "broken")
                     Execute(db, """
@@ -642,6 +658,7 @@ internal static partial class DatabaseSchemaTests
                 rows = tables.Select((table, index) => Rows(db, table, columns[index])).ToArray();
                 secondary = (string)Query(db, "SELECT group_concat(sql,'|') FROM (SELECT sql FROM sqlite_schema WHERE name LIKE 'uid_%' ORDER BY name)")!;
                 RewindRaidLifecycle(db);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, "DROP TABLE character_dungeon_passive_pickups; PRAGMA user_version=44");
                 if (mode == "unknown-shape")
                     ChangeReceiptDefinition(db, tables[1], sql => sql.Replace("CHECK(amount>0)", "CHECK(amount>=0)", StringComparison.Ordinal));
@@ -748,6 +765,7 @@ internal static partial class DatabaseSchemaTests
                     if (scenario == "invalid-row") Execute(db, "UPDATE character_dungeon_drop_batches SET combat_sequence=NULL");
                     if (scenario == "late-failure") Execute(db, "ALTER TABLE accounts DROP COLUMN disabled");
                 }
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, $"PRAGMA user_version={oldVersion}");
                 beforeRows = TableNames(db).ToDictionary(table => table,
                     table => (ColumnNames(db, table), Rows(db, table, ColumnNames(db, table))));
@@ -930,6 +948,7 @@ internal static partial class DatabaseSchemaTests
         using (var db = Open(path))
         {
             RewindDungeonSceneSettlement(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, $$"""
                 INSERT INTO characters(account,slot,name,revision,town,area,x,y,direction,gold)
                   VALUES('scene-settlement-history',0,'SceneSettlementHistory',8,38,1,450,234,0,123);
@@ -1060,6 +1079,7 @@ internal static partial class DatabaseSchemaTests
         {
             RemoveEmptyPromotionFixtureSchema(db);
             RewindSettlementBreakdown(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, $$"""
                 INSERT INTO characters(account,slot,name,revision,town,area,x,y,direction)
                   VALUES('breakdown-history',0,'BreakdownHistory',7,38,1,450,234,0);
@@ -1141,6 +1161,7 @@ internal static partial class DatabaseSchemaTests
                 """);
             RemoveAdventureWeekly(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, "PRAGMA user_version=68");
             Check(Query(db, "SELECT count(*) FROM sqlite_schema WHERE name='account_adventure_weekly_config'") is 0L,
                 "v71夹具真实移除每周地下城配置表");
@@ -1169,6 +1190,7 @@ internal static partial class DatabaseSchemaTests
         {
             RemoveAdventureWeekly(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, "PRAGMA user_version=68");
             Execute(db, "CREATE VIEW account_adventure_weekly_config AS SELECT 1 AS account, zeroblob(5) AS slots");
         }
@@ -1193,6 +1215,7 @@ internal static partial class DatabaseSchemaTests
         {
             RemoveGuildExtensionSchema(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, """
                 INSERT INTO characters(account,slot,name,revision,town,area,x,y,direction,gold)
                   VALUES('weekly-usage',0,'Usage',0,38,1,450,234,0,0);
@@ -1230,6 +1253,7 @@ internal static partial class DatabaseSchemaTests
             Execute(db, "DROP TABLE character_weekly_dungeon");
             Execute(db, "CREATE VIEW character_weekly_dungeon AS SELECT 1 AS character_id,'x' AS account,0 AS week,0 AS slot,0 AS used");
             RemoveSkillTreeExpansionSchema(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, "PRAGMA user_version=75");
         }
         string before = Snapshot(collision);
@@ -1250,6 +1274,7 @@ internal static partial class DatabaseSchemaTests
         {
             RemoveGuildExtensionSchema(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, """
                 INSERT INTO account_adventures(account,revision,name,created_date,level,experience,remainder,capsule_experience,
                   brave_experience,points,month,name_initialized,capsule_week,login_streak_days,last_login_day)
@@ -1303,6 +1328,7 @@ internal static partial class DatabaseSchemaTests
                   BEGIN INSERT INTO rental_migration_audit VALUES(1); END;
                 """);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db,$"PRAGMA user_version={oldVersion}");
             names = ColumnNames(db, table);
             originalRows = Rows(db, table, names);
@@ -1367,6 +1393,7 @@ internal static partial class DatabaseSchemaTests
         {
             RewindQuestRentalCompletion(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, """
                 INSERT INTO characters(account,slot,name,revision,town,area,x,y,direction,gold)
                   VALUES('cube-history',0,'CubeHistory',7,38,1,450,234,0,123);
@@ -1425,6 +1452,7 @@ internal static partial class DatabaseSchemaTests
                 Execute(db,"INSERT INTO account_wallets(account,revision,rental_points,seria_luck) VALUES('effects-upgrade',11,23,0)");
                 if(local32)
                 {
+                    RemoveEmptyAuctionGoldFixtureSchema(db);
                     Execute(db,"""
                         INSERT INTO character_quest_effect_receipts VALUES(1,'00112233445566778899aabbccddeeff',6,7,'[100]','[]');
                         INSERT INTO character_quest_special_reward_claims VALUES(1,100,'00112233445566778899aabbccddeeff');
@@ -1433,7 +1461,10 @@ internal static partial class DatabaseSchemaTests
                         DROP INDEX IF EXISTS auction_listings_expiry; DROP INDEX IF EXISTS auction_listings_seller; DROP INDEX IF EXISTS auction_listings_template; DROP TABLE IF EXISTS auction_listings; DROP INDEX IF EXISTS guild_members_grade; DROP TABLE IF EXISTS guild_members; DROP TABLE IF EXISTS guilds; PRAGMA user_version=32;
                         """);
                 }
-                else Execute(db,"DROP INDEX IF EXISTS auction_listings_expiry; DROP INDEX IF EXISTS auction_listings_seller; DROP INDEX IF EXISTS auction_listings_template; DROP TABLE IF EXISTS auction_listings; DROP INDEX IF EXISTS guild_members_grade; DROP TABLE IF EXISTS guild_members; DROP TABLE IF EXISTS guilds; DROP TABLE character_quest_special_reward_claims; DROP TABLE character_quest_effect_receipts; PRAGMA user_version=33");
+                else {
+                    RemoveEmptyAuctionGoldFixtureSchema(db);
+                    Execute(db,"DROP INDEX IF EXISTS auction_listings_expiry; DROP INDEX IF EXISTS auction_listings_seller; DROP INDEX IF EXISTS auction_listings_template; DROP TABLE IF EXISTS auction_listings; DROP INDEX IF EXISTS guild_members_grade; DROP TABLE IF EXISTS guild_members; DROP TABLE IF EXISTS guilds; DROP TABLE character_quest_special_reward_claims; DROP TABLE character_quest_effect_receipts; PRAGMA user_version=33");
+                }
             }
             _=new CharacterRepository(path);
             using(var db=Open(path))
@@ -1458,6 +1489,7 @@ internal static partial class DatabaseSchemaTests
         {
             RewindDungeonSceneSettlement(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db,"""
                 DROP TABLE character_quest_special_reward_claims; DROP TABLE character_quest_effect_receipts;
                 DROP INDEX IF EXISTS auction_listings_expiry; DROP INDEX IF EXISTS auction_listings_seller; DROP INDEX IF EXISTS auction_listings_template; DROP TABLE IF EXISTS auction_listings; CREATE TABLE character_quest_special_reward_claims(bad INTEGER); PRAGMA user_version=33;
@@ -1488,6 +1520,7 @@ internal static partial class DatabaseSchemaTests
                 VALUES(29,1,'scene-history','{acceptance}',100,'{eventId}','old-instance',1,2,1,'fixture','fixture','fixture',0,0,0,'fixture',0,0,0,1,1,0,0,7,8,'[]','{acceptance}')
                 """);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db,"CREATE TABLE scene_migration_audit(value INTEGER); CREATE INDEX scene_history_map ON character_quest_clear_receipts(map_id); CREATE TRIGGER scene_history_insert AFTER INSERT ON character_quest_clear_receipts BEGIN INSERT INTO scene_migration_audit VALUES(1); END; PRAGMA user_version=39");
             clearRows=JsonSerializer.Serialize(TcpTestFixture.Rows(path,"SELECT "+clearColumns+" FROM character_quest_clear_receipts"));
             completedRows=JsonSerializer.Serialize(TcpTestFixture.Rows(path,"SELECT rowid,* FROM character_quest_completion_receipts"));
@@ -1516,6 +1549,7 @@ internal static partial class DatabaseSchemaTests
         {
             RewindQuestSceneClearSchema(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db,"PRAGMA foreign_keys=OFF; DELETE FROM character_dungeon_growth_receipts; PRAGMA foreign_keys=ON; PRAGMA user_version=39");
         }
         string damaged=Snapshot(failed);
@@ -1538,6 +1572,7 @@ internal static partial class DatabaseSchemaTests
                 """);
             RemoveCardClaimSchema(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, "PRAGMA user_version=33; CREATE TABLE server_events(collision INTEGER)");
         }
         string original = Snapshot(path);
@@ -1575,6 +1610,7 @@ internal static partial class DatabaseSchemaTests
             using (var db = Open(path))
             {
                 RemoveAdventureNames(db);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db,"""
                     DROP TABLE character_quest_special_reward_claims;
                     DROP TABLE character_quest_effect_receipts;
@@ -1620,6 +1656,7 @@ internal static partial class DatabaseSchemaTests
                 RemoveCardClaimSchema(db);
                 Execute(db,sql);
                 RewindRaidLifecycle(db);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db,"PRAGMA user_version=35");
             }
             string before = Snapshot(damaged);
@@ -1633,6 +1670,7 @@ internal static partial class DatabaseSchemaTests
         {
             RemoveCardClaimSchema(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db,"UPDATE account_wallets SET revision=9,premium_contracts='{\"27\":400,\"58\":300}' WHERE account='history'; PRAGMA user_version=35");
             Execute(db,$"INSERT INTO account_currency_balances VALUES('history',{(int)CurrencyKind.Cera},321)");
         }
@@ -1662,6 +1700,7 @@ internal static partial class DatabaseSchemaTests
             RemoveTutorialSchema(db);
             RemoveTitleSchema(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db,"PRAGMA user_version=22");
             // 挂牌表与公会两表只由 v37/v38 建出：回退到更早版本的夹具必须把它们一起移除。
             DropLaterTables(db);
@@ -1726,6 +1765,7 @@ internal static partial class DatabaseSchemaTests
             RemoveTutorialSchema(db);
             RemoveTitleSchema(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, "DROP TABLE IF EXISTS character_dungeon_card_options; DROP TABLE IF EXISTS character_gold_card_uses; DROP TABLE IF EXISTS account_card_memberships; DROP TABLE IF EXISTS character_dungeon_card_rewards; PRAGMA user_version=17");
             // 挂牌表与公会两表只由 v37/v38 建出：回退到更早版本的夹具必须把它们一起移除。
             DropLaterTables(db);
@@ -1865,6 +1905,7 @@ internal static partial class DatabaseSchemaTests
             RemoveTutorialSchema(db);
             RemoveTitleSchema(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, "DROP TABLE character_dungeon_fatigue_receipts; DROP TABLE character_fatigue; DROP TABLE IF EXISTS character_dungeon_card_options; DROP TABLE IF EXISTS character_gold_card_uses; DROP TABLE IF EXISTS account_card_memberships; DROP TABLE IF EXISTS character_dungeon_card_rewards; PRAGMA user_version=14");
             DropLaterTables(db);
             Execute(db, "INSERT INTO characters(account,slot,name,revision,town,area,x,y,direction,quest_cycle_day,equipment_slot_flags) VALUES('master-quest',0,'MasterQuest',9,38,1,450,234,0,20261009,7)");
@@ -1950,6 +1991,7 @@ internal static partial class DatabaseSchemaTests
             RemoveTutorialSchema(db);
             RemoveTitleSchema(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db,"DROP TABLE character_dungeon_fatigue_receipts; DROP TABLE character_fatigue; DROP TABLE IF EXISTS character_dungeon_card_options; DROP TABLE IF EXISTS character_gold_card_uses; DROP TABLE IF EXISTS account_card_memberships; DROP TABLE IF EXISTS character_dungeon_card_rewards; PRAGMA user_version=14");
             DropLaterTables(db);
             ChangeCompletionDefinition(db,sql => sql.Replace("44,49,64","44,64").Replace("65,67,70)","65,67)"));
@@ -2021,6 +2063,7 @@ internal static partial class DatabaseSchemaTests
             RemoveTutorialSchema(db);
             RemoveTitleSchema(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db,"DROP TABLE character_dungeon_fatigue_receipts; DROP TABLE character_fatigue; DROP TABLE IF EXISTS character_dungeon_card_options; DROP TABLE IF EXISTS character_gold_card_uses; DROP TABLE IF EXISTS account_card_memberships; DROP TABLE IF EXISTS character_dungeon_card_rewards; PRAGMA user_version=14");
             DropLaterTables(db);
             ChangeCompletionDefinition(db,sql => sql.Replace("44,49,64","44,64"));
@@ -2071,6 +2114,7 @@ internal static partial class DatabaseSchemaTests
             RemoveTutorialSchema(db);
             RemoveTitleSchema(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, "DROP TABLE IF EXISTS character_dungeon_card_options; DROP TABLE IF EXISTS character_gold_card_uses; DROP TABLE IF EXISTS account_card_memberships; DROP TABLE IF EXISTS character_dungeon_card_rewards; PRAGMA user_version=17");
             DropLaterTables(db);
             Execute(db, "INSERT INTO character_quest_skip_receipts(rowid,character_id,account,acceptance_id,parent_key,question_quest,before_revision,revision,plan_snapshot) VALUES(59,1,'history','34567890abcdef1234567890abcdef12',19,6217,6,7,'{\"Old\":true}')");
@@ -2139,6 +2183,7 @@ internal static partial class DatabaseSchemaTests
             RemoveTutorialSchema(db);
             RemoveTitleSchema(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, "DROP TABLE IF EXISTS character_dungeon_card_options; DROP TABLE IF EXISTS character_gold_card_uses; DROP TABLE IF EXISTS account_card_memberships; DROP TABLE IF EXISTS character_dungeon_card_rewards; PRAGMA user_version=18");
             // 挂牌表与公会两表只由 v37/v38 建出：回退到更早版本的夹具必须把它们一起移除。
             DropLaterTables(db);
@@ -2192,6 +2237,7 @@ internal static partial class DatabaseSchemaTests
             RemoveTutorialSchema(db);
             RemoveTitleSchema(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db,"DROP TABLE IF EXISTS character_dungeon_card_options; DROP TABLE IF EXISTS character_gold_card_uses; DROP TABLE IF EXISTS account_card_memberships; DROP TABLE IF EXISTS character_dungeon_card_rewards; PRAGMA user_version=14");
             DropLaterTables(db);
             tables = TableNames(db); columns = tables.Select(table => ColumnNames(db,table)).ToArray();
@@ -2254,6 +2300,7 @@ internal static partial class DatabaseSchemaTests
             RewindExperienceCaps(db);
             RewindAccountQuestSource(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, $"DROP TABLE IF EXISTS character_dungeon_card_options; DROP TABLE IF EXISTS character_gold_card_uses; DROP TABLE IF EXISTS account_card_memberships; DROP TABLE IF EXISTS character_dungeon_card_rewards; PRAGMA user_version={sourceVersion}");
             DropLaterTables(db);
             tables = TableNames(db).Where(table => table != "character_fatigue").ToArray();
@@ -2303,10 +2350,10 @@ internal static partial class DatabaseSchemaTests
             Check(Query(db, "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='auction_listings'") is 1L &&
                 Query(db, "SELECT group_concat(name,'|') FROM (SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name='auction_listings' ORDER BY name)") is "auction_listings_expiry|auction_listings_seller|auction_listings_template",
                 "v37新库建立挂牌表及到期、卖家、模板三个索引");
-            Check(Query(db, "SELECT count(*) FROM pragma_table_info('auction_listings')") is 16L &&
+            Check(Query(db, "SELECT count(*) FROM pragma_table_info('auction_listings')") is 18L &&
                 Query(db, "SELECT group_concat(name,',') FROM pragma_table_info('auction_listings')") is
-                    "listing_id,seller_character_id,seller_name,item_template_id,item_kind,item_count,item_entry,starting_price,buyout_price,current_bid,current_bidder_character_id,state,posted_at_unix,expires_at_unix,settled_at_unix,deposit_gold",
-                "v37挂牌表列齐全且顺序为挂牌、卖家、物品、价格、竞价、状态、时间与保证金");
+                    "listing_id,seller_character_id,seller_name,item_template_id,item_kind,item_count,item_entry,starting_price,buyout_price,current_bid,current_bidder_character_id,state,posted_at_unix,expires_at_unix,settled_at_unix,deposit_gold,custody_source,price_currency",
+                "v37挂牌表既有列及顺序完整保留，v213只追加本金来源和价格币种两列");
             Check(Query(db, "SELECT count(*) FROM pragma_table_info('auction_listings') WHERE name='listing_id' AND pk=1") is 1L,
                 "挂牌id为主键，客户端回传的购买与下架身份稳定");
             Check(Query(db, "SELECT count(*) FROM sqlite_schema WHERE name='auction_listings' AND sql LIKE '%AUTOINCREMENT%'") is 1L,
@@ -2346,6 +2393,7 @@ internal static partial class DatabaseSchemaTests
             DropLaterTables(db);
             RemoveAdventureNames(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, "PRAGMA user_version=36");
         });
         Check(Snapshot(upgrade) != Snapshot(path), "v36夹具与v37新库结构不同");
@@ -2427,6 +2475,7 @@ internal static partial class DatabaseSchemaTests
             Execute(db, "DROP TABLE character_dungeon_passive_pickups");
             DropGuildSchema(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, "PRAGMA user_version=43");
         });
         Check(QueryOn(upgrade, "SELECT count(*) FROM sqlite_schema WHERE name='guilds'") is 0L,
@@ -2455,6 +2504,7 @@ internal static partial class DatabaseSchemaTests
             Execute(db, "DROP TABLE character_dungeon_passive_pickups");
             DropGuildSchema(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, "CREATE TABLE guilds(bad INTEGER); PRAGMA user_version=43");
         });
         string original = Snapshot(broken);
@@ -2501,8 +2551,11 @@ internal static partial class DatabaseSchemaTests
             Execute(db, "ALTER TABLE characters DROP COLUMN daily_booster_usage");
     }
 
-    static void DropAuctionSchema(SqliteConnection db) =>
+    static void DropAuctionSchema(SqliteConnection db)
+    {
+        RemoveEmptyAuctionGoldFixtureSchema(db);
         Execute(db, "DROP INDEX IF EXISTS auction_listings_expiry; DROP INDEX IF EXISTS auction_listings_seller; DROP INDEX IF EXISTS auction_listings_template; DROP TABLE IF EXISTS auction_listings");
+    }
 
     static void DropGuildSchema(SqliteConnection db)
     {
@@ -2596,6 +2649,7 @@ internal static partial class DatabaseSchemaTests
             Execute(db, "ALTER TABLE characters DROP COLUMN avatar_expansion");
             Execute(db, "ALTER TABLE account_wallets DROP COLUMN character_slots");
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, "PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql=replace(sql,'CHECK(slot BETWEEN 0 AND 61)','CHECK(slot BETWEEN 0 AND 31)') WHERE name='characters'; " +
                 "UPDATE sqlite_schema SET sql=replace(replace(sql,'CHECK(list_type<>1 OR slot_index<420)','CHECK(list_type<>1 OR slot_index<210)'),'CHECK(slot_index BETWEEN 0 AND 351 OR (list_type=1 AND slot_index BETWEEN 352 AND 419))','CHECK(slot_index BETWEEN 0 AND 351)') WHERE name='character_inventory_slots'; " +
                 "PRAGMA writable_schema=OFF; PRAGMA schema_version=9000; PRAGMA user_version=47");
@@ -2621,7 +2675,10 @@ internal static partial class DatabaseSchemaTests
             string path = Path.Combine(directory, "game.db");
             _ = new CharacterRepository(path);
             using (var db = Open(path))
-                Execute(db, "DROP TABLE account_endless_adventure_days; DROP TABLE account_daily_attendance_claims; DROP TABLE account_daily_attendance_days; DROP TABLE account_weekly_attendance; DROP TABLE weekly_attendance_season; PRAGMA user_version=194");
+                {
+                    RemoveEmptyAuctionGoldFixtureSchema(db);
+                    Execute(db, "DROP TABLE account_endless_adventure_days; DROP TABLE account_daily_attendance_claims; DROP TABLE account_daily_attendance_days; DROP TABLE account_weekly_attendance; DROP TABLE weekly_attendance_season; PRAGMA user_version=194");
+                }
             _ = new CharacterRepository(path);
             using (var db = Open(path))
                 Check(Query(db, "PRAGMA user_version") is long version && version == SqliteMigrations.CurrentVersion &&
@@ -2804,6 +2861,7 @@ internal static partial class DatabaseSchemaTests
                 if (oldVersion >= 179)
                     ChangeReceiptDefinition(db, "character_quest_completion_receipts", _ => oldVersion < 180
                         ? SqliteMigrations.QuestCompletionSchemaV127 : SqliteMigrations.QuestCompletionSchemaV180);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, $"PRAGMA user_version={oldVersion}");
                 if (oldVersion == 13)
                     AddDropDependencyFixture(db);
@@ -2926,6 +2984,7 @@ internal static partial class DatabaseSchemaTests
             RemoveTutorialSchema(db);
             RemoveTitleSchema(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, "DROP TABLE IF EXISTS character_dungeon_card_options; DROP TABLE IF EXISTS character_gold_card_uses; DROP TABLE IF EXISTS account_card_memberships; DROP TABLE IF EXISTS character_dungeon_card_rewards; PRAGMA user_version=1");
             // 挂牌表与公会两表只由 v37/v38 建出：回退到更早版本的夹具必须把它们一起移除。
             DropLaterTables(db);
@@ -2943,6 +3002,7 @@ internal static partial class DatabaseSchemaTests
             RemoveTutorialSchema(db);
             RemoveTitleSchema(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, "DROP TABLE character_dungeon_settlement_receipts; DROP TABLE IF EXISTS character_dungeon_card_options; DROP TABLE IF EXISTS character_gold_card_uses; DROP TABLE IF EXISTS account_card_memberships; DROP TABLE IF EXISTS character_dungeon_card_rewards; PRAGMA user_version=9; CREATE TABLE character_dungeon_settlement_receipts(collision INTEGER)");
             // 挂牌表与公会两表只由 v37/v38 建出：回退到更早版本的夹具必须把它们一起移除。
             DropLaterTables(db);
@@ -2960,6 +3020,7 @@ internal static partial class DatabaseSchemaTests
             RemoveTutorialSchema(db);
             RemoveTitleSchema(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, "DROP TABLE character_quest_clear_receipts; DROP INDEX character_active_quest_acceptance; ALTER TABLE character_active_main_quests DROP COLUMN acceptance_id; DROP TABLE IF EXISTS character_dungeon_card_options; DROP TABLE IF EXISTS character_gold_card_uses; DROP TABLE IF EXISTS account_card_memberships; DROP TABLE IF EXISTS character_dungeon_card_rewards; PRAGMA user_version=12");
             // 挂牌表与公会两表只由 v37/v38 建出：回退到更早版本的夹具必须把它们一起移除。
             DropLaterTables(db);
@@ -3016,6 +3077,7 @@ internal static partial class DatabaseSchemaTests
                         """);
                 }
                 RewindRaidLifecycle(db);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, "PRAGMA user_version=34");
                 Check(Query(db, "SELECT count(*) FROM pragma_table_info('account_wallets') WHERE name='premium_contracts'") is long columns &&
                     columns == (legacyColumn ? 1 : 0) &&
@@ -3132,6 +3194,7 @@ internal static partial class DatabaseSchemaTests
                 RemoveTutorialSchema(db);
                 RemoveTitleSchema(db);
                 RewindRaidLifecycle(db);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, """
                     INSERT INTO characters(id,account,slot,name,revision,town,area,x,y,direction,gold) VALUES(1,'title-legacy',0,'TitleLegacy',9,38,1,450,234,0,123);
                     INSERT INTO character_inventory_items(item_uid,character_id,account,item_core) VALUES(87,1,'title-legacy','{"ItemId":26596,"Kind":1,"Value":123,"EnchantCardId":3185}');
@@ -3172,6 +3235,7 @@ internal static partial class DatabaseSchemaTests
         {
             DropQuestStageSchema(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, """
                 INSERT INTO characters(id,account,slot,name,revision,town,area,x,y,direction,gold)
                 VALUES(1,'collect-v50',0,'CollectV50',7,38,1,450,234,0,321);
@@ -3195,6 +3259,7 @@ internal static partial class DatabaseSchemaTests
         {
             DropQuestStageSchema(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, """
                 INSERT INTO characters(id,account,slot,name,revision,town,area,x,y,direction)
                 VALUES(1,'collect-v51',0,'CollectV51',9,38,1,450,234,0);
@@ -3224,6 +3289,7 @@ internal static partial class DatabaseSchemaTests
         {
             DropQuestStageSchema(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, """
                 INSERT INTO characters(id,account,slot,name,revision,town,area,x,y,direction)
                 VALUES(1,'collect-fail',0,'CollectFail',11,38,1,450,234,0);
@@ -3248,6 +3314,7 @@ internal static partial class DatabaseSchemaTests
         {
             DropQuestStageSchema(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, """
                 INSERT INTO characters(id,account,slot,name,revision,town,area,x,y,direction)
                 VALUES(1,'expiry-fail',0,'ExpiryFail',13,38,1,450,234,0);
@@ -3273,6 +3340,7 @@ internal static partial class DatabaseSchemaTests
             {
                 DropQuestStageSchema(db);
                 RewindRaidLifecycle(db);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db,"PRAGMA user_version=52; INSERT INTO characters(account,slot,name,revision,town,area,x,y,direction,gold) VALUES('stage-old',0,'StageOld',7,38,1,450,234,0,321)");
                 if (fail) Execute(db,"CREATE VIEW character_quest_stage_claims AS SELECT 1 AS collision");
             }
@@ -3307,6 +3375,7 @@ internal static partial class DatabaseSchemaTests
         {
             RewindDailyBoosterUsage(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, """
                 INSERT INTO characters(id,account,slot,name,revision,town,area,x,y,direction,gold)
                 VALUES(1,'skill-switch-v53',0,'SkillSwitchV53',17,38,1,450,234,0,456);
@@ -3373,6 +3442,7 @@ internal static partial class DatabaseSchemaTests
         {
             RewindDailyBoosterUsage(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, """
                 INSERT INTO characters(id,account,slot,name,revision,town,area,x,y,direction)
                 VALUES(1,'skill-switch-fail',0,'SkillSwitchFail',19,38,1,450,234,0);
@@ -3465,6 +3535,7 @@ internal static partial class DatabaseSchemaTests
         RemoveTutorialSchema(db);
         RemoveTitleSchema(db);
         RewindRaidLifecycle(db);
+        RemoveEmptyAuctionGoldFixtureSchema(db);
         Execute(db, "PRAGMA user_version=13; PRAGMA foreign_keys=ON");
         // 挂牌表与公会两表只由 v37/v38 建出：回退到更早版本的夹具必须把它们一起移除。
         DropLaterTables(db);
@@ -3554,6 +3625,7 @@ internal static partial class DatabaseSchemaTests
             RemoveTutorialSchema(db);
             RemoveTitleSchema(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, "PRAGMA user_version=23");
             // 挂牌表与公会两表只由 v37/v38 建出：回退到更早版本的夹具必须把它们一起移除。
             DropLaterTables(db);
@@ -3664,6 +3736,7 @@ internal static partial class DatabaseSchemaTests
             RemoveHotkeySchema(db);
             RemoveTutorialSchema(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, "PRAGMA user_version=25");
             DropLaterTables(db);
             Execute(db, "INSERT INTO characters(account,slot,name,revision,town,area,x,y,direction,level,gold) VALUES('old',0,'OldLevel1',7,38,1,450,234,0,1,123)");

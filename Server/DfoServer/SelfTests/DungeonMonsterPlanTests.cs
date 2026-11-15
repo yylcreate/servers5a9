@@ -1,4 +1,4 @@
-using static DfoServer.Testing.TestCheck;
+﻿using static DfoServer.Testing.TestCheck;
 using System.Collections;
 using DfoServer.Game.Dungeons;
 using DfoServer.Game.Settings;
@@ -309,7 +309,7 @@ internal static class DungeonMonsterPlanTests
         };
         That(!DungeonCompanion.IsCompanionRow(unknownLegacyRoom, 0) && !DungeonCompanion.IsCompanionRow(5409),
             "来源未证的真实5409不归入支援兵分类");
-        foreach (var selected in new[] { SupportCompanionKind.FemaleCrusader, SupportCompanionKind.Enchantress })
+        foreach (var selected in new[] { SupportCompanionKind.FemaleCrusader, SupportCompanionKind.Enchantress, SupportCompanionKind.NenEmperor })
         {
             int id = DungeonCompanion.EnabledRows(selected).Single();
             var actorRow = new DungeonRoomAiCharacter(id, [id, 120, 200, 0, 0, 0], "[character]", "[normal]", "aicharacter/fixture.aic", 95);
@@ -317,7 +317,7 @@ internal static class DungeonMonsterPlanTests
                 companionRows: DungeonCompanion.EnabledRows(selected));
             That(repeated.Monsters.Count(row => row.AiCharacter is { } value && value.Id == id) == 1 &&
                 repeated.Monsters[^1] is { IsFriendly: true, IsBlocking: false, CanReportDeath: false },
-                "新增奶妈奶萝专用行每类仅放一名，不产生敌对死亡资格");
+                "专用奶妈、奶萝及念皇行每类仅放一名，不产生敌对死亡资格");
         }
         That(nextRoom.Monsters.Select(row => (row.SourceOrdinal, row.ObjectKey))
                 .SequenceEqual(companionOnlyClosed.Monsters.Select(row => (row.SourceOrdinal, row.ObjectKey))) &&

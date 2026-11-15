@@ -42,10 +42,12 @@ internal static partial class CashShopTcpTests
     {
         var now = DateTimeOffset.UtcNow;
         var ordinaryProducts = resources.ItemResources.CashShop.Products.Values.Where(row => !resources.ItemResources.CashShop.IsCouponProduct(row.CommodityId));
-        var product = ordinaryProducts.First(row =>
-            row.CeraPrice > 0 && row.Section is not ("visual" or "selectable character premium" or "charac premium package") &&
-            resources.ItemResources.Items.Get(row.ItemId).Kind is not DfoServer.GameWorld.Items.ItemKind.Equipment &&
-            resources.ItemResources.Items.Get(row.ItemId).Expiration.Resolve(now) is var expiry && (expiry == 0 || expiry > now.ToUnixTimeSeconds()));
+        // 固定无公会资格前置的普通商品，避免目录首项公会红包在晚期 SQL 故障点之前被拒绝。
+        var product = ordinaryProducts.Single(row => row.CommodityId == 100404);
+        That(product is { ItemId: 2681820, Count: 1, CeraPrice: 200, Section: "item" } &&
+            resources.ItemResources.Items.Get(product.ItemId).Kind is not ItemKind.Equipment &&
+            resources.ItemResources.Items.Get(product.ItemId).Expiration.Resolve(now) is var expiry && (expiry == 0 || expiry > now.ToUnixTimeSeconds()),
+            "商城事务夹具固定使用永久普通商品100404，资源变化时明确失败");
         // 固定真实历史促销主货；资源变化须明确失败，不能悄然选中另一种购买发布链。
         var expired = ordinaryProducts.Single(row => row.CommodityId == 105681);
         var expiredTemplate = resources.ItemResources.Items.Get(expired.ItemId);

@@ -18,6 +18,7 @@ internal static class EvildomWarRecoverySchemaTests
                 string path = Path.Combine(root, conflict + ".db");
                 _ = new CharacterRepository(path);
                 That(Scalar("SELECT count(*) FROM character_evildom_war_seats") is 0L, "新建库建立空席位账本");
+                DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(path);
                 Sql("DROP TABLE character_evildom_war_seats; DROP TABLE evildom_war_battles; PRAGMA user_version=115");
                 if (conflict)
                 {

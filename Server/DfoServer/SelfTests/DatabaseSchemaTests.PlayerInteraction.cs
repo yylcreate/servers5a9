@@ -65,6 +65,7 @@ internal static partial class DatabaseSchemaTests
                 if (version == 78)
                     Execute(db, "DROP TABLE account_social_requests;" + SocialSchema.LegacyRequestSql);
                 RewindRaidLifecycle(db);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, $"""
                     INSERT INTO character_social_links VALUES({role.Id},{peer.Id},0,123,'好友');
                     INSERT INTO account_social_links VALUES('key-schema','key-target',123,'备注',2);
@@ -139,6 +140,7 @@ internal static partial class DatabaseSchemaTests
                 }
                 if (corrupt) Execute(db, "ALTER TABLE character_quest_lifecycle_receipts ADD COLUMN unexpected INTEGER");
                 RemoveSkillTreeExpansionSchema(db);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, $"PRAGMA user_version={version}");
             }
             if (corrupt)
@@ -190,6 +192,7 @@ internal static partial class DatabaseSchemaTests
                 if (social || version < 89) Execute(db, "DROP TABLE account_dungeon_incount");
                 else Execute(db, "INSERT INTO account_dungeon_incount VALUES('numbering-a',400000016,20261024,4)");
                 RemoveSkillTreeExpansionSchema(db);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, $"PRAGMA user_version={version}");
             }
             if (version == 90)

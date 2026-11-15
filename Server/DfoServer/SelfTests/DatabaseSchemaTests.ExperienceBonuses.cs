@@ -36,6 +36,7 @@ internal static partial class DatabaseSchemaTests
                 Execute(db,"INSERT INTO character_raid_reward_receipts(character_id,account,instance_id,phase,kind,card," +
                     "week_key,final_phase,plan_json,mail_ids,created_at) VALUES(" + role.Id +
                     ",'exp-schema','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',0,0,1,20261022,0,'{\"legacy\":true}','[]',1)");
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db,"PRAGMA user_version=65");
                 // 冻结真实旧结构的全部表列；新增表列另验缺省值，不能混入原值比较。
                 tables = TableNames(db);
@@ -69,6 +70,7 @@ internal static partial class DatabaseSchemaTests
             {
                 RemoveExperienceBonusSchema(db);
                 RewindRaidLifecycle(db);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db,"ALTER TABLE character_dungeon_settlement_receipts ADD COLUMN unexpected INTEGER;PRAGMA user_version=65");
             }
             string malformed = Snapshot(path);

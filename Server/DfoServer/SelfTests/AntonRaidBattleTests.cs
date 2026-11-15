@@ -101,6 +101,7 @@ internal static class AntonRaidBattleTests
             {
                 using var command = db.CreateCommand();
                 DatabaseSchemaTests.RewindRaidLifecycle(db);
+                DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(command.Connection!);
                 command.CommandText = $"DROP TABLE character_raid_reward_receipts; PRAGMA user_version={previousVersion}";
                 command.ExecuteNonQuery();
             }

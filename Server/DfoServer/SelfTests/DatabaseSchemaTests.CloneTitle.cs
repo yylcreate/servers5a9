@@ -20,6 +20,7 @@ internal static partial class DatabaseSchemaTests
                 Execute(db, "INSERT INTO characters(account,slot,name,revision,town,area,x,y,direction,gold) VALUES('clone-title',0,'CloneOld',7,38,1,450,234,0,123)");
                 Check(Query(db, "SELECT clone_title_item_id FROM characters") is 0L, "新库称号动画缺省0");
                 RemoveSkillTreeExpansionSchema(db);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, "ALTER TABLE characters DROP COLUMN clone_title_item_id; PRAGMA user_version=98");
                 if (scenario == "conflict")
                     Execute(db, "ALTER TABLE characters ADD COLUMN clone_title_item_id TEXT NOT NULL DEFAULT '0'");

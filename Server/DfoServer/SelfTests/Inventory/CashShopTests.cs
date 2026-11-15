@@ -245,8 +245,8 @@ internal static partial class CashShopTests
             .Where(row => row.CommodityId is >= 5180 and <= 5199)
             .ToArray();
         That(tigerProducts.Length == 20 && tigerProducts.All(row =>
-                resources.Items.Get(row.ItemId).StackableType.StartsWith("[cera package]", StringComparison.OrdinalIgnoreCase)),
-            "虎年至尊5180-5199全部映射为可创建[cera package]商品");
+                resources.Items.Get(row.ItemId).StackableType.StartsWith("[usable cera package]", StringComparison.OrdinalIgnoreCase)),
+            "虎年至尊5180-5199全部映射为可创建且支持开启的[usable cera package]商品");
         var fixedPackageFailures = resources.CashShop.Products.Values
             .Where(row => row.Section is "package" or "regular package" or "community package")
             .Where(row => !resources.CashShop.IsCouponProduct(row.CommodityId))

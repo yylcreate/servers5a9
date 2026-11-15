@@ -5,7 +5,7 @@ namespace DfoServer.Game.Dungeons;
 
 internal sealed partial class SinglePlayerDungeonRun
 {
-    // 只跨助手轮换继承至多一名辅助和一名三四仔；怪物、奖励及旧死亡事实不随行。
+    // 只跨助手轮换继承至多一名辅助和两名战斗支援；怪物、奖励及旧死亡事实不随行。
     readonly Dictionary<ushort, DungeonPlannedMonster> carriedCompanions = [];
     readonly HashSet<ushort> retiredCarriedCompanions = [];
     bool companionCarryBound;
@@ -19,11 +19,12 @@ internal sealed partial class SinglePlayerDungeonRun
     internal bool TryCarryCompanions(ImmutableArray<DungeonPlannedMonster> actors, uint firstAllocatedKey)
     {
         if (companionCarryBound || Phase != SinglePlayerDungeonPhase.Loading || entry.HelperRotation is null ||
-            actors.IsDefault || actors.Length > 2 || firstAllocatedKey is < 1 or > 65536 ||
+            actors.IsDefault || actors.Length > 3 || firstAllocatedKey is < 1 or > 65536 ||
             actors.Any(actor => !IsDedicatedCompanion(actor) || actor.ObjectKey == 0 ||
                 actor.ObjectKey == entry.CharacterId || actor.ObjectKey >= firstAllocatedKey) ||
             actors.Select(actor => actor.ObjectKey).Distinct().Count() != actors.Length ||
             actors.Select(actor => actor.AiCharacter!.Id).Distinct().Count() != actors.Length ||
+            actors.Count(actor => actor.AiCharacter!.Id is 20900 or 74990 or 19973) > 1 ||
             allRooms.Any(room => room.Plan.Monsters.Any(actor => actors.Any(old => old.ObjectKey == actor.ObjectKey)) ||
                 room.Plan.SpecialObjects.Any(actor => actors.Any(old => old.ObjectKey == actor.ObjectKey)) ||
                 room.Plan.HellWaves.Any(actor => actors.Any(old => old.ObjectKey == actor.ObjectKey)))) return false;

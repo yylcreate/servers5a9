@@ -13,6 +13,7 @@ internal static partial class DatabaseSchemaTests
             _ = new CharacterRepository(path);
             using (var db = Open(path))
             {
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, """
                     DROP TABLE account_material_audit;
                     DROP TABLE account_material_balances;

@@ -59,7 +59,7 @@ internal static class MailboxPublicationTests
         // GM 网页的新邮件提醒走真实 GmWebData：账号不符、同账号其他角色、未知角色都不提醒；匹配时经原连接投递一次。
         string gmTemp = Path.Combine(Path.GetTempPath(), "gm-notify-" + Guid.NewGuid().ToString("N"));
         var gmData = new DfoServer.Infrastructure.GmWebData(new ServerOptions { DataDirectory = gmTemp }, DateTimeOffset.UtcNow, online,
-            new DfoServer.Persistence.GmAccountDirectory(Path.Combine(gmTemp, "game.db")), _ => "", new MailboxService(fixture.Repository, null!, null!, null!), null!, null!,
+            new DfoServer.Persistence.GmAccountDirectory(Path.Combine(gmTemp, "game.db")), _ => "", new MailboxService(fixture.Repository, null!, null!, null!), null!,
             new DfoServer.Network.Management.GmAudit(Path.Combine(gmTemp, "audit.jsonl")));
         gmData.NotifyMailArrived("no-such-account", "Receiver");
         gmData.NotifyMailArrived(fixture.ReceiverOwner.Account, "Sender");

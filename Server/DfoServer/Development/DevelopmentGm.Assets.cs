@@ -95,8 +95,9 @@ internal static partial class DevelopmentGm
             items = inventory.Items.OrderBy(item => item.Position.List).ThenBy(item => item.Position.Index).Select(item => new
             {
                 list = (int)item.Position.List, listName = item.Position.List.ToString(), slot = item.Position.Index,
-                uid = item.Uid, id = item.Core.ItemId, name = TryTemplate(items, item.Core.ItemId)?.Name,
-                kind = item.Core.Kind.ToString(), count = item.Core.IsStackable ? item.Core.Value : 1,
+                uid = item.Uid, uidText = item.Uid.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                id = item.Core.ItemId, name = TryTemplate(items, item.Core.ItemId)?.Name,
+                kind = item.Core.Kind.ToString(), stackable = item.Core.IsStackable, count = item.Core.IsStackable ? item.Core.Value : 1,
                 upgrade = item.Core.Kind is ItemKind.Equipment or ItemKind.GuildMedal ? item.Core.Upgrade : 0, refine = item.Core.Kind == ItemKind.Equipment ? item.Core.GenuineUpgrade : 0,
                 amplifyType = item.Core.AmplifyType, amplifyValue = item.Core.AmplifyValue, ability = item.Core.Kind == ItemKind.Avatar ? item.Core.Durability : 0,
                 isSealed = item.Core.SealFlag != 0, expire = item.ExpireTime,
