@@ -77,6 +77,8 @@ internal sealed class QuestConditionHandler(ServerLog log, QuestCatalog? quests 
         {
             // 原生NPC对话先确认子条件，再由父33或真实子34推进，不用574提前跳过对话。
             bool dialogue = quest.RewardType == "[item]" && QuestRelationProgress.TownLinkedChild(quest);
+            // 无交付NPC的末清图solve也保留到父33或真实34，不让本次ACK33前的自动归档销毁对白对象。
+            dialogue |= quest.CompleteNpc <= 0 && QuestRelationProgress.ClearDialogueChild(quest,quests);
             if (scalar == 0 && QuestRelationProgress.ZeroRewardChild(quest) && !dialogue)
                 closed = context.Session.FinishQuest(request.QuestId,ushort.MaxValue,quests,parameters,items,goldLimits,pieces,growth).Receipt;
             else if (changed is not null && request is { Channel: null, Value: 0, Reserved: 0 } &&
