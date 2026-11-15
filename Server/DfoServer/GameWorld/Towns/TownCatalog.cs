@@ -285,6 +285,16 @@ internal sealed class TownCatalog
         // Older regional rooms remain in town.lst; their streets now point to the shared room.
         if (gates.Length == 0 && IsRoom(from, completed))
             gates = links.Where(l => IsRoom(new(l.Town, l.Area, 0, 0), completed)).Select(l => l.Gate).ToArray();
+        // 部分街区的房门单向指向共享房间，房间未逐一登记反向地区。
+        // 仅在现有固定到达标记全部同点且可站时复用；不能退回房间中央的选角出生点，
+        // 也不能在多个不同标记之间猜选入口。来源通路仍由调用方按原准入规则验证。
+        if (gates.Length == 0 && map.IsRoom)
+        {
+            var fixedArrivals = links.Where(link => link.Gate.Marker).Select(link => link.Gate).Distinct().ToArray();
+            if (fixedArrivals is [{ X: >= 0 and <= ushort.MaxValue, Y: >= 0 and <= ushort.MaxValue } marker] &&
+                IsPosition(target with { X = (ushort)marker.X, Y = (ushort)marker.Y }, completed))
+                gates = fixedArrivals;
+        }
         // Explicit arrival markers take priority. Multiple doors use the nearest fixed center,
         // never the previously saved standing coordinate.
         var markers = gates.Where(g => g.Marker).ToArray();

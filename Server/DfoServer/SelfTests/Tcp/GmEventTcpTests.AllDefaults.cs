@@ -32,6 +32,9 @@ internal static partial class GmEventTcpTests
         };
         peer.ValidateNativePromotionEvents = body =>
         {
+            body = ActivityCalendarWireChecks.LegacyDirectory(body,
+                [64, 266, 312, 2037, 2378, 2395, 2514, 2532, 2370, 2208, 228, 2520, 2522, 2484,
+                 .. fixture.Options.EpicRoad2019Enabled ? (ushort[])[10005] : []]);
             using var stream = new MemoryStream(body);
             using var reader = new BinaryReader(stream, Encoding.UTF8);
             string Text()

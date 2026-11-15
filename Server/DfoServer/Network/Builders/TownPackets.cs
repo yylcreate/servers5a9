@@ -94,6 +94,9 @@ internal static partial class TownPackets
             // 0267DA80读取116B状态；偏移51为17B CP936冒险团昵称，最后一字节保留NUL。
             byte[] state = new byte[116];
             state[7] = 1;
+            // 0267F9AE将头部+58h安装到Data+4A1；角色重建和外观刷新均恢复真实礼遇资格。
+            state[88] = character.Inventory.PrivilegeService.IsActive(
+                utcSeconds ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds()) ? (byte)1 : (byte)0;
             // 0267F6FB只接受1；与名册tail34同源，不在ACK4或Player追加未证字段。
             state[43] = character.IsPvpPrivate ? (byte)1 : (byte)0;
             // 0267FB8B读取头部+17h/+18h并覆盖Data+3E8/+3EA；刷新不能清掉已婚状态和婚戒。
