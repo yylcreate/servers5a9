@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Text.Json;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Currency;
 using DfoServer.Game.Inventory.Models;
@@ -111,7 +112,7 @@ internal static class TalismanTcpTests
 
             peer.Send(19, Move(46, stoneSlot.Slot, stone, 1, 3, 34, 0));
             peer.Expect(1, 19, Ack(46, stoneSlot.Slot, 1, 3, 34));
-            var wornDelta = peer.Expect(0, 14).Body;
+            var wornDelta = peer.Expect(0, 1681).Body;
             That(wornDelta[0] == 46 && U16(wornDelta, 1) == 1 && U16(wornDelta, 3) == (ushort)stoneSlot.Slot &&
                 U32(wornDelta, 5) == uint.MaxValue, "穿戴后护石页源格以清空条目同步，目标槽由ACK19承担");
             var wearActor = peer.Expect(0, 2).Body;
@@ -166,21 +167,38 @@ internal static class TalismanTcpTests
             That(Rows("list_type=46 AND slot_index=210") == 1 && StackCount(rune) == 2,
                 "重放装载不重复扣除符文");
 
+            var parentBeforeReturn = ItemAt(3, 34);
+            var stackBeforeReturn = ItemAt(46, runeSlot.Slot);
+            var expectedParent = preload.AsSpan(3).ToArray();
+            expectedParent[13] = parentBeforeReturn.Core.SealFlag;
             peer.Send(19, Move(3, (short)ItemSlotBoundService.TalismanEquipmentStart, stone, 1, 46, stoneSlot.Slot, 0));
             peer.Expect(1, 19, Ack(3, (short)ItemSlotBoundService.TalismanEquipmentStart, 1, 46, stoneSlot.Slot));
-            peer.Expect(0, 14);
+            var returnClear = peer.Expect(0, 1681).Body;
+            That(returnClear.Length == 3 + 2 * 123 && U16(returnClear, 1) == 2 && returnClear[0] == 46 &&
+                U16(returnClear, 3) == (ushort)stoneSlot.Slot && U32(returnClear, 5) == uint.MaxValue &&
+                U16(returnClear, 126) == (ushort)runeSlot.Slot && U32(returnClear, 128) == uint.MaxValue,
+                "卸下带符文护石先静默准备护石回填与返还堆，不清ACK19已处理的装备槽");
+            var parentReturn = peer.Expect(0, 1681).Body;
+            That(parentReturn.Length == 3 + 3 * 123 && parentReturn[0] == 46 && U16(parentReturn, 1) == 3 &&
+                parentReturn.AsSpan(3, 123).SequenceEqual(expectedParent) &&
+                U16(parentReturn, 126) == (ushort)runeSlot.Slot && U32(parentReturn, 128) == (uint)rune && U32(parentReturn, 132) == 3 &&
+                U16(parentReturn, 249) == 210 && U32(parentReturn, 251) == uint.MaxValue,
+                "同一静默差量包含完整护石、返还符文绝对数量及210清空，不漏掉请求两端以外的槽");
             peer.Expect(0, 2);
             peer.Expect(0, 2);
-            peer.Barrier();
+            peer.Barrier(packet => That(packet.Opcode is not (13 or 14 or 1681), "直接卸下后不补普通获得通知或整容器重载"));
             That(Rows("list_type=3 AND slot_index=34") == 0 &&
                 Rows($"list_type=46 AND slot_index={stoneSlot.Slot}") == 1 &&
                 Rows("list_type=46 AND slot_index=210") == 0 && StackCount(rune) == 3,
                 "带已装符文的护石直接卸下并原子归还符文");
+            That(ItemAt(46, stoneSlot.Slot) == parentBeforeReturn && ItemAt(46, runeSlot.Slot) ==
+                (stackBeforeReturn.Uid, stackBeforeReturn.Core with { Value = 3 }),
+                "护石UID与完整核心不变，符文合堆保留目标UID及除数量外的完整核心");
 
             // 直接卸下后重新穿戴，后续 TCP 用例继续覆盖孔位拒绝与专用卸除回包。
             peer.Send(19, Move(46, stoneSlot.Slot, stone, 1, 3, 34, 0));
             peer.Expect(1, 19, Ack(46, stoneSlot.Slot, 1, 3, 34));
-            peer.Expect(0, 14);
+            peer.Expect(0, 1681);
             peer.Expect(0, 2);
             peer.Expect(0, 2);
             peer.Barrier();
@@ -347,6 +365,105 @@ internal static class TalismanTcpTests
             That(SlotOf(singleRune).Slot is >= 70 and < 210 && Uid(singleRune) == singleUid && StackCount(singleRune) == 1,
                 "卸除至空格后UID与单枚数量不变");
         }
+        // 复用已停连的同一夹具：第二护石槽带三枚单实例，验证全部孔位静默返还、失败及重连。
+        fixture.Sql("UPDATE character_inventory_slots SET slot_index=35 WHERE item_uid=$p0 AND list_type=3", stoneUid);
+        var multiRunes = Enumerable.Range(0, 3).Select(index =>
+            campRunes.Single(id => catalog.Rune(id)!.SocketColor == (byte)(colors >> (index * 8)))).ToArray();
+        foreach (int runeId in multiRunes)
+            fixture.Sql("UPDATE character_inventory_items SET item_core=json_set(item_core,'$.Value',1) WHERE item_uid=$p0", Uid(runeId));
+        var parent35 = ItemAt(3, 35);
+        var singleInstances = multiRunes.Select(id => ItemAt(46, SlotOf(id).Slot)).ToArray();
+        var installedEntries = new byte[3][];
+        short[] returnSlots;
+        using (var peer = Open(fixture))
+        {
+            peer.Select();
+            for (int index = 0; index < 3; index++)
+            {
+                ushort socket = (ushort)(213 + index);
+                peer.Send(1659, Equip(socket, (ushort)SlotOf(multiRunes[index]).Slot, multiRunes[index]));
+                installedEntries[index] = peer.Expect(0, 1681).Body;
+                peer.Expect(1, 1659, Equipped(socket, multiRunes[index]));
+                peer.Expect(0, 1681); peer.Expect(0, 1681);
+                peer.Barrier();
+                That(ItemAt(46, (short)socket) == singleInstances[index], "三枚单实例分别装入213–215，UID及完整核心不变");
+            }
+            var occupied = fixture.Query("SELECT slot_index FROM character_inventory_slots WHERE character_id=$p0 AND list_type=46 AND slot_index BETWEEN 70 AND 209",
+                character).Select(row => Convert.ToInt16(row[0])).ToHashSet();
+            returnSlots = Enumerable.Range(70, 140).Select(slot => (short)slot).Where(slot => !occupied.Contains(slot)).Take(3).ToArray();
+            That(returnSlots.Length == 3, "三枚符文返还空格由请求前独立库存确定");
+            short replacementSlot = SlotOf(legacyStone).Slot;
+            string beforeRejected = Snapshot();
+            peer.Send(19, Move(46, replacementSlot, legacyStone, 1, 3, 35, stone));
+            peer.Expect(1, 19, Rejected(46, 3));
+            peer.Barrier(packet => That(packet.Opcode is not (13 or 14 or 1681), "带孔护石替换仍拒绝，不发成功资产差量"));
+            That(Snapshot() == beforeRejected, "带孔替换拒绝保留三枚符文、父护石、revision及审计");
+            fixture.Sql("CREATE TRIGGER fail_talisman_move BEFORE INSERT ON inventory_audit_log BEGIN SELECT RAISE(ABORT,'talisman move failure'); END");
+            try
+            {
+                peer.Send(19, Move(3, 35, stone, 1, 46, 69, 0));
+                peer.Closed();
+                That(Snapshot() == beforeRejected, "卸下护石SQL失败无成功ACK或静默差量，三枚返还与父移动整笔回滚");
+            }
+            finally { fixture.Sql("DROP TRIGGER fail_talisman_move"); }
+        }
+        using (var peer = Open(fixture))
+        {
+            peer.Select();
+            That(ItemAt(3, 35) == parent35 && Enumerable.Range(0, 3).All(index => ItemAt(46, (short)(213 + index)) == singleInstances[index]),
+                "故障后重连恢复原父槽和全部已装实例，没有部分返还");
+            // 空源反向请求仍是真实卸下；ACK保持请求顺序，静默范围包含原请求之外的三枚符文。
+            peer.Send(19, Move(46, 69, 0, 1, 3, 35, stone));
+            peer.Expect(1, 19, Ack(46, 69, 1, 3, 35));
+            QuietDelta(peer, [((short)69, -1, 0), .. returnSlots.Select(slot => (slot, -1, 0))]);
+            var returned = QuietDelta(peer, [((short)69, stone, parent35.Core.Value),
+                .. returnSlots.Select((slot, index) => (slot, multiRunes[index], 1)),
+                ((short)213, -1, 0), ((short)214, -1, 0), ((short)215, -1, 0)]);
+            peer.Expect(0, 2); peer.Expect(0, 2);
+            peer.Barrier(packet => That(packet.Opcode is not (13 or 14 or 1681), "反向卸下不补普通获得或216格整表，不清另一组孔"));
+            That(ItemAt(46, 69) == parent35 && Rows("list_type=3 AND slot_index=35") == 0 &&
+                Rows("list_type=46 AND slot_index BETWEEN 213 AND 215") == 0,
+                "第二父槽卸下后父实例落到护石页末格，三孔全部清空");
+            for (int index = 0; index < 3; index++)
+                That(ItemAt(46, returnSlots[index]) == singleInstances[index] &&
+                    returned.AsSpan(3 + (index + 1) * 123 + 2, 121).SequenceEqual(installedEntries[index].AsSpan(5)),
+                    "三枚符文空格返还各自保留UID与完整123B核心，不丢失已装孔的未知字段");
+
+            // 空孔穿脱与替换仍成功；只退回既有护石，不把本次修复扩大成获取或专用装卸。
+            peer.Send(19, Move(46, 69, stone, 1, 3, 35, 0));
+            peer.Expect(1, 19, Ack(46, 69, 1, 3, 35));
+            QuietDelta(peer, (69, -1, 0));
+            peer.Expect(0, 2); peer.Expect(0, 2); peer.Barrier();
+            short replacementSlot = SlotOf(legacyStone).Slot;
+            var replacement = ItemAt(46, replacementSlot);
+            peer.Send(19, Move(46, replacementSlot, legacyStone, 1, 3, 35, stone));
+            peer.Expect(1, 19, Ack(46, replacementSlot, 1, 3, 35));
+            QuietDelta(peer, (replacementSlot, -1, 0));
+            QuietDelta(peer, (replacementSlot, stone, parent35.Core.Value));
+            peer.Expect(0, 2); peer.Expect(0, 2);
+            peer.Barrier(packet => That(packet.Opcode is not (13 or 14 or 1681), "空孔护石替换仅静默回填已有护石"));
+            That(ItemAt(46, replacementSlot) == parent35 && ItemAt(3, 35).Uid == replacement.Uid &&
+                ItemAt(3, 35).Core == (replacement.Core with { SealFlag = ItemAt(3, 35).Core.SealFlag }),
+                "替换双方UID及完整核心保留，穿戴只沿既有封装规则改变封装位");
+            var emptyParent = ItemAt(3, 35);
+            peer.Send(19, Move(3, 35, legacyStone, 1, 46, 69, 0));
+            peer.Expect(1, 19, Ack(3, 35, 1, 46, 69));
+            QuietDelta(peer, (69, -1, 0));
+            QuietDelta(peer, (69, legacyStone, emptyParent.Core.Value));
+            peer.Expect(0, 2); peer.Expect(0, 2);
+            peer.Barrier(packet => That(packet.Opcode is not (13 or 14 or 1681), "空孔护石直接卸下也不播报再次获得"));
+            That(ItemAt(46, 69) == emptyParent, "零符文护石卸下保留UID与完整核心");
+        }
+        using (var peer = Open(fixture))
+        {
+            peer.Select();
+            That(SlotOf(stone).List == 46 && SlotOf(legacyStone) == ((short)46, (short)69) &&
+                Uid(stone) == stoneUid && Uid(legacyStone) == legacyStoneUid &&
+                Enumerable.Range(0, 3).All(index => ItemAt(46, returnSlots[index]) == singleInstances[index]) &&
+                Rows("list_type=46 AND slot_index BETWEEN 210 AND 215") == 0,
+                "重连保持两枚护石与三枚返还符文的最终位置、UID和完整核心，无已装孔残留");
+            peer.Barrier();
+        }
         That(fixture.Query("PRAGMA integrity_check") is [["ok"]] && fixture.Query("PRAGMA foreign_key_check").Length == 0,
             "护石 TCP 夹具无外键或完整性异常");
 
@@ -443,6 +560,17 @@ internal static class TalismanTcpTests
         long Uid(int itemId) => Convert.ToInt64(fixture.Query(
             "SELECT s.item_uid FROM character_inventory_slots s JOIN character_inventory_items i ON i.item_uid=s.item_uid " +
             "WHERE s.character_id=$p0 AND json_extract(i.item_core,'$.ItemId')=$p1", character, itemId)[0][0]);
+        (long Uid, ItemCore Core) ItemAt(short list, short slot)
+        {
+            var row = fixture.Query("SELECT i.item_uid,i.item_core FROM character_inventory_items i " +
+                "JOIN character_inventory_slots s USING(item_uid) WHERE s.character_id=$p0 AND s.list_type=$p1 AND s.slot_index=$p2",
+                character, list, slot).Single();
+            return (Convert.ToInt64(row[0]), JsonSerializer.Deserialize<ItemCore>((string)row[1])!);
+        }
+        string Snapshot() => JsonSerializer.Serialize(fixture.Query("SELECT * FROM character_inventory_items ORDER BY item_uid")) +
+            JsonSerializer.Serialize(fixture.Query("SELECT * FROM character_inventory_slots ORDER BY item_uid")) +
+            JsonSerializer.Serialize(fixture.Query("SELECT count(*) FROM inventory_audit_log")) +
+            JsonSerializer.Serialize(fixture.Query("SELECT revision FROM characters"));
         (short List, short Slot) SlotOf(int itemId)
         {
             var row = fixture.Query(
@@ -487,6 +615,19 @@ internal static class TalismanTcpTests
             .GroupBy(id => catalog.Rune(id)!.Camp).Select(group => group.First()).ToArray();
         That(campRunes.Length == 5, "匹配资源提供五种阵营各一枚与护石不同技能的可用符文");
         return (stones[0], stones[1], campRunes, runes.First(id => !campRunes.Contains(id)));
+    }
+
+    static byte[] QuietDelta(TcpPeer peer, params (short Slot, int Id, int Count)[] entries)
+    {
+        var body = peer.Expect(0, 1681).Body;
+        That(body.Length == 3 + entries.Length * 123 && body[0] == 46 && U16(body, 1) == entries.Length,
+            "护石穿脱静默差量只含预期变化槽与完整123B条目");
+        for (int index = 0; index < entries.Length; index++)
+            That(U16(body, 3 + index * 123) == entries[index].Slot &&
+                U32(body, 5 + index * 123) == unchecked((uint)entries[index].Id) &&
+                U32(body, 9 + index * 123) == (uint)entries[index].Count,
+                "静默条目槽位、模板及绝对数量匹配，空条目保持itemId=-1");
+        return body;
     }
 
     static byte[] Equip(ushort target, ushort source, int itemId) => Build(writer =>
