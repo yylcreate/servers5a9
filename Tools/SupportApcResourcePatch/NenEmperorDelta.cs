@@ -52,6 +52,7 @@ internal static class NenEmperorDelta
             Drop(source, template, tag);
         foreach (string tag in new[] { "USE FSM AI", "team status rate", "speech on situation", "limit passiveobject" })
             Drop(source, template, tag);
+        RestoreNativeCooldown(source, template);
         Set(source, template, "think term", ScriptToken.Int(200));
         Set(source, template, "vision", ScriptToken.Int(0));
         Set(source, template, "warlike", ScriptToken.Int(100));
@@ -195,5 +196,60 @@ internal static class NenEmperorDelta
                     throw new InvalidDataException("Avatar item is not rare: " + path);
             }
         }
+    }
+
+    // NPC供体带无冷却标记及旧命名KEY的覆盖表，不能随专用支援模板继承。
+    internal static void RestoreNativeCooldown(PvfArchive source, List<ScriptToken> tokens)
+    {
+        Drop(source, tokens, "no cooltime");
+        Drop(source, tokens, "key cooltime");
+    }
+
+    internal static void WriteCooldownRepair(PvfArchive source, string output)
+    {
+        if (Directory.Exists(output) || File.Exists(output)) throw new IOException("Output already exists: " + output);
+        var registry = Read(source, "aicharacter/aicharacter.lst");
+        if (registry.Count % 2 != 0) throw new InvalidDataException("Malformed AIC registry");
+        var paths = Enumerable.Range(0, registry.Count / 2).ToDictionary(i => registry[2 * i].Value,
+            i => PvfArchive.NormalizePath("aicharacter/" + registry[2 * i + 1].Text));
+        var profiles = new PvfTokenDocument(source.ReadTokens(ProfilePath), source.ResolveString);
+        if (!profiles.Diagnostics.IsEmpty || profiles.Sections.Where(row => row.Name == "profile").Any(row =>
+            !row.IsBlock || row.Values.Length != 4 || row.Values[0].Type != 0 || row.Values[2].Type != 0))
+            throw new InvalidDataException("Malformed support profiles");
+        var ids = profiles.Sections.Where(row => row.Name == "profile" && row.Values[0].Value == BaseId)
+            .Select(row => row.Values[2].Value).Order().ToArray();
+        if (!ids.SequenceEqual(Enumerable.Range(BaseId + 1, 25))) throw new InvalidDataException("Expected the registered 25 complete male support variants");
+        var entries = new List<object>();
+        var audit = new List<object>();
+        foreach (int id in ids.Prepend(BaseId))
+        {
+            if (!paths.TryGetValue(id, out string? path) || !path.StartsWith(DirectoryPath, StringComparison.Ordinal))
+                throw new InvalidDataException("Unexpected male support path: " + id);
+            var tokens = Read(source, path);
+            var minimum = Section(source, tokens, "minimum info");
+            if (minimum.Count < 6 || minimum[1].Value != 7 || minimum[2].Value != 1 || minimum[5].Value != 95)
+                throw new InvalidDataException("Male support identity changed: " + id);
+            bool noCooldown = tokens.Any(t => t.Kind == 3 && t.Text == "[no cooltime]");
+            bool oldKeyCooldown = tokens.Any(t => t.Kind == 3 && t.Text == "[key cooltime]");
+            RestoreNativeCooldown(source, tokens);
+            if (noCooldown || oldKeyCooldown)
+                entries.Add(new { path, data_type = 1, append = false,
+                    expected_before_sha256 = MapMigration.Hash(source.ReadRaw(path)), tokens });
+            audit.Add(new { id, path, removed_no_cooltime = noCooldown, removed_old_key_cooltime = oldKeyCooldown });
+        }
+        var peerIds = profiles.Sections.Where(row => row.Name == "profile" && row.Values[0].Value != BaseId)
+            .Select(row => row.Values[2].Value).Concat(TemplateDelta.Definitions.Select(d => d.Id)).Distinct().Order();
+        var peers = peerIds.Select(id =>
+        {
+            string path = paths[id];
+            var tokens = Read(source, path);
+            return new { id, path, no_cooltime = tokens.Any(t => t.Kind == 3 && t.Text == "[no cooltime]") };
+        }).ToArray();
+        Directory.CreateDirectory(output);
+        var options = new JsonSerializerOptions { WriteIndented = true };
+        File.WriteAllText(Path.Combine(output, "delta.json"), JsonSerializer.Serialize(new { schema = "support-profile-delta-v1", entries }, options));
+        File.WriteAllText(Path.Combine(output, "cooldown-report.json"), JsonSerializer.Serialize(new { templates = audit, peers,
+            resources = entries.Count, native_skill_cooldowns_preserved = true, whole_pvf_hash_computed = false }, options));
+        Console.WriteLine($"NEN_COOLDOWN_REPAIR templates={audit.Count} changed={entries.Count} peers={peers.Length} peerNoCooldown={peers.Count(p => p.no_cooltime)}; source read-only");
     }
 }

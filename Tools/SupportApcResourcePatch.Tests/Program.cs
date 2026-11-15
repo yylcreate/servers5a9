@@ -1,6 +1,12 @@
 using System.Text.Json;
 using PvfLib;
 
+if (args is ["--nen-cooldowns", var cooldownBefore, var cooldownAfter, var cooldownReport])
+{
+    NenEmperorCooldownTests.Run(cooldownBefore, cooldownAfter, cooldownReport);
+    return;
+}
+
 if (args is ["--buff-boost", var buffBefore, var buffAfter, var buffReport])
 {
     SupportBuffBoostTests.Run(buffBefore, buffAfter, buffReport);
