@@ -287,6 +287,7 @@ internal static class SelfTestRunner
         DungeonPassiveDropTests.RunCore();
         SkillLearningDisconnectTests.Run();
         GuildParameterTests.RunCore();
+        GuildLevelRecoveryTests.RunCore();
         GuildDirectoryTests.RunCore();
         GuildPanelTests.RunCore();
         GuildPresenceTests.RunCore();
