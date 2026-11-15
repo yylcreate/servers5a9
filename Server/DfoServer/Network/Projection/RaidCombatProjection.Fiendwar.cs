@@ -88,17 +88,27 @@ internal static partial class RaidCombatProjection
         {
             // 与同次1530使用同一已提交符号快照；缓存记录实际写出的问号或真实头像。
             var units = FiendwarUnitSnapshot(view, enemy, battle.FiendwarDefinition!.Guide);
+            FiendwarUnitRow[] removed = [];
             context.Sender.PostPrepared(0, (ushort)(enemy ? NotiPacketType.FIEND_WAR_BOARD_ENEMY_INFO : NotiPacketType.FIEND_WAR_BOARD_MONSTER_INFO),
                 1 + 60 * (enemy ? 14 : 10), () =>
                 {
                     var old = enemy ? context.FiendwarEnemies : context.FiendwarMonsters;
-                    var rows = old.Where(row => !units.TryGetValue(row.Key, out var unit) || unit != row.Value)
-                        .Select(row => new FiendwarUnitRow(checked((byte)row.Key), checked((uint)row.Value.Serial), checked((byte)row.Value.Kind), 2))
+                    removed = old.Where(row => !units.TryGetValue(row.Key, out var unit) || unit != row.Value)
+                        .Select(row => new FiendwarUnitRow(checked((byte)row.Key), checked((uint)row.Value.Serial), checked((byte)row.Value.Kind), 2)).ToArray();
+                    var rows = removed
                         .Concat(units.OrderBy(row => row.Key).Select(row =>
                             new FiendwarUnitRow(checked((byte)row.Key), checked((uint)row.Value.Serial), checked((byte)row.Value.Kind), 1))).ToArray();
                     return enemy ? FiendwarPackets.Enemies(rows) : FiendwarPackets.Monsters(rows);
                 }, enemy ? "fiendwar_enemies" : "fiendwar_monsters", Guard, allowShorter: true, written: () =>
-                { if (enemy) context.FiendwarEnemies = units; else context.FiendwarMonsters = units; });
+                {
+                    if (enemy)
+                    {
+                        context.FiendwarEnemies = units;
+                        // 1527删除也清原生area的推进槽；实际写成后由后续1528按原期限恢复。
+                        context.FiendwarTimers = context.FiendwarTimers.RemoveRange(removed.Select(row => (row.Area, (byte)0)));
+                    }
+                    else context.FiendwarMonsters = units;
+                });
         }
         var timers = FiendwarTimerSnapshot(view);
         context.Sender.PostPrepared(0, (ushort)NotiPacketType.FIEND_WAR_BOARD_TIMER_INFO, 1 + byte.MaxValue * 10,

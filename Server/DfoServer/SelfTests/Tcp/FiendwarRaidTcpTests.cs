@@ -23,6 +23,19 @@ internal static partial class FiendwarRaidTcpTests
             return Enumerable.Range(0, frame.Body[0]).Select(index => U32(frame.Body, 1 + index * 8));
         }).Where(id => id is >= 81 and <= 88).ToArray();
 
+    static (byte Area, byte Kind, uint End, uint Duration)[] TimerRows(byte[] body)
+    {
+        That(body.Length > 0 && body.Length == 1 + body[0] * 10, "真实1528保留完整计数及十字节行");
+        var rows = Enumerable.Range(0, body[0]).Select(index =>
+        {
+            int at = 1 + index * 10;
+            return (Area: body[at], Kind: body[at + 1], End: U32(body, at + 2), Duration: U32(body, at + 6));
+        }).ToArray();
+        That(rows.Select(row => (row.Area, row.Kind)).Distinct().Count() == rows.Length,
+            "同一真实1528不含重复area/kind行");
+        return rows;
+    }
+
     // 轮转真实迷宫，确保每种人数都经过光、暗及核心原资源；不依赖随机碰巧抽到目标房。
     sealed class MazeCoverageRandom : Random
     {
@@ -177,7 +190,16 @@ internal static partial class FiendwarRaidTcpTests
         Travel(2);
         Travel(15, clearEncounter: false);
         var report = new AntonTcpProbe.AntonProbeReport();
-        int eventsBeforeRadar = fixture.Events().Length;
+        var beforeRadarEvents = fixture.Events();
+        int eventsBeforeRadar = beforeRadarEvents.Length;
+        var originalTimers = beforeRadarEvents.Where(row => row.GetProperty("Kind").GetString() == "send")
+            .Select(row => row.GetProperty("Detail")).Where(detail => detail.GetProperty("Opcode").GetInt32() == 1528)
+            .SelectMany(detail => TimerRows(Convert.FromHexString(detail.GetProperty("Body").GetString()!)))
+            .GroupBy(row => (row.Area, row.Kind)).Select(group => group.Last()).ToArray();
+        var expectedTimerRestores = originalTimers.Where(row => row.Kind == 0 && fieldEnemies.Contains(row.Area))
+            .OrderBy(row => row.Area).ToArray();
+        That(expectedTimerRestores.Length > 0 && expectedTimerRestores.All(row => row.End > 0 && row.Duration > 0),
+            "雷达前剩余敌军推进计时有真实已成功写出的非零水位");
         int radarDungeon = raid.Fiendwar!.Areas[15].DungeonId;
         // 漩涡清图同步原生战况；不用安徒恩586或legacy117确认作为成功条件。
         AntonTcpProbe.Enter(peer, raid.EntryCatalog!, radarDungeon, report, clear: true, requireClearNotice: false);
@@ -199,11 +221,15 @@ internal static partial class FiendwarRaidTcpTests
                 detail.GetProperty("AfterRevision").GetInt64() > detail.GetProperty("BeforeRevision").GetInt64() &&
                 detail.GetProperty("State").GetString() == "Fighting"),
             "同一正式Run清图推进漩涡战况revision，保持整团Fighting");
-        That(radarEvents.Where(row => row.GetProperty("Kind").GetString() == "send")
-            .Select(row => row.GetProperty("Detail")).Any(detail =>
-                detail.GetProperty("Opcode").GetInt32() == 1528 &&
-                detail.GetProperty("Body").GetString() == "010F0C0000000000000000"),
-            "雷达通关实发区域15种类12完整计时清除行，End与Duration均为0");
+        var radarTimerClears = radarEvents.Where(row => row.GetProperty("Kind").GetString() == "send")
+            .Select(row => row.GetProperty("Detail")).Where(detail => detail.GetProperty("Opcode").GetInt32() == 1528)
+            .Select(detail => TimerRows(Convert.FromHexString(detail.GetProperty("Body").GetString()!)))
+            .Where(rows => rows.Any(row => row is { Area: 15, Kind: 12, End: 0, Duration: 0 })).ToArray();
+        That(radarTimerClears.Length == 1, "雷达通关仅一次实发区域15种类12完整计时清零行");
+        var clearedTimers = radarTimerClears.Single();
+        That(clearedTimers.Length == 1 + expectedTimerRestores.Length &&
+            clearedTimers.Where(row => row.Kind == 0).OrderBy(row => row.Area).SequenceEqual(expectedTimerRestores),
+            "同一1528清除雷达局部计时，并按雷达前原End/Duration恢复剩余敌军推进计时，无无关行");
         That(fixture.Query("SELECT state FROM character_raid_runs WHERE character_id=$p0", peer.Id) is [[0L]],
             "雷达清图与正常退场不冒充整团胜利");
         foreach (int count in new[] { 1, 4, 8 }) VerifyParties(fixture, resources, raid, repository, clock, count);
