@@ -438,6 +438,7 @@ internal static class LukeRaidStartTcpTests
                 That(symbols.Length==1+symbolCount*8&&symbols[0]==symbolCount,"初态583完整有界符号表");
                 var actual=Enumerable.Range(0,symbols[0]).ToDictionary(i=>checked((int)U32(symbols,1+i*8)),i=>checked((int)U32(symbols,5+i*8)));
                 if(energyObjects)That(actual[113]==0&&actual[114]==0,"ACT原值113/114独立初始化，不映射138/139");
+                var initialHp=raw.Phases[0].Dungeons.ToDictionary(d=>d.HpSymbol,d=>d.HpRaw);
                 foreach(var symbol in raw.Symbols)
                 {
                     if (symbol.Value == 102)
@@ -445,7 +446,8 @@ internal static class LukeRaidStartTcpTests
                         That(!actual.ContainsKey(102), "初态102零事件必须省略，不能触发未清图结果菜单");
                         continue;
                     }
-                    That(actual[symbol.Value]==0,"使用PVF显式symbol ID；初态原生血条为零次完成，其余机制符号为原零值");
+                    int expected=initialHp.GetValueOrDefault(symbol.Key,0);
+                    That(actual[symbol.Value]==expected,"使用PVF显式symbol ID；初态一阶段副本血条为剩余HpRaw，其余机制符号为原零值");
                 }
                 var states=frames.Where(p=>p.Opcode==586).ToArray();
                 That(states.Length==15&&states.Select(p=>U32(p.Body)).Distinct().Count()==15,"初态覆盖全部15图以清除旧阶段残留");

@@ -10,8 +10,9 @@ internal sealed record AntonRaidBattleView(Guid Instance, long Revision, int Pha
     ImmutableDictionary<string, int> Symbols, ImmutableDictionary<int, RaidDungeonState> Dungeons,
     ImmutableDictionary<RaidTimer, int> Timers)
 {
-    // 仅保存六个已证影片事件的最后规则写入代，随候选提交，不由网络快照制造事件。
+    // 仅保存六个已证影片事件和孵化召唤事件的最后规则写入代，随候选提交，不由网络快照制造事件。
     public ImmutableDictionary<int, long> AntonMovieEvents { get; init; } = ImmutableDictionary<int, long>.Empty;
+    public ImmutableDictionary<int, long> AntonHatcheryEvents { get; init; } = ImmutableDictionary<int, long>.Empty;
     public long AntonKillAllEvent { get; init; }
     public bool AntonVolcanoBarrierOpen { get; init; }
     public FiendwarFieldState? Fiendwar { get; init; }
@@ -199,10 +200,8 @@ internal sealed partial class AntonRaidBattle
             // 64301的139=2同一ACT行为会直接SET HP 0；统一节奏以原Run安全退场接管，领域仍保留2和王座封锁。
             .Where(row => lukePacing is null || row.Key != "[energy save effect]" || row.Value != 139 || view.Symbols[row.Key] != 2)
             .ToDictionary(row => row.Value, row => view.Symbols[row.Key]);
-        // 原生完整/简易血条按已完成次数选帧；领域HP仍是剩余次数，设施破坏符号保持原值。
-        if (Kind == RaidKind.Luke)
-            foreach (var dungeon in script.Phases[view.Phase].Dungeons)
-                symbols[script.Symbols[dungeon.HpSymbol]] = dungeon.HpRaw - view.Symbols[dungeon.HpSymbol];
+        // 匹配 95JP.dll 01BE5D32（RaidHpNumber=0）约定 Luke NOTI 583 按剩余次数直出；
+        // 设施破坏符号与安徒恩符号同样保持原值。
         // 95原生01BEAE60用111锁存屏障；110仅为能量，资源符号表没有111名称。
         if (Kind == RaidKind.Anton && view.Phase == 1 && script.Symbols.GetValueOrDefault("[black volcano barrier]") == 110)
             symbols[111] = view.AntonVolcanoBarrierOpen ? 1 : 0;
@@ -459,9 +458,17 @@ internal sealed partial class AntonRaidBattle
     bool IsAntonMovieSymbol(string symbol) => Kind == RaidKind.Anton &&
         script.Symbols.TryGetValue(symbol, out int id) && id is >= 121 and <= 125 or 128;
 
+    bool IsAntonHatcherySymbol(string symbol) => Kind == RaidKind.Anton &&
+        script.Symbols.TryGetValue(symbol, out int id) && id is >= 3 and <= 6 or >= 9 and <= 12;
+
     AntonRaidBattleView StampAntonMovie(AntonRaidBattleView state, string symbol) =>
         IsAntonMovieSymbol(symbol)
             ? state with { AntonMovieEvents = state.AntonMovieEvents.SetItem(script.Symbols[symbol], checked(state.Revision + 1)) }
+            : state;
+
+    AntonRaidBattleView StampAntonHatchery(AntonRaidBattleView state, string symbol, int value) =>
+        value != 0 && IsAntonHatcherySymbol(symbol)
+            ? state with { AntonHatcheryEvents = state.AntonHatcheryEvents.SetItem(script.Symbols[symbol], checked(state.Revision + 1)) }
             : state;
 
     AntonRaidBattleView StampAntonKillAll(AntonRaidBattleView state, string symbol, int value) =>
@@ -476,9 +483,10 @@ internal sealed partial class AntonRaidBattle
         {
             if (instance != Instance || revision != current.Revision || pendingTransition is not null || TerminalRequested(current) || LukePhaseDueLocked() ||
                 !current.Symbols.TryGetValue(symbol, out int previous) || previous == value && !IsAntonMovieSymbol(symbol) &&
+                !(IsAntonHatcherySymbol(symbol) && value != 0) &&
                 !(Kind == RaidKind.Anton && symbol == "[kill all character]" && value != 0)) return null;
             var before = current;
-            CommitBattleCandidate(before, Evaluate(StampAntonKillAll(StampAntonMovie(StampLukeFacilityWrite(before with { Symbols = before.Symbols.SetItem(symbol, value) }, symbol), symbol), symbol, value), null, symbol, null));
+            CommitBattleCandidate(before, Evaluate(StampAntonHatchery(StampAntonKillAll(StampAntonMovie(StampLukeFacilityWrite(before with { Symbols = before.Symbols.SetItem(symbol, value) }, symbol), symbol), symbol, value), symbol, value), null, symbol, null));
             return new(before, current);
         }
     }
@@ -608,8 +616,9 @@ internal sealed partial class AntonRaidBattle
                             };
                             state = StampLukeFacilityWrite(state, key);
                             state = StampAntonMovie(state, key);
-                            // 安徒恩102是一次性执行事件；保留资源符号，另记事件代，不能随进图快照重播。
+                            // 安徒恩102及孵化召唤(3~6/9~12)是一次性执行事件；保留资源符号，另记事件代，不能随进图/换房快照重播。
                             state = StampAntonKillAll(state, key, value);
+                            state = StampAntonHatchery(state, key, value);
                             if (state.Symbols[key] != value)
                             { state = state with { Symbols = state.Symbols.SetItem(key, value) }; events.Enqueue((null, key, null, null)); }
                             break;
