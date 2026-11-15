@@ -6,6 +6,12 @@
 
 ## 命令
 
+`prepare-nen-emperor-utilities current.pvf new-output`补齐固定念皇36900至36925的念气罩42及前置8。
+保留原输出和普攻KEY序号，在末尾追加罩子KEY，开场自身BUFF之后、输出觉醒之前检查罩子；
+有敌情且技能原生可用、当前未开启时施放。冷却、持续时间和效果继续由共享原生技能处理。
+命令重复执行生成零差量；不改其他支援兵或共享SKL。测试入口为
+`--nen-utilities before.pvf after.pvf report.json`，覆盖落盘AI回放、冷却分支和旧输出序号保留。
+
 `prepare-nen-emperor-damage current.pvf new-output`只将固定念皇36900至36925的
 `[attack damage rate]`由2.5调整至25，即原伤害的十倍。输入必须已恢复原生冷却，
 只接受原倍率2.5或目标倍率25；重复执行不再叠乘。首次生成念皇也直接使用25。

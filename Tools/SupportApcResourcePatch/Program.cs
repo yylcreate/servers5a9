@@ -3,6 +3,12 @@ using System.Text.Json;
 using PvfLib;
 
 Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+if (args is ["prepare-nen-emperor-utilities", var nenUtilityPvf, var nenUtilityOutput])
+{
+    using var source = PvfArchive.Open(nenUtilityPvf);
+    NenEmperorUtilityDelta.Write(source, nenUtilityOutput);
+    return;
+}
 if (args is ["prepare-nen-emperor-damage", var nenDamagePvf, var nenDamageOutput])
 {
     using var source = PvfArchive.Open(nenDamagePvf);

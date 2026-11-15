@@ -10,7 +10,7 @@ internal static class AiPrograms
          ScriptToken.Tag("[input]"), ScriptToken.String("x"), ScriptToken.Int(30), ScriptToken.String("time"), ScriptToken.Int(300)];
     // 专用负选择器只在成功分支使用目标；未闭合的能力仍阻止写包。
     internal static Dictionary<string, List<ScriptToken>> Action(TemplateDefinition definition, bool includeBasicAttack = false,
-        IReadOnlyDictionary<int, int>? skillOrdinals = null)
+        IReadOnlyDictionary<int, int>? skillOrdinals = null, int? basicAttackOrdinal = null)
     {
         bool revised = skillOrdinals is not null;
         var keys = skillOrdinals ?? definition.Active.Select((id, ordinal) => (id, ordinal)).ToDictionary(pair => pair.id, pair => pair.ordinal);
@@ -54,6 +54,7 @@ internal static class AiPrograms
                 break;
             case 36900:
                 Toggle(36); Toggle(40); Toggle(79);
+                if (keys.ContainsKey(42)) Field(42);
                 // 中大技能先于小技能，原生冷却和可用状态决定是否进入下一条。
                 Awakening(243); Awakening(67);
                 foreach (int skill in new[] {239,240,120,117,90,16,15,112,111}) Small(skill);
@@ -64,7 +65,7 @@ internal static class AiPrograms
             default: throw new InvalidDataException("Unsupported support identity");
         }
         if ((!revised || definition.Id == 36900) && (HasBasicAttack(definition) || includeBasicAttack))
-            rules.Add(next => BattleForDefinition(Target(100, Return(definition.Active.Length), next, 50), next));
+            rules.Add(next => BattleForDefinition(Target(100, Return(basicAttackOrdinal ?? definition.Active.Length), next, 50), next));
         var programs = new Dictionary<string, List<ScriptToken>>(StringComparer.Ordinal);
         if (rules.Count is < 1 or > 64) throw new InvalidDataException("Support decision graph exceeds bounded rule count");
         for (int i = 0; i < rules.Count; i++)

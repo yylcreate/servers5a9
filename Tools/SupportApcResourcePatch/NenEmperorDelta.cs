@@ -9,9 +9,9 @@ internal static class NenEmperorDelta
     internal const float InitialDamageRate = 2.5f, DamageRate = 25f;
     const string DirectoryPath = "aicharacter/support/nenemperor/";
     const string ProfilePath = "etc/support_companion_profiles.etc";
-    static readonly TemplateDefinition Definition = new(BaseId, "高调的木木",
+    internal static readonly TemplateDefinition Definition = new(BaseId, "高调的木木",
         "aicharacter/atfighter/grief_nenmaster1/grief_nenmaster.aic", DirectoryPath + "nenemperor.aic", "atfighter", 1,
-        [36,40,79,243,67,239,240,120,117,90,16,15,112,111,241], [114,242,78]);
+        [36,40,79,243,67,239,240,120,117,90,16,15,112,111,241,42], [114,242,78]);
 
     internal static void Write(PvfArchive source, string sourcePath, string outfitsPath, string eligibilityPath, string output)
     {
