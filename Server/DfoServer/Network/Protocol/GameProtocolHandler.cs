@@ -394,6 +394,7 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
             await context.Reply(CmdPacketType.LOGIN, ChannelPackets.Endpoint(connection.ServerAddress(options),
                 native?.Port ?? login.Channel.Port, nativeRegistration?.Token ?? 0, ChannelPackets.LoginChannelType(login.Channel.Entry)), "endpoint");
             var roster = session.PrepareRoster();
+            await PrivilegeServiceProjection.SelectionAsync(context, roster);
             await context.Notify(NotiPacketType.USERINFO, CharacterPackets.Roster(roster.Entries.ToArray(), roster.Capacity, items), "roster",
                 () => session.CanPublishRoster(roster));
             session.MarkRosterPublished(roster);

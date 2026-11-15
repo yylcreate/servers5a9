@@ -53,7 +53,8 @@ internal static class ActivityCalendarWireChecks
                         228 => "pcbang benefit play time window/0/0", 2520 => "95jp battle pass/0/0",
                         2532 => "monster mock battle event/0/0", 2378 => "red envelope event/0/0",
                         2484 => "95jp privilege service/0/0",
-                        64 or 266 or 312 or 2037 or 2395 or 2514 or 2522 or 10005 => "design popup window/2/0",
+                        312 => "agit war spec event/0/0",
+                        64 or 266 or 2037 or 2395 or 2514 or 2522 or 10005 => "design popup window/2/0",
                         _ => throw new InvalidDataException("未知活动日历页面")
                     };
                     That(metadata == 1 && first == "" && second == "" && kind == 2 && style == 4 &&

@@ -115,6 +115,7 @@ internal sealed partial class CharacterRepository
         "account_pvp_total_teams",
         "account_server_item_refills",
         "account_strongway2019_rewards",
+        "account_strongway2019_event_claims",
         "auction_listings",
         "cargo_audit_log",
         "cash_shop_promotion_orders",

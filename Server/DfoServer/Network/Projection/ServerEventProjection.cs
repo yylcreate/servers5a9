@@ -139,7 +139,8 @@ internal sealed class ServerEventProjection : IAsyncDisposable
                     var request = pending.Reader.ReadAsync(wait.Token).AsTask();
                     var delay = next is { } point ? DateTimeOffset.FromUnixTimeSeconds(point) - now : Timeout.InfiniteTimeSpan;
                     if (delay > TimeSpan.FromDays(30)) delay = TimeSpan.FromDays(30);
-                    if (context.WeeklyAttendance is not null && (delay == Timeout.InfiniteTimeSpan || delay > TimeSpan.FromSeconds(30)))
+                    if ((context.WeeklyAttendance is not null || town.Strongway2019Profile is not null) &&
+                        (delay == Timeout.InfiniteTimeSpan || delay > TimeSpan.FromSeconds(30)))
                         delay = TimeSpan.FromSeconds(30);
                     var timer = Task.Delay(delay, time, wait.Token);
                     await Task.WhenAny(request, timer);
@@ -174,6 +175,7 @@ internal sealed class ServerEventProjection : IAsyncDisposable
                     {
                         // 签到进度待刷新不代表整张活动目录变化，首次入城仍保持原有包序。
                         if (context.DailyAttendance is { NeedsRefresh: true } progress && CanSend()) await progress.RefreshAsync();
+                        if (town.Strongway2019Profile is { } strongwayProfile && CanSend()) await strongwayProfile.EventAsync(context, CanSend);
                         continue;
                     }
                     bool newlyOpenedBattlePass = currentBattlePass && (battlePassEpoch != selection.SelectionEpoch || !battlePassActive);

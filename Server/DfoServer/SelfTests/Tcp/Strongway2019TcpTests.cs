@@ -191,6 +191,21 @@ internal static partial class Strongway2019TcpTests
                 returned.Any(packet => packet is { Kind: 0, Opcode: 1491 } && packet.Body.SequenceEqual(history)) &&
                 fixture.Query("SELECT town,area FROM characters WHERE id=$p0", peer.Id) is [[65L, 1L]],
                 "通关后经正式返城恢复65/1与同一角色历史");
+            peer.Send(688, [0x38, 0x01, 0, 0]);
+            byte[] eventAck = new byte[45]; eventAck[0] = 1;
+            BinaryPrimitives.WriteUInt32LittleEndian(eventAck.AsSpan(1), 312);
+            BinaryPrimitives.WriteUInt32LittleEndian(eventAck.AsSpan(5), 490012735);
+            BinaryPrimitives.WriteUInt32LittleEndian(eventAck.AsSpan(9), 1);
+            peer.Expect(1, 688, eventAck);
+            var eventState = peer.Expect(0, 1304).Body;
+            That(eventState is { Length: 21 } && eventState[0] == 5 && eventState[2] == 1 && U16(eventState, 3) == 1,
+                "真实通关后的原生688领取首档，1304立即标记已领");
+            peer.Expect(0, 99, [1, 0]);
+            That(fixture.Query("SELECT spec_id FROM account_strongway2019_event_claims WHERE character_id=$p0", peer.Id) is [[0L]],
+                "活动领奖账号回执与真实礼盒邮件已提交");
+            peer.Send(688, [0x38, 0x01, 0, 0]);
+            peer.Expect(1, 688, [0, 0x13, 0, 0x38, 1, 0, 0]);
+            peer.Expect(0, 1304, eventState);
             OpenReward(fixture, peer, resources.ItemResources, 490012735, [(490012698, 20), (490012699, 5)]);
             VerifyRewardShop(peer);
             peer.Send(3, [1]); peer.Expect(1, 3, [1]); peer.Closed();
@@ -201,6 +216,8 @@ internal static partial class Strongway2019TcpTests
                 strongwayAccountRewards: accountRewards);
             Bytes(peer.StrongwayHistory, history, "重连由持久化真实成绩恢复1491，不使用连接局部缓存");
             Bytes(peer.StrongwayAccountRewards, accountRewards, "重连由账号奖励账本恢复1753周次数");
+            That(peer.StrongwayEventState.Length == 21 && peer.StrongwayEventState[2] == 1,
+                "重连首次入城恢复活动已领，不依赖客户端旧缓存");
             foreach (var (id, quantity) in new[] { (490012698, 15), (490012699, 5), (10305786, 200) })
                 BoosterTcpTests.Entry(restored[4].Body, MainItemSlot(fixture, peer, id), id, quantity, full: true);
             That(MainItemCount(fixture, peer, 490012735) == 0 && MainItemCount(fixture, peer, 490013018) == 0,

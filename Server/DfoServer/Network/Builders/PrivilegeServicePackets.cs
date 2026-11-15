@@ -27,6 +27,12 @@ internal static class PrivilegeServicePackets
     }
 
     public static byte[] Roster(PrivilegeServiceSnapshot snapshot)
+        => Roster(snapshot.Roster, snapshot.At);
+
+    public static byte[] Roster(PrivilegeServiceSelectionSnapshot snapshot)
+        => Roster(snapshot.Roster, snapshot.At);
+
+    static byte[] Roster(System.Collections.Immutable.ImmutableArray<PrivilegeServiceRosterEntry> rows, DateTimeOffset at)
     {
         var body = new byte[62 * 8];
         for (int slot = 0; slot < 62; slot++)
@@ -34,13 +40,13 @@ internal static class PrivilegeServicePackets
             BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(slot * 8), -1);
             BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(slot * 8 + 4), 2);
         }
-        foreach (var row in snapshot.Roster)
+        foreach (var row in rows)
         {
             if (row.Slot >= 62 || row.ExpiresAt < 0 || row.ExpiresAt > uint.MaxValue)
                 throw new InvalidDataException("礼遇购买名册超出原生范围");
             BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(row.Slot * 8), row.Slot);
             BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(row.Slot * 8 + 4), row.ExpiresAt == 0 ? 2 :
-                row.ExpiresAt > snapshot.At.ToUnixTimeSeconds() ? 0 : 1);
+                row.ExpiresAt > at.ToUnixTimeSeconds() ? 0 : 1);
         }
         return body;
     }
