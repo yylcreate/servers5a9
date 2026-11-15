@@ -1478,6 +1478,14 @@ internal sealed partial class TcpPeer : IDisposable
             ReadSceneInitialization();
         Mailbox = mails.ToArray();
         WirePacket[] packets = [.. prefix, .. middle, .. tail];
+        if (fixture is not null)
+        {
+            var privilege = fixture.Query("SELECT started_at,expires_at FROM character_privilege_service WHERE character_id=$p0", Id);
+            bool activePrivilege = privilege.Length != 0 && Convert.ToInt64(privilege[0][0]) <= UnixTime &&
+                UnixTime < Convert.ToInt64(privilege[0][1]);
+            TestCheck.That(packets[2].Body[93] == (activePrivilege ? 1 : 0),
+                "首次选角与重登Actor的礼遇图标位对应已保存的真实资格");
+        }
         TestCheck.That(U32(packets[2].Body, 115) == (weaponSkins?.Selected ?? 0),
             "首次入城及重连Actor恢复独立武器幻化，不以Player的仓库选择组代替场景字段");
         ActorAdventureName = DecodeActorAdventureName(packets[2].Body);
@@ -1583,18 +1591,20 @@ internal sealed partial class TcpPeer : IDisposable
                 }
                 TestCheck.That(zlib.ReadByte() == -1, "事件108解压不得超32768B");
                 EventInfoPayload = bounded[..length];
+                byte[] legacyEvents = ActivityCalendarWireChecks.LegacyDirectory(EventInfoPayload);
                 if (ValidateNativePromotionEvents is { } validate)
                     validate(EventInfoPayload);
-                else if (U16(EventInfoPayload, 0) != 4 + ExpectedOpenEvents.Length)
-                    CashShopTcpTests.AssertPromotionNativeEvents(EventInfoPayload, null, null, ExpectedOpenEvents,
-                        activeEvents: ExpectedActiveEvents, battlePassEnd: ExpectedBattlePassEnd, eventValues: ExpectedEventValues);
+                else if (U16(legacyEvents, 0) != 4 + ExpectedOpenEvents.Length)
+                    CashShopTcpTests.AssertPromotionNativeEvents(legacyEvents, null, null, ExpectedOpenEvents,
+                        activeEvents: ExpectedActiveEvents, battlePassEnd: ExpectedBattlePassEnd, eventValues: ExpectedEventValues,
+                        calendarValidated: true);
                 else
                 {
                     int expectedLength = 113 + 15 * ExpectedOpenEvents.Length + 50 * ExpectedActiveEvents.Length;
-                    TestCheck.That(length == expectedLength + (ExpectedBattlePassEnd.HasValue ? 50 : 0),
-                        ExpectedBattlePassEnd.HasValue && length == expectedLength
+                    TestCheck.That(legacyEvents.Length == expectedLength + (ExpectedBattlePassEnd.HasValue ? 50 : 0),
+                        ExpectedBattlePassEnd.HasValue && legacyEvents.Length == expectedLength
                             ? "EVENT2520_VALUE_ROW_MISSING" : "无促销页事件正文长度完整");
-                    TestCheck.Bytes(EventInfoPayload, Build(writer =>
+                    TestCheck.Bytes(legacyEvents, Build(writer =>
                     {
                         writer.Write((ushort)(4 + ExpectedOpenEvents.Length));
                         foreach (ushort id in (ushort[])[2037, 2378, 2395, .. ExpectedOpenEvents.TakeWhile(id => id is 282 or 2449 or 414 or 181), 333, .. ExpectedOpenEvents.SkipWhile(id => id is 282 or 2449 or 414 or 181)])

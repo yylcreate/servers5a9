@@ -161,7 +161,8 @@ internal sealed class ShopHandler(InventoryShopService shop, InventoryCashShopSe
                         if (current.Receipt is not { } snapshot) break;
                         await projection.ResynchronizeCommittedAsync(context, snapshot, committed, plan);
                         if (plan.Before.PrivilegeService != plan.After.PrivilegeService)
-                            await PrivilegeServiceProjection.PostAsync(context, snapshot);
+                            await PrivilegeServiceProjection.PostAsync(context, snapshot,
+                                refreshActor: plan.Before.PrivilegeService.ExpiresAt != plan.After.PrivilegeService.ExpiresAt);
                         if (current.Mission is { State.Active: true } missionState)
                             await battlePassCertificateChanged!(context, missionState.State, snapshot);
                         if (plan.UnlockSkillTree && context.Session.CanPublishInventory(snapshot))
