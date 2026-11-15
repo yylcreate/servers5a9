@@ -107,15 +107,14 @@ internal sealed partial class CharacterRepository : IImperialArenaRunStore
             state.RewardedMonsters.Contains(plan.MonsterId) && !plan.Reward.IsEmpty)
             throw new InvalidOperationException("帝国竞技场奖励资格在提交前已变化");
         uint delivered = 0;
+        ClearRewardDelivery? granted = null;
         if (!plan.Items.IsEmpty && admission.Mode == ImperialArenaMode.Normal)
         {
             var recipient = FindMailRecipientById(db, tx, admission.Primary.Id);
             if (recipient is null || recipient.Account != owner.Account) throw new InvalidOperationException("帝国竞技场固定收件人已不存在");
-            var delivery = new MailboxDelivery("imperial-arena:" + instance + ":" + plan.Round, recipient, "帝国竞技场",
-                "本次击败对手的奖励，请领取附件。", 0, plan.Items, plan.Created);
-            var (error, mail) = DeliverMailInTransaction(db, tx, delivery);
-            if (error != MailboxError.None || mail == 0) throw new InvalidOperationException("帝国竞技场奖励邮件投递失败: " + error);
-            delivered = mail;
+            granted = GrantClearRewardInTransaction(db, tx, owner, admission.Primary.Id, plan.Items,
+                "imperial-arena:" + instance + ":" + plan.Round, "帝国竞技场", plan.Created);
+            delivered = granted.MailId;
         }
         command.Parameters.AddWithValue("$day", admission.Route.Period.Day);
         command.Parameters.AddWithValue("$monster", plan.MonsterId);
@@ -150,17 +149,21 @@ internal sealed partial class CharacterRepository : IImperialArenaRunStore
                 command.CommandText = "UPDATE account_imperial_arena_runs SET ranked_week=$rankedWeek WHERE account=$account AND instance_id=$instance";
                 command.ExecuteNonQuery();
             }
-            delivered = CompleteImperialArenaRun(db, tx, owner.Account, instance);
+            granted = CompleteImperialArenaRun(db, tx, owner, instance);
+            delivered = granted?.MailId ?? 0;
             command.Parameters.AddWithValue("$completedMail", delivered);
             command.CommandText = "UPDATE account_imperial_arena_runs SET events_json=json_set(events_json,'$[#-1].Mail',$completedMail) WHERE account=$account AND instance_id=$instance";
             command.ExecuteNonQuery();
         }
         ApplyBattlePassDungeonDeath(db,tx,owner.Account,plan.Run,plan.Death);
         tx.Commit();
-        return new ImperialArenaDeathCommit(plan, delivered, false);
+        return new ImperialArenaDeathCommit(plan, delivered, false) { Delivery = granted };
     });
 
-    public ImmutableArray<uint> CompleteImperialArenaRuns(AccountOwners.Lease owner, Guid? instance = null) => owner.Execute(() =>
+    public ImmutableArray<uint> CompleteImperialArenaRuns(AccountOwners.Lease owner, Guid? instance = null) =>
+        [..CompleteImperialArenaDeliveries(owner, instance).SelectMany(row => row.MailIds)];
+
+    public ImmutableArray<ClearRewardDelivery> CompleteImperialArenaDeliveries(AccountOwners.Lease owner, Guid? instance = null) => owner.Execute(() =>
     {
         using var db = database.Open();
         using var query = db.CreateCommand();
@@ -169,22 +172,22 @@ internal sealed partial class CharacterRepository : IImperialArenaRunStore
         query.CommandText = "SELECT instance_id FROM account_imperial_arena_runs WHERE account=$account AND mode=2 AND closed=0 AND ($instance IS NULL OR instance_id=$instance)";
         var pending = new List<string>();
         using (var reader = query.ExecuteReader()) while (reader.Read()) pending.Add(reader.GetString(0));
-        if (pending.Count == 0) return ImmutableArray<uint>.Empty;
+        if (pending.Count == 0) return ImmutableArray<ClearRewardDelivery>.Empty;
         using var write = db.BeginWrite("CharacterRepository.CompleteImperialArenaRuns");
         using var tx = write.Transaction;
-        var mails = ImmutableArray.CreateBuilder<uint>();
+        var deliveries = ImmutableArray.CreateBuilder<ClearRewardDelivery>();
         foreach (var run in pending)
         {
-            uint mail = CompleteImperialArenaRun(db, tx, owner.Account, run);
-            if (mail != 0) mails.Add(mail);
+            if (CompleteImperialArenaRun(db, tx, owner, run) is { } delivery) deliveries.Add(delivery);
         }
         tx.Commit();
-        return mails.ToImmutable();
+        return deliveries.ToImmutable();
     });
 
     // 困难每回合先保存完整附件和本日资格；终局一次投递，断线可由后续owner恢复。
-    static uint CompleteImperialArenaRun(SqliteConnection db, SqliteTransaction tx, string account, string instance)
+    ClearRewardDelivery? CompleteImperialArenaRun(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner, string instance)
     {
+        string account = owner.Account;
         using var command = db.CreateCommand();
         command.Transaction = tx;
         command.Parameters.AddWithValue("$account", account);
@@ -194,7 +197,7 @@ internal sealed partial class CharacterRepository : IImperialArenaRunStore
         long created;
         using (var run = command.ExecuteReader())
         {
-            if (!run.Read()) return 0;
+            if (!run.Read()) return null;
             first = checked((ushort)run.GetInt32(0)); created = run.GetInt64(1);
         }
         command.CommandText = "SELECT reward_json FROM account_imperial_arena_rewards WHERE account=$account AND instance_id=$instance AND mail_id=0 ORDER BY monster";
@@ -207,24 +210,17 @@ internal sealed partial class CharacterRepository : IImperialArenaRunStore
                 var item = element.Deserialize<InventoryItem>() ?? throw new InvalidDataException("帝国困难冻结附件为空");
                 if (item.Uid != 0 || !item.Core.IsStackable || item.Core.Count <= 0)
                     throw new InvalidDataException("帝国困难冻结附件不是合法堆叠奖励");
-                int index = items.FindIndex(previous => (previous with { Core = previous.Core with { Value = 1 } }) ==
-                    (item with { Core = item.Core with { Value = 1 } }));
-                if (index < 0) items.Add(item);
-                else items[index] = items[index] with { Core = item.Core with { Value = checked(items[index].Core.Count + item.Core.Count) } };
+                items.Add(item);
             }
         }
-        uint delivered = 0;
+        ClearRewardDelivery? delivered = null;
         if (items.Count > 0)
         {
-            if (items.Count > 10) throw new InvalidDataException("帝国困难结算超出邮件附件上限");
             var recipient = FindMailRecipientById(db, tx, first);
             if (recipient is null || recipient.Account != account) throw new InvalidOperationException("帝国困难固定收件人已不存在");
-            var delivery = new MailboxDelivery("imperial-arena:" + instance + ":hard-final", recipient, "帝国竞技场",
-                "本次困难挑战已结束，请领取累计奖励。", 0, items.ToImmutableArray(), created);
-            var (error, mail) = DeliverMailInTransaction(db, tx, delivery);
-            if (error != MailboxError.None || mail == 0) throw new InvalidOperationException("帝国困难结算邮件投递失败: " + error);
-            delivered = mail;
-            command.Parameters.AddWithValue("$mail", mail);
+            delivered = GrantClearRewardInTransaction(db, tx, owner, first, items,
+                "imperial-arena:" + instance + ":hard-final", "帝国竞技场", created);
+            command.Parameters.AddWithValue("$mail", delivered.MailId);
             command.CommandText = "UPDATE account_imperial_arena_rewards SET mail_id=$mail WHERE account=$account AND instance_id=$instance AND mail_id=0";
             command.ExecuteNonQuery();
         }

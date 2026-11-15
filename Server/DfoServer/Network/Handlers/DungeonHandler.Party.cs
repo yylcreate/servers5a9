@@ -471,6 +471,7 @@ internal sealed partial class DungeonHandler
             session => session.CaptureRaidDeathEligibility((ushort)key), observeRaidDeath);
         if (strongwayProjection is not null) await strongwayProjection.DeathAsync(results);
         await PartyDungeonProjection.PublishAsync(results);
+        if (strongwayProjection is not null) await strongwayProjection.ClearedAsync(results);
         return CommandResult.Handled;
     }
 

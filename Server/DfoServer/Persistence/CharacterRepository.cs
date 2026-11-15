@@ -15,7 +15,7 @@ internal sealed partial class CharacterRepository(string path, DfoServer.GameWor
     DfoServer.GameWorld.Adventure.AdventureCatalog? adventureCatalog = null,
     DfoServer.GameWorld.Characters.CharacterGrowthCatalog? growthCatalog = null, int guildDungeonMileage = 0,
     Func<DfoServer.GameWorld.Items.CashShopPromotionCatalog>? promotions = null, TimeProvider? promotionClock = null,
-    Func<IDisposable>? promotionCommitLease = null)
+    Func<IDisposable>? promotionCommitLease = null, DfoServer.GameWorld.Items.ItemCatalog? rewardItems = null)
     : ICharacterRepository, DfoServer.Game.Mailbox.IMailboxStore, IAuctionListingStore, DfoServer.Game.Creatures.ICreatureTransportStore,
       DfoServer.Game.Inventory.Services.IEquipmentTransportStore,
       DfoServer.Game.CashShopPromotions.ICashShopPromotionStore, DfoServer.Game.BattlePass.IBattlePassStore

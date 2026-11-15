@@ -155,6 +155,7 @@ internal static class ImperialArenaRewardPolicy
 internal interface IImperialArenaStore
 {
     ImmutableArray<uint> CompleteImperialArenaRuns(AccountOwners.Lease owner, Guid? instance = null);
+    ImmutableArray<DfoServer.Game.Inventory.Models.ClearRewardDelivery> CompleteImperialArenaDeliveries(AccountOwners.Lease owner, Guid? instance = null);
     ImperialArenaDailyRoute ReadImperialArenaRoute(AccountOwners.Lease owner, ImperialArenaCatalog catalog, ImperialArenaPeriod period);
     ImperialArenaState ReadImperialArenaState(AccountOwners.Lease owner, ImperialArenaPeriod period);
     ImperialArenaConfiguration SaveImperialArenaConfiguration(AccountOwners.Lease owner, ImperialArenaConfiguration expected,

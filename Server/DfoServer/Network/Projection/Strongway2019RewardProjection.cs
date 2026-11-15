@@ -11,7 +11,7 @@ namespace DfoServer.Network.Projection;
 internal sealed class Strongway2019RewardProjection(ItemCatalog items, IStrongway2019RewardStore store, ServerLog log,
     Strongway2019ProfileProjection? profiles = null, OnlineSessionDirectory? online = null)
 {
-    sealed class Notification { public bool Sent; }
+    sealed class Notification { public bool Sent; public bool Sending; }
     readonly ConditionalWeakTable<Strongway2019RewardReceipt, Notification> notifications = new();
     public Strongway2019RewardReceipt? Commit(GameConnectionContext context)
     {
@@ -84,11 +84,13 @@ internal sealed class Strongway2019RewardProjection(ItemCatalog items, IStrongwa
         if (store is not IStrongway2019CompletionStore completion) return;
         var recovered = context.Session.RecoverStrongway2019Completion(completion);
         var mails = recovered.MailIds;
+        foreach (var delivery in recovered.Deliveries)
+            await ClearRewardProjection.PublishAsync(context, delivery, () => context.Session.IsReadyCharacter(delivery.Character.Id));
         if (!recovered.Changed && mails.IsEmpty) return;
         if (profiles is not null) await profiles.InformationAsync(context);
-        if (mails.IsEmpty) return;
-        context.Session.NotifyMailbox(context.Session.Selected!.Id, restoreOnTown: true);
-        log.Write("strongway2019_reward_recovered", new { Connection = context.Id, Character = context.Session.Selected.Id, MailIds = mails });
+        if (!mails.IsEmpty && recovered.Deliveries.IsEmpty)
+            context.Session.NotifyMailbox(context.Session.Selected!.Id, restoreOnTown: true);
+        log.Write("strongway2019_reward_recovered", new { Connection = context.Id, Character = context.Session.Selected?.Id, MailIds = mails });
     }
 
     public async Task CommittedAsync(GameConnectionContext context, Strongway2019RewardReceipt receipt)
@@ -99,12 +101,20 @@ internal sealed class Strongway2019RewardProjection(ItemCatalog items, IStrongwa
         var notification = notifications.GetValue(receipt, _ => new());
         lock (notification)
         {
-            if (notification.Sent || !context.Session.CanPublishStrongway2019Reward(receipt)) return;
+            if (notification.Sent || notification.Sending || !context.Session.CanPublishStrongway2019Reward(receipt)) return;
+            notification.Sending = true;
+        }
+        try
+        {
+            await ClearRewardProjection.PublishAsync(context, receipt.Commit.Delivery, () => context.Session.CanPublishStrongway2019Reward(receipt));
+            if (!context.Session.CanPublishStrongway2019Reward(receipt)) return;
             // 原MailboxArrived已绑定有界Sender入口，不再另发第二份alarm。
-            context.Session.NotifyMailbox(receipt.Preparation.Character.Id, restoreOnTown: true);
+            if (receipt.Commit.MailId != 0 && receipt.Commit.Delivery is null)
+                context.Session.NotifyMailbox(receipt.Preparation.Character.Id, restoreOnTown: true);
             notification.Sent = true;
             log.Write("strongway2019_reward_committed", new { Connection = context.Id, receipt.Preparation.Identity,
                 receipt.Commit.MailId, receipt.Commit.Duplicate });
         }
+        finally { lock (notification) notification.Sending = false; }
     }
 }

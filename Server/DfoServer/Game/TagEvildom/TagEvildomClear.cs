@@ -37,7 +37,10 @@ internal sealed record TagEvildomClearPlan(SinglePlayerDungeonRun Run, PreparedD
     }
 }
 
-internal sealed record TagEvildomClearCommit(TagEvildomClearPlan Plan, uint MailId, bool Duplicate);
+internal sealed record TagEvildomClearCommit(TagEvildomClearPlan Plan, uint MailId, bool Duplicate)
+{
+    public DfoServer.Game.Inventory.Models.ClearRewardDelivery? Delivery { get; init; }
+}
 internal interface ITagEvildomClearStore
 {
     TagEvildomClearCommit CommitTagEvildomClear(AccountOwners.Lease owner, TagEvildomClearPlan plan);

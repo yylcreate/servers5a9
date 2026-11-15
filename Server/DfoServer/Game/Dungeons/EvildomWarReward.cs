@@ -66,7 +66,10 @@ internal sealed record EvildomWarRewardCommit(EvildomWarRewardPlan Plan, Immutab
     public Character? Character { get; init; }
     public ImmutableArray<InventorySlot> ChangedSlots { get; init; } = [];
 }
-internal sealed record EvildomWarHiddenRewardCommit(ImmutableArray<uint> MailIds, bool Duplicate);
+internal sealed record EvildomWarHiddenRewardCommit(ImmutableArray<uint> MailIds, bool Duplicate)
+{
+    public DfoServer.Game.Inventory.Models.ClearRewardDelivery? Delivery { get; init; }
+}
 internal interface IEvildomWarRewardStore
 {
     ImmutableArray<EvildomWarCompletion> LoadUnrewardedEvildomWarHiddenCompletions(AccountOwners.Lease owner, ushort characterId);
@@ -74,6 +77,7 @@ internal interface IEvildomWarRewardStore
         EvildomWarRewardSnapshot snapshot);
     EvildomWarRewardCommit CommitEvildomWarReward(AccountOwners.Lease owner, EvildomWarRewardPlan plan);
     ImmutableArray<uint> RecoverEvildomWarRewards(AccountOwners.Lease owner, ushort characterId);
+    ImmutableArray<ClearRewardDelivery> RecoverEvildomWarDeliveries(AccountOwners.Lease owner, ushort characterId);
     ImmutableArray<EvildomWarCompletion> LoadUnrewardedEvildomWarCompletions(AccountOwners.Lease owner, ushort characterId);
     void FreezeRecoveredEvildomWarReward(AccountOwners.Lease owner, ushort characterId, EvildomWarRewardSnapshot snapshot);
 }

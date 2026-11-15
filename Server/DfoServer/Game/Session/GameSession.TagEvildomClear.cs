@@ -48,6 +48,7 @@ internal sealed partial class GameSession
             if (!TagClearCurrent(expected) || !ReferenceEquals(formalDungeon, dungeon)) return null;
             dungeon.PendingTagEvildomReward ??= plan;
             var committed = store.CommitTagEvildomClear(owner, dungeon.PendingTagEvildomReward);
+            committed = committed with { Delivery = InstallClearRewards(committed.Delivery is { } delivery ? [delivery] : [], committed.Duplicate) };
             var death = dungeon.Run.ConfirmCommittedTagEvildomClear(committed);
             if (death.Outcome != DungeonRunOutcome.Accepted) throw new InvalidOperationException("已提交TAG通关不能安装原终点");
             SetState(SessionPhase.Settlement);

@@ -22,7 +22,7 @@ internal static class EvildomWarRewardBatchTests
     {
         int before = Count;
         string path = Path.Combine(root, "war-reward-batch.db");
-        var repository = new CharacterRepository(path, resources.Quests);
+        var repository = new CharacterRepository(path, resources.Quests, rewardItems: resources.ItemResources.Items);
         var owners = new AccountOwners();
         var leases = new List<AccountOwners.Lease>();
         var sessions = new List<GameSession>();

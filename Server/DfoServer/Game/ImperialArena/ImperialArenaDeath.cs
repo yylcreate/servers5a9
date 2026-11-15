@@ -49,7 +49,10 @@ internal sealed record ImperialArenaDeathPlan(SinglePlayerDungeonRun Run, Prepar
     }
 }
 
-internal sealed record ImperialArenaDeathCommit(ImperialArenaDeathPlan Plan, uint MailId, bool Duplicate);
+internal sealed record ImperialArenaDeathCommit(ImperialArenaDeathPlan Plan, uint MailId, bool Duplicate)
+{
+    public DfoServer.Game.Inventory.Models.ClearRewardDelivery? Delivery { get; init; }
+}
 internal interface IImperialArenaRunStore
 {
     ImperialArenaDeathCommit CommitImperialArenaDeath(AccountOwners.Lease owner, ImperialArenaDeathPlan plan);

@@ -794,6 +794,13 @@ internal sealed partial class TcpPeer : IDisposable
         TestCheck.That(packet.Kind == 0 && fixture is not null && Id != 0, "在线日切通知必须属于当前测试角色");
         switch (packet.Opcode)
         {
+            case 2:
+                TestCheck.That(packet.Body.Length > 36 && U16(packet.Body, 1) == 1 &&
+                    (packet.Body[0] == 0 && packet.Body.Length > 134 && U16(packet.Body, 121) == Id ||
+                     packet.Body[0] == 1 && U16(packet.Body, 22) == Id && U32(packet.Body, 32) > 0 &&
+                     (long)U32(packet.Body, 32) + 36 < packet.Body.Length),
+                    "日切外观及属性刷新包含完整本人Actor或Player，频道仍由统一读帧校验");
+                break;
             case 36:
                 var fatigue = fixture!.Query("SELECT f.used,f.maximum,f.used_maximum,COALESCE(b.buff,0),f.context_auxiliary FROM character_fatigue f LEFT JOIN character_fatigue_battery b ON b.character_id=f.character_id WHERE f.character_id=$p0", Id).Single();
                 TestCheck.Bytes(packet.Body, Build(w => { foreach (var field in fatigue) w.Write(checked((ushort)Convert.ToInt64(field))); }), "在线疲劳通知与已提交余额一致");

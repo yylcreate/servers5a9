@@ -88,7 +88,11 @@ internal sealed partial class CharacterRepository
         if (expected.MarriageBusy) throw new InvalidDataException("角色存在有效婚约或未结清婚礼礼金，不能删除");
         RequireDeletionDependencies(db, tx);
         RemoveTagEvildomCharacter(db, tx, owner.Account, expected.Id);
-        RemoveImperialArenaCharacter(db, tx, owner.Account, expected.Id);
+        RemoveImperialArenaCharacter(db, tx, owner, expected.Id);
+        // 同一删角事务内结清困难奖励可能递增库存版本；身份与占用仍须保持最初核验结果。
+        var afterRewards = ReadDeletionTarget(db, tx, owner.Account, expected.Slot);
+        if (afterRewards with { Revision = expected.Revision } != expected)
+            throw new InvalidOperationException("Character deletion identity changed during reward settlement");
         RemovePvpTotalCharacter(db, tx, owner.Account, expected.Id);
         using var command = db.CreateCommand();
         command.Transaction = tx;
@@ -189,7 +193,7 @@ internal sealed partial class CharacterRepository
         command.CommandText = "DELETE FROM characters WHERE id=$id AND account=$account AND slot=$slot AND name=$name AND revision=$revision";
         command.Parameters.AddWithValue("$slot", expected.Slot);
         command.Parameters.AddWithValue("$name", expected.Name);
-        command.Parameters.AddWithValue("$revision", expected.Revision);
+        command.Parameters.AddWithValue("$revision", afterRewards.Revision);
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("Character deletion identity or revision changed");
         tx.Commit();
         return expected;

@@ -29,7 +29,7 @@ internal static partial class DungeonSettlementTests
                 rewardPlan.Select(100).Choice.Definition.Contribution == 20,
                 "正式礼袋完整核心、99/100比例上界和奖励贡献20独立读取，不误作公会币");
             var growth = Testing.SelfTestCatalogs.Growth(pvf);
-            var repository = new CharacterRepository(path);
+            var repository = new CharacterRepository(path, rewardItems: items);
             var owners = new AccountOwners();
             using var owner = owners.Acquire("guild-dungeon", static () => { });
             var initial = repository.Create(owner, Fixture("GuildDungeon"));
@@ -79,18 +79,18 @@ internal static partial class DungeonSettlementTests
                 "净化故障使角色经验、贡献、进度及原结算回执一起回滚");
             Sql("DROP TRIGGER guild_progress_fail");
             var committed = repository.CommitDungeonSettlement(owner, entered.Character, first.Run, first.Pending, growth);
-            That(committed.MailId is > 0 && committed.GuildContribution?.Points == 80 &&
+            That(committed.MailId is null && committed.Inventory is { Changed: true } && committed.GuildContribution?.Points == 80 &&
                 Number("SELECT json_extract(reward_json,'$.Ratio') FROM guild_dungeon_reward_receipts") == 0 &&
-                Number("SELECT count(*) FROM mailbox_messages WHERE expires_at IS NULL") == 1,
+                Number("SELECT count(*) FROM mailbox_messages WHERE expires_at IS NULL") == 0,
                 "通关前0净化发一份永久邮件礼袋，自然贡献60与资源奖励20相加，不重复乘人数");
             That(committed.GuildDungeon is { GuildId: 1, Counts: [{ DungeonId: 8500, Clears: 1 }] } &&
                 Number("SELECT count(*) FROM guild_dungeon_clear_receipts") == 1,
                 "真实清图提交一次通关次数，不把净化百分比写进计数列");
-            var reopened = new CharacterRepository(path);
+            var reopened = new CharacterRepository(path, rewardItems: items);
             var replay = reopened.CommitDungeonSettlement(owner, entered.Character, first.Run, first.Pending, growth);
             That(replay.Duplicate && replay.GuildDungeon?.Counts[0].Clears == 1 &&
                 Number("SELECT clear_count FROM guild_dungeon_progress") == 1 && replay.MailId == committed.MailId &&
-                Number("SELECT count(*) FROM guild_dungeon_reward_receipts") == 1 && Number("SELECT count(*) FROM mailbox_messages") == 1,
+                Number("SELECT count(*) FROM guild_dungeon_reward_receipts") == 1 && Number("SELECT count(*) FROM mailbox_messages") == 0,
                 "重开仓储恢复计数与原回执，不重复增加净化");
             Sql("UPDATE guild_dungeon_reward_receipts SET reward_json=json_remove(reward_json,'$.Version','$.RepeatCore')");
             That(reopened.CommitDungeonSettlement(owner, entered.Character, first.Run, first.Pending, growth).MailId == committed.MailId,
@@ -112,7 +112,7 @@ internal static partial class DungeonSettlementTests
                 Number("SELECT count(*) FROM guild_dungeon_clear_receipts") == 1 &&
                 Number("SELECT count(*) FROM character_dungeon_settlement_receipts") == 2,
                 "同会两成员同一真实实例各自结算资产，公会净化仅计一次");
-            That(peerCommitted.MailId is > 0 && peerCommitted.MailId != committed.MailId &&
+            That(peerCommitted.MailId is null && peerCommitted.Character.Inventory.Items.Any(item => item.Core.ItemId == 490011649) &&
                 Number("SELECT count(*) FROM guild_dungeon_reward_receipts WHERE json_extract(reward_json,'$.Ratio')=0") == 2,
                 "同会同实例每个成员各有奖励，两人采用相同累计前净化比例");
             Sql($"UPDATE guild_members SET joined_at_unix=1001 WHERE character_id={initial.Id}");
@@ -176,21 +176,21 @@ internal static partial class DungeonSettlementTests
             Sql($"UPDATE guild_dungeon_effective_progress SET decay_anchor_unix={now - week}");
             var rankingPeer = RankingClear(other, rankingRun.Run.Snapshot.Identity.InstanceId);
             _ = repository.CommitDungeonSettlement(otherOwner, other, rankingPeer.Run, rankingPeer.Pending, growth);
-            _ = new CharacterRepository(path).CommitDungeonSettlement(owner, current, rankingRun.Run, rankingRun.Pending, growth);
+            _ = new CharacterRepository(path, rewardItems: items).CommitDungeonSettlement(owner, current, rankingRun.Run, rankingRun.Pending, growth);
             That(Number("SELECT count(*) FROM guild_ranking_party_clears") == 1 &&
                 Number("SELECT members FROM guild_ranking_party_clears") == 2,
                 "同会不同账号真实通关共享实例只累计一条排行，第二人及重开重放不重复记分");
             That(Number("SELECT count(*) FROM guild_dungeon_reward_receipts WHERE json_extract(reward_json,'$.Ratio')=100") == 2 &&
-                Number("SELECT count(*) FROM mailbox_messages") == 4,
+                Number("SELECT count(*) FROM mailbox_messages") == 0,
                 "满100净化后真实通关仍各发一份礼袋，第二人及重开重报不重复发奖");
             That(Number("SELECT count(*) FROM guild_dungeon_reward_receipts WHERE json_extract(reward_json,'$.RepeatCore.ItemId')=10156320") == 2 &&
                 Number("SELECT decay_anchor_unix FROM guild_dungeon_effective_progress") == now - week,
                 "满净化两名成员各有额外礼盒；迟到成员共享原100%且不重置闲置锚点，重放不重复发奖");
             That(Number("""
-                SELECT count(*) FROM mailbox_attachments a JOIN character_inventory_items i USING(item_uid)
-                WHERE json_extract(i.item_core,'$.ItemId')=10156320 AND json_extract(i.item_core,'$.Value')=1
-                """) == 2 && Number("SELECT count(*) FROM mailbox_attachments") == 6,
-                "重复礼盒确实成为两名成员各自永久邮件的第二件真实物品，并非仅记录奖励JSON");
+                SELECT count(*) FROM character_inventory_slots s JOIN character_inventory_items i USING(item_uid)
+                WHERE s.list_type=0 AND json_extract(i.item_core,'$.ItemId')=10156320 AND json_extract(i.item_core,'$.Value')=1
+                """) == 2 && Number("SELECT count(*) FROM mailbox_attachments") == 0,
+                "重复礼盒确实保存为两名成员各自背包的完整物品，邮箱无副本奖励附件");
             Sql($"UPDATE guild_dungeon_effective_progress SET effective_clear_units={fullClears - 1},decay_anchor_unix={now}");
             var crossing = Prepare(ranked.Character);
             var crossed = repository.CommitDungeonSettlement(owner, ranked.Character, crossing.Run, crossing.Pending, growth);
@@ -211,21 +211,29 @@ internal static partial class DungeonSettlementTests
                 Number("SELECT clear_count FROM guild_dungeon_progress") == historical + 1 &&
                 Number("SELECT decay_anchor_unix FROM guild_dungeon_effective_progress") >= now,
                 "新真实实例先物化衰减再加一次并重置周期，历史只增，奖励和进度仍同事务");
-            using (var rewind = Open()) DatabaseSchemaTests.RemovePcRoomSchema(rewind);
+            using (var rewind = Open())
+            {
+                DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(rewind);
+                DatabaseSchemaTests.RemovePcRoomSchema(rewind);
+            }
             Sql("DROP TABLE guild_dungeon_effective_progress; PRAGMA user_version=142");
-            _ = new CharacterRepository(path);
+            _ = new CharacterRepository(path, rewardItems: items);
             That(Number("SELECT effective_clear_units FROM guild_dungeon_effective_progress") == historical + 1 &&
                 Number("SELECT decay_anchor_unix FROM guild_dungeon_effective_progress") >= now &&
                 Number("PRAGMA user_version") == SqliteMigrations.CurrentVersion,
                 "真实142旧库升级复制历史并从启用时开始计时，不按旧last_clear追溯衰减，领域另夹资源上限");
-            using (var rewind = Open()) DatabaseSchemaTests.RemovePcRoomSchema(rewind);
+            using (var rewind = Open())
+            {
+                DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(rewind);
+                DatabaseSchemaTests.RemovePcRoomSchema(rewind);
+            }
             Sql("DELETE FROM guild_dungeon_effective_progress; CREATE TRIGGER effective_upgrade_abort BEFORE INSERT ON guild_dungeon_effective_progress BEGIN SELECT RAISE(ABORT,'effective upgrade rollback'); END; PRAGMA user_version=142");
-            Reject<SqliteException>(() => new CharacterRepository(path), "有效净化升级迁移故障注入");
+            Reject<SqliteException>(() => new CharacterRepository(path, rewardItems: items), "有效净化升级迁移故障注入");
             That(Number("PRAGMA user_version") == 142 && Number("SELECT count(*) FROM guild_dungeon_effective_progress") == 0 &&
                 Number("SELECT clear_count FROM guild_dungeon_progress") == historical + 1,
                 "升级故障不前移版本、不改历史通关或留下半份有效状态");
             Sql("DROP TRIGGER effective_upgrade_abort");
-            _ = new CharacterRepository(path);
+            _ = new CharacterRepository(path, rewardItems: items);
         }
         finally { TestFiles.DeleteDirectory(root, true); }
         Console.WriteLine($"PASS guild dungeon transaction assertions {Count - before}");

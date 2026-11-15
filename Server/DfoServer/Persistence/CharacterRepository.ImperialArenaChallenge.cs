@@ -80,16 +80,15 @@ internal sealed partial class CharacterRepository : IImperialArenaChallengeStore
             !claim.Challenge.Claimable || !claim.Challenge.Matches(ReadImperialArenaChallenge(db, tx, owner.Account, catalog, claim.Challenge.Period)))
             throw new InvalidOperationException("帝国每周领奖角色、成绩或资格已变化");
         var recipient = FindMailRecipientById(db, tx, actual.Id) ?? throw new InvalidOperationException("帝国荣誉收件人不存在");
-        var delivery = new MailboxDelivery($"imperial-arena:challenge:{owner.Account}:{claim.Challenge.Period.Week}", recipient,
-            "帝国竞技场", "本周困难挑战已达成，请领取荣誉奖励。", 0, [claim.Item], claim.Created);
-        var (error, mail) = DeliverMailInTransaction(db, tx, delivery);
-        if (error != MailboxError.None || mail == 0) throw new InvalidOperationException("帝国荣誉奖励邮件投递失败: " + error);
+        var granted = GrantClearRewardInTransaction(db, tx, owner, actual.Id, [claim.Item],
+            $"imperial-arena:challenge:{owner.Account}:{claim.Challenge.Period.Week}", "帝国竞技场", claim.Created);
+        uint mail = granted.MailId;
         command.Parameters.AddWithValue("$instance", claim.Challenge.InstanceId.ToString("N"));
         command.Parameters.AddWithValue("$mail", mail);
         command.Parameters.AddWithValue("$reward", JsonSerializer.Serialize(new { claim.Item, claim.Created, Recipient = actual.Id }));
         command.CommandText = "INSERT INTO account_imperial_arena_challenge_claims(account,week,instance_id,mail_id,reward_json) VALUES($account,$week,$instance,$mail,$reward)";
         command.ExecuteNonQuery();
         tx.Commit();
-        return new ImperialArenaChallengeCommit(claim, mail, false);
+        return new ImperialArenaChallengeCommit(claim, mail, false) { Delivery = granted };
     });
 }

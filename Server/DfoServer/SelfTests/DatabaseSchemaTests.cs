@@ -74,6 +74,16 @@ internal static partial class DatabaseSchemaTests
             "DROP TABLE cash_shop_promotion_orders; DROP TABLE cash_shop_promotion_rules");
     }
 
+    // 仅用于隔离旧库夹具；沿金币寄售用例撤回空的v213结构，不删除本金事实或来源。
+    internal static void RemoveEmptyAuctionGoldFixtureSchema(SqliteConnection db)
+    {
+        Check(Query(db, "SELECT (SELECT count(*) FROM auction_gold_deliveries)+" +
+            "(SELECT count(*) FROM auction_listings WHERE custody_source<>0 OR price_currency<>0)") is 0L,
+            "旧库夹具只撤回空的未来金币托管结构，不丢弃真实本金与来源");
+        Execute(db, "DROP TABLE auction_gold_deliveries; ALTER TABLE auction_listings DROP COLUMN price_currency; " +
+            "ALTER TABLE auction_listings DROP COLUMN custody_source");
+    }
+
     internal static void RemoveExperienceBonusSchema(SqliteConnection db)
     {
         RewindZeroExperience(db);

@@ -243,23 +243,19 @@ internal static class MonsterMockBattleTcpTests
             That(cleared.Any(row => row.Opcode == 35) && Settlements() == 1 && Material(490013685) == claimed + 120 &&
                 stateBody[37] == 1 && fixture.Query("SELECT state FROM account_monster_mock_battle_runs WHERE account=$p0", fixture.Options.DevelopmentAccount) is [[1L]],
                 "完整死亡事实后通关：硬币直接到账，非币邮件、关卡位与本局回执同事务保存");
-            CoinRefresh(cleared, claimed + 120);
-            uint firstVictory = VictoryMail();
-            MailContents(firstVictory, catalog.Worlds[0].FirstReward.Items.Select(row => (row.ItemId, row.Count))
-                .ToArray(), peer.Id);
-            long mails = VictoryMails();
-            That(mails == 1 && fixture.Query("SELECT count(*) FROM character_dungeon_card_rewards WHERE character_id=$p0", peer.Id) is [[0L]],
-                "活动奖励走真实邮件，不额外发普通副本翻牌");
-            Request(peer, 46, DungeonSettlementProtocolTests.Report(peer.Id, 99));
-            That(Material(490013685) == claimed + 120 && Settlements() == 1 && VictoryMails() == mails,
-                "同实例46重放不重复发币或邮件");
-            Request(peer, 42, []);
-            var firstVictoryClaim = Claim(peer, firstVictory);
-            CommonMaterial(firstVictoryClaim, 14, MonsterMockBattleService.RewardMaterialItemId,
+            CoinRefresh(cleared, claimed + 120, catalog.Worlds[0].FirstReward.Items);
+            CommonMaterial(cleared, 14, MonsterMockBattleService.RewardMaterialItemId,
                 catalog.Worlds[0].FirstReward.Items.Single(row => row.ItemId == MonsterMockBattleService.RewardMaterialItemId).Count);
-            That(Material(490013685) == claimed + 120 &&
-                Material(MonsterMockBattleService.RewardMaterialItemId) == catalog.Worlds[0].FirstReward.Items.Single(row => row.ItemId == MonsterMockBattleService.RewardMaterialItemId).Count,
-                "回城后真实CMD95整封领取首次120硬币、谋略家印章及原资源物品");
+            That(VictoryMails() == 0 && fixture.Query("SELECT count(*) FROM character_dungeon_card_rewards WHERE character_id=$p0", peer.Id) is [[0L]],
+                "活动非币奖励直接入包，不额外发信或普通翻牌");
+            string awarded = EntryState();
+            Request(peer, 46, DungeonSettlementProtocolTests.Report(peer.Id, 99));
+            That(Material(490013685) == claimed + 120 && Settlements() == 1 && EntryState() == awarded,
+                "同实例46重放不重复发币、入包、发信或改变回执");
+            Request(peer, 42, []);
+            That(Material(MonsterMockBattleService.RewardMaterialItemId) ==
+                catalog.Worlds[0].FirstReward.Items.Single(row => row.ItemId == MonsterMockBattleService.RewardMaterialItemId).Count,
+                "回城保留原资源完整通关材料");
 
             byte[] name = new byte[20]; System.Text.Encoding.UTF8.GetBytes("RivalGroup").CopyTo(name, 0);
             var search = Request(peer, 1736, Command(8, payload: name));
@@ -328,14 +324,12 @@ internal static class MonsterMockBattleTcpTests
             That(Settlements() == 2 && Material(490013685) == beforeSpecial + special.RepeatReward.Coins &&
                 stateBody[33 + 20 * 5 + 4] == 1 && stateBody[938 + 9 * 2] == 1,
                 "特殊关卡真实清怪结算，硬币立即到账并推进进度和成就");
-            CoinRefresh(specialCleared, beforeSpecial + special.RepeatReward.Coins);
-            uint specialVictory = VictoryMail();
-            MailContents(specialVictory, special.RepeatReward.Items.Select(row => (row.ItemId, row.Count))
-                .ToArray(), peer.Id);
+            CoinRefresh(specialCleared, beforeSpecial + special.RepeatReward.Coins, special.RepeatReward.Items);
+            That(VictoryMails() == 0 && specialCleared.Any(row => row is { Kind: 0, Opcode: 14 }),
+                "特殊关非硬币奖励结算时直接刷新库存，无奖励邮件");
             Request(peer, 42, []);
-            Claim(peer, specialVictory);
             That(Material(490013685) == beforeSpecial + special.RepeatReward.Coins && U32(stateBody, 4) == 14,
-                "特殊关非硬币邮件领取不重复加币，10点体力费用保持");
+                "特殊关直接到账不重复加币，10点体力费用保持");
             var events = new ServerEventService(new ServerEventRepository(fixture.Database), clock);
             events.Override(2532, false);
             long closedCoins = Material(490013685);
@@ -395,13 +389,17 @@ internal static class MonsterMockBattleTcpTests
             };
             return peer;
         }
-        void CoinRefresh(WirePacket[] packets, long balance)
+        void CoinRefresh(WirePacket[] packets, long balance, ImmutableArray<MockBattleItemReward> directRewards = default)
         {
             var update = packets.LastOrDefault(row => row is { Kind: 0, Opcode: 563 });
             That(update is not null, "硬币直接到账必须发送账号材料余额更新563");
             Bytes(update!.Body, Build(writer =>
             {
-                writer.Write((byte)1); writer.Write((byte)1); writer.Write(490013685); writer.Write(checked((int)balance));
+                var ids = (directRewards.IsDefault ? [] : directRewards)
+                    .Where(row => row.ItemId != 490013685 && resources.ItemResources.Items.Get(row.ItemId).AccountMaterial is not null)
+                    .Select(row => row.ItemId).Append(490013685).Distinct().Order().ToArray();
+                writer.Write((byte)1); writer.Write(checked((byte)ids.Length));
+                foreach (int id in ids) { writer.Write(id); writer.Write(checked((int)(id == 490013685 ? balance : Material(id)))); }
             }), "563完整硬币余额更新，模板及int32余额逐字节正确");
             CommonMaterial(packets, 14, 490013685, checked((int)balance));
             That(U32(stateBody) == balance, "563活动道具背包余额与1766活动面板即时一致");
@@ -516,8 +514,6 @@ internal static class MonsterMockBattleTcpTests
         long VictoryMails() => Convert.ToInt64(fixture.Query("SELECT count(*) FROM mailbox_messages WHERE recipient_account=$p0 AND delivery_key LIKE 'monster-mock-battle:%'",
             fixture.Options.DevelopmentAccount).Single()[0]);
         uint Mail(string key) => Convert.ToUInt32(fixture.Query("SELECT mail_id FROM mailbox_messages WHERE delivery_key=$p0", key).Single()[0]);
-        uint VictoryMail() => Convert.ToUInt32(fixture.Query("SELECT mail_id FROM mailbox_messages WHERE recipient_account=$p0 AND delivery_key LIKE 'monster-mock-battle:%' ORDER BY mail_id DESC LIMIT 1",
-            fixture.Options.DevelopmentAccount).Single()[0]);
         void MailContents(uint mailId, IReadOnlyList<(int Item, int Count)> expected, ushort recipient)
         {
             That(fixture.Query("SELECT recipient_id,expires_at-created_at FROM mailbox_messages WHERE mail_id=$p0", mailId) is [[long actual, 1296000L]] && actual == recipient,
