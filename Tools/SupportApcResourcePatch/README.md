@@ -6,6 +6,13 @@
 
 ## 命令
 
+`prepare-nen-emperor-damage current.pvf new-output`只将固定念皇36900至36925的
+`[attack damage rate]`由2.5调整至25，即原伤害的十倍。输入必须已恢复原生冷却，
+只接受原倍率2.5或目标倍率25；重复执行不再叠乘。首次生成念皇也直接使用25。
+不修改其他支援兵、真人技能、装备、外观或AI；实际总输出占比仍需游戏验证。
+测试入口`--nen-damage before.pvf after.pvf report.json`核对26模板的单项修改及其他支援保持，
+再用`audit-profile-delta`检查候选的非目标raw完整保留。
+
 `prepare-nen-emperor-cooldowns current.pvf new-output`修复固定念皇36900至36925从NPC供体继承的
 `[no cooltime]`及旧名称`[key cooltime]`覆盖，只删除这两段。生成器首次建立念皇时也执行同一清理。
 技能学习等级、装备、外观、输出系数、AI和KEY保持，真人共享SKL保持；二觉月华万象沿原技能180秒冷却。
