@@ -45,6 +45,12 @@ internal static class DungeonCompanion
         return GameDebugSettings.SupportCompanionKinds(mask).SelectMany(kind => EnabledRows(kind)).ToImmutableArray();
     }
 
+    public static ImmutableArray<int> EnabledRows(int mask, int playerCount)
+    {
+        if (playerCount is < 1 or > 4) throw new ArgumentOutOfRangeException(nameof(playerCount));
+        return [.. EnabledRows(mask).Take(4 - playerCount)];
+    }
+
     // 旧单选调用仍映射到同一份专用资源 ID。
     public static ImmutableArray<int> EnabledRows(SupportCompanionKind selected) => selected switch
     {
