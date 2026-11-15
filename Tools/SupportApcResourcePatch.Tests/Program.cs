@@ -1,6 +1,12 @@
 using System.Text.Json;
 using PvfLib;
 
+if (args is ["--nen-utilities", var utilitiesBefore, var utilitiesAfter, var utilitiesReport])
+{
+    NenEmperorUtilityTests.Run(utilitiesBefore, utilitiesAfter, utilitiesReport);
+    return;
+}
+
 if (args is ["--nen-damage", var damageBefore, var damageAfter, var damageReport])
 {
     NenEmperorCooldownTests.Run(damageBefore, damageAfter, damageReport, boostDamage: true);
@@ -222,7 +228,7 @@ internal sealed class DecisionReplay(Dictionary<string, List<ScriptToken>> progr
             case "[set party member]": return Party && args[0].Value == -1;
             case "[check use skill]": return Skills.Contains(args[0].Value);
             case "[check party buff on]": return Buffs.Contains(args[1].Value);
-            case "[check skill on]": return Active.Contains(args[0].Value) && (args[0].Value != 42 || definition.Id == 9986);
+            case "[check skill on]": return Active.Contains(args[0].Value) && (args[0].Value != 42 || definition.Id is 9986 or 36900);
             case "[party member hp]": return args[0].Text == "%<" && Hp < Number(1);
             case "[last result]": return args[0].Text == ">=" && lastResult >= Number(1);
             case "[void]":
