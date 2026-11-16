@@ -701,6 +701,13 @@ internal static class TcpRegressionTests
         ("epic-wish", EpicWishTcpTests.RunAsync),
         ("cera-package", CeraPackageTcpTests.RunAsync),
         ("premium-contract", PremiumContractTcpTests.RunAsync),
+        ("premium-login", PremiumContractTcpTests.RunLoginBannersAsync),
+        ("premium-contract-rules", (_, _, _) =>
+        {
+            PremiumContractTests.RunCore();
+            DungeonSettlementProtocolTests.MembershipPackets();
+            return Task.CompletedTask;
+        }),
         ("growth-cube-contract", GrowthCubeContractTcpTests.RunAsync),
         ("enchantment", EnchantmentTcpTests.RunAsync),
         ("enhancement", EnhancementTcpTests.RunAsync),
@@ -854,6 +861,8 @@ internal static class TcpRegressionTests
     // 自测已有的定向入口和全量普查按需运行，完整 TCP 只执行网络集成。
     static readonly HashSet<string> TargetedOnly = new(StringComparer.Ordinal)
     {
+        "premium-contract-rules",
+        "premium-login",
         "support-companions",
         "pumpkinball-amplifier",
         "auction-buy-mail",
