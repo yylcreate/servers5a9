@@ -21,8 +21,7 @@ internal static class PremiumPackets
     internal static long PcRoomExpiry(AccountWallet wallet, long now, bool premiumPcRoom) =>
         wallet.ContractExpiry(128) > now ? wallet.ContractExpiry(128) : premiumPcRoom ? int.MaxValue : 0;
 
-    public static byte[] SelectEntries(AccountWallet wallet, DateTimeOffset? utcNow = null,
-        IReadOnlyCollection<int>? resetTypes = null, bool premiumPcRoom = false)
+    public static byte[] SelectEntries(AccountWallet wallet, DateTimeOffset? utcNow = null, bool premiumPcRoom = false)
     {
         long now = (utcNow ?? DateTimeOffset.UtcNow).ToUnixTimeSeconds();
         using var stream = new MemoryStream();
@@ -32,11 +31,7 @@ internal static class PremiumPackets
         // 实例免费身份只作网络投影；不写账号期限，也不覆盖尚有效的购买128。
         if (PcRoomExpiry(wallet, now, premiumPcRoom) is > 0 and var pcRoom && active.All(pair => pair.Key != 128))
             active.Add(new(128, pcRoom));
-        foreach (int type in resetTypes ?? [])
-        {
-            if (type is <= 0 or >= 132) throw new InvalidDataException("需清除的契约类型超出客户端范围");
-            if (active.All(pair => pair.Key != type)) active.Add(new(type, now));
-        }
+        // 1760对每个条目先置启用位，0秒也会触发登录横幅，不能用作资格清除。
         active.Sort((left, right) => left.Key.CompareTo(right.Key));
         if (active.Any(pair => pair.Key is <= 0 or >= 132))
             throw new InvalidDataException("契约服务类型超出匹配客户端范围");

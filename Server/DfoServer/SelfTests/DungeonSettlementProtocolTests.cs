@@ -426,12 +426,12 @@ internal static class DungeonSettlementProtocolTests
     static ushort U16(byte[] bytes, int offset) => BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(offset));
 
     // 按02393C80读宽走完动态段，不使用Builder的固定偏移或负索引作为预期。
-    static void MembershipPackets()
+    internal static void MembershipPackets()
     {
         const long now = 1700000000;
         var membership = new CardMembership(now + 3600, now + 7200, GoldCardUsed: 9);
         var wallet = AccountWallet.Empty.SetContractExpiry(56, membership.BlackDiamondExpires).SetContractExpiry(58, membership.GoldCardExpires);
-        byte[] info = PremiumPackets.SelectEntries(wallet, DateTimeOffset.FromUnixTimeSeconds(now), [56, 58]);
+        byte[] info = PremiumPackets.SelectEntries(wallet, DateTimeOffset.FromUnixTimeSeconds(now));
         using (var reader = new BinaryReader(new MemoryStream(info)))
         {
             That(reader.ReadByte() == 2 && reader.ReadByte() == 56 && reader.ReadInt64() == 3600 &&
@@ -446,7 +446,7 @@ internal static class DungeonSettlementProtocolTests
             "type58同步服务0绝对期限及已用9次，仍可免费翻一次，不开放其他七项服务");
         var exhausted = membership with { GoldCardUsed = 10 };
         byte[] exhaustedService = DungeonCardMembershipPackets.DevilService0(exhausted, now);
-        That(PremiumPackets.SelectEntries(wallet, DateTimeOffset.FromUnixTimeSeconds(now), [56, 58])[10] == 58 &&
+        That(PremiumPackets.SelectEntries(wallet, DateTimeOffset.FromUnixTimeSeconds(now))[10] == 58 &&
             U32(exhaustedService, 9) == now + 7200 && exhaustedService[13] == 10 &&
             !exhausted.GoldCardAvailable(now) && exhausted.GoldCardActive(now),
             "每日10次耗尽后保留契约期限和真实次数，但免费黄金牌资格关闭");
@@ -456,13 +456,12 @@ internal static class DungeonSettlementProtocolTests
             "免费黄金牌业务日按中国时间06:00切换，不以UTC零点或本机时区清零");
         var expired = membership with { BlackDiamondExpires = now, GoldCardExpires = now };
         byte[] cleared = PremiumPackets.SelectEntries(AccountWallet.Empty.SetContractExpiry(56,now).SetContractExpiry(58,now),
-            DateTimeOffset.FromUnixTimeSeconds(now), [56, 58]);
-        That(cleared[1] == 56 && cleared[10] == 58 && BinaryPrimitives.ReadInt64LittleEndian(cleared.AsSpan(2)) == 0 &&
-            BinaryPrimitives.ReadInt64LittleEndian(cleared.AsSpan(11)) == 0 &&
+            DateTimeOffset.FromUnixTimeSeconds(now));
+        That(cleared.SequenceEqual(new byte[] { 0 }) &&
             DungeonCardMembershipPackets.DevilService0(expired, now).AsSpan(3).IndexOfAnyExcept((byte)0) == -1,
-            "权益关闭或到期必须同步零期限和空魔王owner，不能留下前角色的免费状态");
+            "无有效会员时1760为空，905仍清除八项owner，不伪造56/58启用位");
         byte[] combined = PremiumPackets.SelectEntries(wallet.SetContractExpiry(22, now + 100).SetContractExpiry(27,now + 200),
-            DateTimeOffset.FromUnixTimeSeconds(now), [56, 58]);
+            DateTimeOffset.FromUnixTimeSeconds(now));
         That(combined[0] == 4 && combined[1] == 22 && combined[10] == 27 && combined[19] == 56 && combined[28] == 58 &&
             BinaryPrimitives.ReadInt64LittleEndian(combined.AsSpan(29)) == 7200,
             "58和56复用统一1760目录，与上游22/27同时下发，不再发送平行会员列表");

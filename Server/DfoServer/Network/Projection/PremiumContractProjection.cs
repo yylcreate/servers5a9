@@ -32,8 +32,7 @@ internal sealed class PremiumContractProjection(GameConnectionContext context, C
         return true;
     });
 
-    public async Task ContractsAsync(Character character, DateTimeOffset? frozenAt = null,
-        Func<bool>? guard = null, IReadOnlyCollection<int>? resetTypes = null)
+    public async Task ContractsAsync(Character character, DateTimeOffset? frozenAt = null, Func<bool>? guard = null)
     {
         var now = frozenAt ?? clock.GetUtcNow();
         var active = DevilContractPolicy.ClientContracts(character.Inventory.AccountWallet).Where(row => row.Value > now.ToUnixTimeSeconds()).ToImmutableSortedDictionary();
@@ -43,24 +42,41 @@ internal sealed class PremiumContractProjection(GameConnectionContext context, C
         long currentEpoch = context.Session.SelectionEpoch;
         bool selectionChanged = contractsEpoch != currentEpoch;
         if (selectionChanged) pcRoomReselectionEpoch = -1;
-        var clear = (resetTypes ?? []).Concat(previous?.Keys.Where(type => !active.ContainsKey(type)) ?? []).Distinct().ToArray();
         bool sent = false;
-        await context.Notify(NotiPacketType.PREMIUM_INFO_LIST, PremiumPackets.SelectEntries(character.Inventory.AccountWallet, now, clear, context.Session.PremiumPcRoom),
+        await context.Notify(NotiPacketType.PREMIUM_INFO_LIST, PremiumPackets.SelectEntries(character.Inventory.AccountWallet, now, context.Session.PremiumPcRoom),
             "premium_info_committed", () => sent = guard?.Invoke() ?? true);
         if (!sent) return;
-        announced = active;
-        contractsEpoch = currentEpoch;
         if (previous is not null && previous.GetValueOrDefault(27) != active.GetValueOrDefault(27))
+        {
+            sent = false;
             await context.Notify(NotiPacketType.CERA_SPECIALITEM, SkillPackets.ExpertContract(character.Learning.ExpertContractExpiresAt,
-                now.ToUnixTimeSeconds()), "expert_contract_committed", guard);
+                now.ToUnixTimeSeconds()), "expert_contract_committed", () => sent = guard?.Invoke() ?? true);
+            if (!sent) return;
+        }
+        // 仅撤销本连接确实发布过的资格；66/2的0期限会清启用位，不能替换成1760的0秒条目。
+        // 27沿既有技能通知撤销，128不能进入原生movsx的窄类型字段，仍走城镇完整重选。
+        foreach (int type in previous?.Keys.Where(type => type < 128 && type != 27 && !active.ContainsKey(type)) ?? [])
+        {
+            sent = false;
+            await context.Notify(NotiPacketType.CERA_SPECIALITEM, PremiumPackets.Updated(type, 0, now.ToUnixTimeSeconds()),
+                "premium_service_expired", () => sent = guard?.Invoke() ?? true);
+            if (!sent) return;
+        }
         await SelectionAsync(character, now.ToUnixTimeSeconds(), guard);
         // 66重置横幅管理时钟；97更新会检查选择集，必须在901及本人效果恢复之后发送。
-        // 66/type2的类型由原生movsx读取，128不能经此窄字段更新。
-        foreach (int type in new[] { 84, 97 })
-            if (selectionChanged && active.ContainsKey(type) ||
-                (previous?.GetValueOrDefault(type) ?? 0) != active.GetValueOrDefault(type))
+        // 不能仅刷新84/97，否则只有霸王或黑钻的账号虽有资格却不会启动横幅。
+        // 达人27保留既有技能初始化/变更路径；128及以上不能经原生movsx的窄字段更新。
+        foreach (int type in active.Keys.Where(type => type < 128 && type != 27))
+            if (selectionChanged || (previous?.GetValueOrDefault(type) ?? 0) != active.GetValueOrDefault(type))
+            {
+                sent = false;
                 await context.Notify(NotiPacketType.CERA_SPECIALITEM,
-                    PremiumPackets.Updated(type, active.GetValueOrDefault(type), now.ToUnixTimeSeconds()), "premium_service_updated", guard);
+                    PremiumPackets.Updated(type, active.GetValueOrDefault(type), now.ToUnixTimeSeconds()),
+                    "premium_service_updated", () => sent = guard?.Invoke() ?? true);
+                if (!sent) return;
+            }
+        announced = active;
+        contractsEpoch = currentEpoch;
     }
 
     public async Task RefreshAsync()
@@ -92,10 +108,11 @@ internal sealed class PremiumContractProjection(GameConnectionContext context, C
         }
         await StaminaAsync(character, Guard);
         // 请求完成后检查黑钻到期/撤销；不在业务ACK之前插入会员刷新，也不把魔王子服务扩展为逐请求重发。
-        bool changed = announced is null || new[] { 29, 56, 84, 88, 92, 97, 128 }.Any(type =>
-            announced.GetValueOrDefault(type) != (type == 128
-                ? PremiumPackets.PcRoomExpiry(character.Inventory.AccountWallet, now, context.Session.PremiumPcRoom)
-                : character.Inventory.AccountWallet.ContractExpiry(type) > now ? character.Inventory.AccountWallet.ContractExpiry(type) : 0));
+        var active = DevilContractPolicy.ClientContracts(character.Inventory.AccountWallet)
+            .Where(row => row.Value > now).ToImmutableSortedDictionary();
+        long pcRoomExpiry = PremiumPackets.PcRoomExpiry(character.Inventory.AccountWallet, now, context.Session.PremiumPcRoom);
+        if (pcRoomExpiry > 0) active = active.SetItem(128, pcRoomExpiry);
+        bool changed = announced is null || contractsEpoch != captured.SelectionEpoch || !announced.SequenceEqual(active);
         if (changed)
             await ContractsAsync(character, instant, Guard);
         else await SelectionAsync(character, now, Guard);
