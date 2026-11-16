@@ -44,7 +44,8 @@ internal sealed class GuildManagementProjection(GuildManagementService service, 
             context.Sender.Post(0, (ushort)NotiPacketType.AREA_USERS,
                 TownPackets.Transition(character), "guild_hall_departure_transition", Current);
             context.Owner.Execute(() => { if (Current()) presence?.Join(context.Owner, context.Sender, character, context.Channel,
-                context.Session.ReadAdventureName(), pvpGrade: context.Session.ReadPvpGrade(character)); return true; });
+                context.Session.ReadAdventureName(), pvpGrade: context.Session.ReadPvpGrade(character),
+                scope: context.Session.CaptureRaidTownScope(character)); return true; });
         }
         if (receipt.State is null)
             context.Sender.Post(0, (ushort)NotiPacketType.GUILD_SECEDE_TO_USER, [], "guild_membership_cleared", Current);

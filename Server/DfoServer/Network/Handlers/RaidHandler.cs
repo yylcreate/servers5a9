@@ -463,6 +463,7 @@ internal sealed partial class RaidHandler(ServerLog log, RaidCatalog catalog, Ra
             return CommandResult.Handled;
         }
         bool Guard() => context.Session.CanPublishRaid(actor!, party);
+        town?.RefreshRaidScope(context, actor!);
         context.Sender.Post(0, (ushort)NotiPacketType.RAID_LIST, RaidProjection.List(party, lukeStart is not null, context), "raid_created_record", Guard);
         context.Sender.Post(0, (ushort)NotiPacketType.RAID_MODIFY,
             RaidPackets.OpenWithSquads(party.Key, RaidProjection.Members(party), preyPositions: RaidProjection.PreyPositions(party)), "raid_created_open", Guard);
