@@ -406,7 +406,7 @@ internal static partial class PreyTeamTcpTests
     }
 
     static List<WirePacket> Travel(TcpTestFixture fixture, TcpPeer peer, Location target, bool bottom = false,
-        byte[]? request = null, byte boardingPhase = 0, bool preparationPending = false)
+        byte[]? request = null, byte boardingPhase = 0, bool preparationPending = false, int? naturalDungeon = null)
     {
         var from = Position(fixture, peer);
         string back = fixture.Snapshot("SELECT return_town,return_area,return_x,return_y,return_direction FROM characters WHERE id=$p0", peer.Id);
@@ -424,8 +424,12 @@ internal static partial class PreyTeamTcpTests
             "原24保留本角色真实目标区域和坐标");
         var position = Position(fixture, peer);
         That(position == target, $"原24目标与存档位置相同：expected={target}, actual={position}");
+        if (naturalDungeon is int dungeon)
+            travelled.AddRange(ReadNaturalRun(peer, travelled, dungeon));
         long saved = (long)fixture.Query("SELECT revision FROM characters WHERE id=$p0", peer.Id).Single()[0]!;
-        That(saved == revision + 1, $"切图revision只提交一次：before={revision}, after={saved}");
+        That(saved == revision + (naturalDungeon is null ? 1 : 2), naturalDungeon is null
+            ? $"切图revision只提交一次：before={revision}, after={saved}"
+            : $"切图并安装一次正式Run各提交一次：before={revision}, after={saved}");
         string returned = fixture.Snapshot("SELECT return_town,return_area,return_x,return_y,return_direction FROM characters WHERE id=$p0", peer.Id);
         That(back == returned, $"切图保留完整普通返回点：before={back}, after={returned}");
         if (from is { Town: 59, Area: 2 } && target is { Town: 59, Area: 3 })
@@ -440,6 +444,27 @@ internal static partial class PreyTeamTcpTests
                 RosterLocations(row.Body).GetValueOrDefault(peer.Id) == target.Area),
                 "原1361 mode2同步玩家当前鸟背或头尾位置，不混用编队座次");
         return travelled;
+    }
+
+    // 自然入图可能晚于切图屏障。只再发有界 1278，直到 29 出现；不插入固定等待。
+    static List<WirePacket> ReadNaturalRun(TcpPeer peer, List<WirePacket> travelled, int dungeon)
+    {
+        var extra = new List<WirePacket>();
+        for (int attempt = 0; attempt < 8 && !travelled.Concat(extra).Any(row => row is { Kind: 0, Opcode: 29 }); attempt++)
+            extra.AddRange(Read(peer, "natural run " + dungeon));
+        var received = travelled.Concat(extra).ToList();
+        int opened = received.FindIndex(row => row is { Kind: 1, Opcode: 15, Body: [1] });
+        int selection = received.FindIndex(row => row is { Kind: 0, Opcode: 27 });
+        int information = received.FindIndex(row => row is { Kind: 0, Opcode: 28 });
+        int map = received.FindIndex(row => row is { Kind: 0, Opcode: 29 });
+        That(opened >= 0 && selection > opened && information > selection && map > information &&
+            U32(received[information].Body) == (uint)dungeon &&
+            received.Count(row => row is { Kind: 1, Opcode: 15, Body: [1] }) == 1 &&
+            received.Count(row => row is { Kind: 0, Opcode: 28 }) == 1 &&
+            received.Count(row => row is { Kind: 0, Opcode: 29 }) == 1 &&
+            received.All(row => row is not { Kind: 1, Opcode: 16 }),
+            "自然入图按15→27→28/29各建立一次正式Run，不发送客户端16");
+        return extra;
     }
 
     static byte ReadDisplayedState(TcpPeer peer, uint key)
@@ -519,7 +544,7 @@ internal static partial class PreyTeamTcpTests
         return symbols;
     }
 
-    static List<WirePacket> Cross(TcpTestFixture fixture, TcpPeer peer, TownCatalog towns, byte area)
+    static List<WirePacket> Cross(TcpTestFixture fixture, TcpPeer peer, TownCatalog towns, byte area, int? naturalDungeon = null)
     {
         var from = Position(fixture, peer);
         That(towns.Areas[(from.Town, from.Area)].Map(EnterQuests).Links.Any(link =>
@@ -527,16 +552,24 @@ internal static partial class PreyTeamTcpTests
             "鸟背或候战切图使用原PVF真实有向门");
         var target = new Location(59, area, 0, 0);
         return Travel(fixture, peer, towns.Entrance(from, target, EnterQuests) ?? towns.Spawn(target, EnterQuests)
-            ?? throw new InvalidOperationException("普雷城镇真实门缺少可站落点"));
+            ?? throw new InvalidOperationException("普雷城镇真实门缺少可站落点"), naturalDungeon: naturalDungeon);
     }
 
-    static void Board(TcpTestFixture fixture, TcpPeer peer, TownCatalog towns, byte area, byte boardingPhase = 0)
+    static List<WirePacket> Board(TcpTestFixture fixture, TcpPeer peer, TownCatalog towns, byte area, byte boardingPhase = 0,
+        int? naturalDungeon = null)
     {
+        var rows = new List<WirePacket>();
         if (Position(fixture, peer).Area == 2)
-            Travel(fixture, peer, new(59, 3, 1164, 176), request: BoardingRequest, boardingPhase: boardingPhase);
-        if (Position(fixture, peer).Area == area) return;
-        if (Position(fixture, peer).Area != 3) Cross(fixture, peer, towns, 3);
-        if (area != 3) Cross(fixture, peer, towns, area);
+            rows.AddRange(Travel(fixture, peer, new(59, 3, 1164, 176), request: BoardingRequest, boardingPhase: boardingPhase));
+        if (Position(fixture, peer).Area == area)
+        {
+            That(naturalDungeon is null, "自然入图预期必须实际走到侧区");
+            return rows;
+        }
+        if (Position(fixture, peer).Area != 3) rows.AddRange(Cross(fixture, peer, towns, 3));
+        if (area != 3) rows.AddRange(Cross(fixture, peer, towns, area, naturalDungeon));
+        else That(naturalDungeon is null, "自然入图预期必须实际走到侧区");
+        return rows;
     }
 
     static void Ack(List<WirePacket> rows, ushort opcode, byte[] expected, string detail) =>

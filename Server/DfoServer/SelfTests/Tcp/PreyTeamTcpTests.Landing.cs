@@ -18,7 +18,7 @@ internal static partial class PreyTeamTcpTests
         That(fixture.Query("SELECT last_attempt FROM character_dungeon_state WHERE character_id=$p0", peer.Id) is [[0L]] &&
             Position(fixture, peer) is { Town: 59, Area: 3 },
             "人还在鸟背时，已经发布的首站301不建正式Run");
-        var waiting = Cross(fixture, peer, towns, 4);
+        var waiting = Cross(fixture, peer, towns, 4, naturalDungeon: dungeon);
         That(waiting.All(row => row is not { Kind: 0, Opcode: 9 }), "已分配攻坚标记的单人到左侧待机不创建普通队伍");
         string tickets = fixture.Snapshot("SELECT * FROM character_inventory_items WHERE character_id=$p0", peer.Id);
         var received = new List<WirePacket>(waiting);

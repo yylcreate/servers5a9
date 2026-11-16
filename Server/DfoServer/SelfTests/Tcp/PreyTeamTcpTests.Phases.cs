@@ -160,8 +160,15 @@ internal static partial class PreyTeamTcpTests
             .Select(clause => clause.DungeonId!.Value).Distinct().ToArray();
         That(support.Length == 2 && support.All(id => second.Dungeons.Any(row => row.Id == id)),
             "二阶段支援目标沿原清图规则定位，不借普通普雷每日图");
-        Board(fixture, peers[1], towns, 4);
-        AntonTcpProbe.Enter(peers[1], catalog, garden, reports[1], clear: true);
+        var gardenLanding = Board(fixture, peers[1], towns, 4, naturalDungeon: garden);
+        byte[] gardenInfo = gardenLanding.Single(row => row is { Kind: 0, Opcode: 28 }).Body;
+        byte[] gardenMap = gardenLanding.Single(row => row is { Kind: 0, Opcode: 29 }).Body;
+        peers[1].Send(37, new byte[8]);
+        var gardenLoaded = Read(peers[1], "second phase garden load");
+        AntonTcpProbe.Note(reports[1], gardenLanding.Concat(gardenLoaded).ToList());
+        Ack(gardenLoaded, 37, [1], "大庭院原37确认自然安排的真实正式副本");
+        That(gardenLoaded.Any(row => row is { Kind: 0, Opcode: 30 }), "大庭院自然入图完成原共享加载屏障");
+        FinishLoadedDungeon(peers[1], catalog, garden, gardenInfo, gardenMap, reports[1]);
 
         Board(fixture, peers[0], towns, 5);
         int bossStart = packets[0].Count;
