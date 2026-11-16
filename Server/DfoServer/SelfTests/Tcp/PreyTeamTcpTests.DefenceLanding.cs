@@ -34,6 +34,8 @@ internal static partial class PreyTeamTcpTests
             That(Read(peer, "warning snapshot replay").All(row => row is not
                 { Kind: 0, Opcode: 1595, Body: [1, 0, 0, 0] }), "同一碰撞的名册和快照重发不重播警报");
         }
+        // 漏守发布时人在甲板，罚血已经发生。先离开这次阻击，再在不接右侧的停靠上组队，避免同站补进打乱下一站断言。
+        symbols = SailUntilSidesIdle(fixture, peers, resources, clock, symbols, 5);
         That(Cross(fixture, captain, towns, 5).All(row => row is not { Kind: 0, Opcode: 9 }),
             "首名成员在右侧单独等待，不提前创建普通队伍");
         ushort party = BoardingParty(Cross(fixture, member, towns, 5), 0, (0, captain.Id), (1, member.Id));

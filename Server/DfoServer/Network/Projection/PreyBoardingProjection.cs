@@ -27,8 +27,16 @@ internal sealed class PreyBoardingProjection(GameConnectionContext context,
         lock (gate)
         {
             if (disposed || observed == arrival) return;
+            // 普通模式的到站通知常常先于侧向就绪：人还在鸟背59/3或会话尚未Ready。
+            // 这时锁存observed会吃掉仍有效的当前站，随后走到59/4或59/5被开头的相等判断直接丢掉。
+            // 只在下面签出候选并排队后记录。引导仍按原语义锁存，避免改变其到点。
+            // 视图代次或from已不是当前停靠时，Capture不会返回，旧到达不能在这里补降。
             if (!actor.IsCurrent || context.Session.Phase != SessionPhase.Town || !context.Session.Ready ||
-                context.Session.Selected?.Position is not { Town: 59, Area: 4 or 5 }) { observed = arrival; return; }
+                context.Session.Selected?.Position is not { Town: 59, Area: 4 or 5 })
+            {
+                if (battle.PreyGuide) observed = arrival;
+                return;
+            }
             var position = context.Session.Selected.Position;
             var party = context.Session.CurrentParty?.Invoke();
             if (party is not null && !party.Members.Any(member => member.Slot == party.Leader &&

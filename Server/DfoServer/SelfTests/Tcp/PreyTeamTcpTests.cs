@@ -241,19 +241,23 @@ internal static partial class PreyTeamTcpTests
             Ack(boardedReplay[0], 666, [1], "登船后重复666回放原开团成功");
             That(boardedReplay.All(rows => rows.All(row => row.Opcode != 594 && row is not { Kind: 0, Opcode: 587, Body: [1, 0] })),
                 "已登船成员重复666不重播594或回退到准备态");
+            Dictionary<int, int> OpenSymbols() =>
+                Symbols(started[0].Concat(prepared[0]).Last(row => row is { Kind: 0, Opcode: 583 }).Body);
             if (sideCapacity)
             {
+                SailUntilSidesIdle(fixture, peers, definition, clock, OpenSymbols(), 4, 5);
                 SideCapacity(fixture, peers.ToArray(), resources.Towns, key, positions);
                 return;
             }
             if (rejoinParty)
             {
-                var symbols = Symbols(started[0].Concat(prepared[0]).Last(row => row is { Kind: 0, Opcode: 583 }).Body);
+                var symbols = SailUntilSidesIdle(fixture, peers, definition, clock, OpenSymbols(), 4, 5);
                 await RejoinLandingAsync(fixture, peers, resources.Towns, definition, clock, symbols, key, positions);
                 return;
             }
             if (exitOnly)
             {
+                SailUntilSidesIdle(fixture, peers, definition, clock, OpenSymbols(), 4);
                 await ExitAsync(fixture, peers.ToArray(), resources.Towns, definition, clock, key, positions);
                 return;
             }
@@ -275,9 +279,14 @@ internal static partial class PreyTeamTcpTests
                 return;
             }
             if (lobbyOnly && team)
+            {
+                SailUntilSidesIdle(fixture, peers, definition, clock, OpenSymbols(), 4, 5);
                 BoardingParties(fixture, peers.ToArray(), resources.Towns, key, positions);
+            }
             else
             {
+                // 首站301是圣地，走到左侧会进入当前站。不进图的门禁往返先停在两侧都不接战的空位。
+                SailUntilSidesIdle(fixture, peers, definition, clock, OpenSymbols(), 4, 5);
                 Cross(fixture, leader, resources.Towns, 4);
                 Cross(fixture, leader, resources.Towns, 3);
                 Cross(fixture, leader, resources.Towns, 5);
@@ -476,6 +485,38 @@ internal static partial class PreyTeamTcpTests
         }
         That(at == body.Length, "位置快照完整消费u16当前地点及全部成员尾部");
         return locations;
+    }
+
+    static bool SideWouldLand(RaidResources resources, Dictionary<int, int> symbols, byte side)
+    {
+        int from = symbols[resources.Script.Symbols["[slenikon from area]"]];
+        if (from is < 301 or > 316) return false;
+        int dungeon = symbols[resources.Script.Symbols[$"[area_{from - 300}]"]];
+        if (dungeon == 0) return false;
+        var target = resources.Script.Phases[0].Dungeons.SingleOrDefault(row => row.Id == dungeon);
+        if (target is null) return false;
+        bool defence = target.Declarations.Any(field => field.Tag == "[type]" && field.Values is [{ Text: "slenikon defence" }]);
+        return defence == (side == 5);
+    }
+
+    // 全员留在甲板，把船开过当前会接入给定侧的停靠。用于组队、门禁和退场，避免首站圣地把先到侧区的人拉进图。
+    static Dictionary<int, int> SailUntilSidesIdle(TcpTestFixture fixture, IReadOnlyList<TcpPeer> peers, RaidResources resources,
+        LukeRaidClockTests.Clock clock, Dictionary<int, int> symbols, params byte[] sides)
+    {
+        _ = fixture;
+        for (int stop = 0; stop < 16 && sides.Any(side => SideWouldLand(resources, symbols, side)); stop++)
+        {
+            clock.Advance(symbols[resources.Script.Symbols["[slenikon speed]"]]);
+            foreach (var peer in peers)
+            {
+                var rows = Read(peer, "leave matching dock");
+                if (rows.LastOrDefault(row => row is { Kind: 0, Opcode: 583 }) is { } latest)
+                    symbols = Symbols(latest.Body);
+            }
+        }
+        That(sides.All(side => !SideWouldLand(resources, symbols, side)),
+            "成员仍在甲板时已离开会误入的当前站，随后的侧区操作不再吃掉这次回归要验证的组队或门禁");
+        return symbols;
     }
 
     static List<WirePacket> Cross(TcpTestFixture fixture, TcpPeer peer, TownCatalog towns, byte area)
