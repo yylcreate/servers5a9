@@ -229,6 +229,9 @@ internal static class EpicRoad2019SimulatedDropTests
             id => new(id, "monster/epic-preview.mob", null, null), items.Items.Get, epicRoadSimulated: policy);
         var seen = new HashSet<int>();
         var character = new Character(1, 0, "EpicDrop", 1, new(1, 0, 1, 1, 0), null) { Level = 95 };
+        var service = new InventoryDisjointService(items.Items, items.Disjoint, items.GoldLimits, items.EpicPieces);
+        var position = new InventorySlot(InventoryListType.Main, 3);
+        var request = new DisjointRequest(position, -1, 0);
         foreach (int id in new[] { 400000097, 400000098 })
         foreach (var maze in catalog.Get(id).Mazes)
         {
@@ -255,15 +258,21 @@ internal static class EpicRoad2019SimulatedDropTests
             seen.Add(boss.MonsterId);
             var generated = policy.Extend(new("resource-test", []), entry!, boss).WithDisjointRestrictions(entry!.DisjointForbiddenDropRarities)
                 .Generate(_ => 0, DateTimeOffset.UtcNow);
-            That(generated is [{ Item.Count: 1, Item.DisjointForbidden: false }] &&
+            That(generated is [{ Item.Count: 1, Item.DisjointForbidden: true }] &&
                 rewardPool.Entries.Any(row => row.Template.Id == generated[0].Item!.ItemId) &&
                 (!hiddenBoss || superIds.Contains(generated[0].Item!.ItemId)),
-                "本服每条末房路线生成一件95史诗且解除来源禁止分解，隐藏领主只出超界");
+                "每条末房路线生成一件95史诗并保留来源禁止分解，隐藏领主只出超界");
+            var actualCore = generated[0].Item!;
+            var actual = character with { Inventory = new([new(1, position, actualCore)]) };
+            var denied = service.Disjoint(actual, request, out var deniedReceipt);
+            That(!denied.Accepted && denied.Error == 19 && denied.Plan is null && deniedReceipt is null &&
+                actual.Inventory.Find(position)!.Core == actualCore,
+                "每条真实路线刚生成的完整核心直接拒绝分解，源装备保持");
+            var ordinarySource = actual with { Inventory = new([new(1, position, actualCore with { DisjointForbidden = false })]) };
+            That(service.Disjoint(ordinarySource, request, out var normalReceipt).Accepted && normalReceipt is not null,
+                "同一完整核心只去掉来源限制后仍可分解，不误禁同模板普通装备");
         }
         That(seen.SetEquals([407000590, 407000595, 407000596, 407000601]), "真实四个末房领主均覆盖");
-        var service = new InventoryDisjointService(items.Items, items.Disjoint, items.GoldLimits, items.EpicPieces);
-        var position = new InventorySlot(InventoryListType.Main, 3);
-        var request = new DisjointRequest(position, -1, 0);
         foreach (var candidate in pool.Entries)
         {
             var core = DungeonDropCreation.Create(candidate.Template, 1, _ => 0, DateTimeOffset.UtcNow);

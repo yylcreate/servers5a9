@@ -257,6 +257,7 @@ internal static class EpicRoadAdmissionSessionTests
                 That(session.FormalDungeonResultFocus() is null && session.OpenFormalDungeonOtherSelection() is null,
                     "尚未清图的活动实例不能借结果菜单提前选图");
                 int expectedFreeUsed = beforeUsed + (dungeon == 400000097 ? 1 : 0);
+                InventoryItem? savedActivityGear = null;
                 if (!syntheticRoute && dungeon == 400000097)
                 {
                     That(loaded!.Monsters.Monsters.Any(monster => monster.IsBlocking) && session.MoveFormalDungeon(1, 0) is null &&
@@ -339,8 +340,8 @@ internal static class EpicRoadAdmissionSessionTests
                             else
                             {
                             That(equipment is [var gear] && gear.ResourceIdentity.Contains(EpicRoad2019SimulatedDropPolicy.Rule) &&
-                                gear.Core.Count == 1 && !gear.Core.DisjointForbidden,
-                                "合法末房领主经原死亡冻结生成一件允许分解的模拟95史诗");
+                                gear.Core.Count == 1 && gear.Core.DisjointForbidden,
+                                "合法末房领主经原死亡冻结生成一件禁止分解的模拟95史诗");
                             if (nativeTown) events.Override(ServerEventService.EpicRoadId, false);
                             var saved = repository.LoadCharacter(owner, before.Slot);
                             That(session.ObserveFormalDungeonDeath(observation, kills, growth).Outcome == DungeonRunOutcome.Duplicate &&
@@ -355,7 +356,11 @@ internal static class EpicRoadAdmissionSessionTests
                                 "同一地面模拟装备不能重复领取");
                             var received = repository.LoadCharacter(owner, before.Slot)!;
                             That(received.Inventory.Items.Count(row => row.Core.ItemId == equipment[0].Core.ItemId &&
-                                !row.Core.DisjointForbidden) == 1, "模拟装备完整持久化且没有来源禁分标记");
+                                row.Core.DisjointForbidden) == 1, "模拟装备完整持久化且保留来源禁分标记");
+                            savedActivityGear = received.Inventory.Items.Single(row => row.Core == equipment[0].Core);
+                            That(savedActivityGear.Uid > 0 && savedActivityGear.Core.DisjointForbidden &&
+                                !savedActivityGear.Core.DestructionSoulForbidden,
+                                "实际拾取的完整核心及持久UID保留，不额外附加毁装灵魂限制");
                             }
                         }
                     }
@@ -454,7 +459,17 @@ internal static class EpicRoadAdmissionSessionTests
                         if (applyRunClose && closeBeforeBoss) events.Override(ServerEventService.EpicRoadId, false);
                         foreach (var monster in room2.Monsters.Monsters.Where(m => m.IsBlocking).ToArray())
                         {
-                            room2 = session.ObserveFormalDungeonDeath(FormalDungeonSessionTests.Observation(room2, monster), kills, growth).Receipt!;
+                            var death = session.ObserveFormalDungeonDeath(FormalDungeonSessionTests.Observation(room2, monster), kills, growth);
+                            room2 = death.Receipt!;
+                            if (simulatedDrops && monster.IsBoss)
+                            {
+                                var equipment = death.Drops.Where(row => !row.IsGold &&
+                                    itemResources.Items.Get(row.Core.ItemId) is { Kind: DfoServer.GameWorld.Items.ItemKind.Equipment,
+                                        Rarity: 4, MinimumLevel: 95 }).ToArray();
+                                That(applyRunClose && closeBeforeBoss ? equipment.Length == 0 :
+                                    equipment is [{ Core.DisjointForbidden: true }],
+                                    "超星河真实死亡产物保留来源禁分，活动关闭则不追加模拟装备");
+                            }
                             if (applyRunClose && simulatedDrops && nativeTown && monster.IsBoss && !closeBeforeBoss)
                                 events.Override(ServerEventService.EpicRoadId, false);
                         }
@@ -535,6 +550,20 @@ internal static class EpicRoadAdmissionSessionTests
                     returnedCharacter.Inventory.Items.Where(item => item.Core.ItemId == 490013728).Sum(item => item.Core.Count) == ticketCount &&
                     repository.LoadAccountDungeonIncount(owner, 400000097, period) == expectedFreeUsed,
                     "活动放弃或通关菜单返回不加虚弱、不退款或重复扣费，并释放原实例");
+                if (savedActivityGear is { } savedGear)
+                {
+                    var beforeDisjoint = repository.LoadCharacter(owner, before.Slot)!;
+                    That(session.Selected!.Inventory.Find(savedGear.Position) == savedGear &&
+                        beforeDisjoint.Inventory.Find(savedGear.Position) == savedGear,
+                        "回城后会话与独立数据库保留同一实际掉落装备及完整UID/核心");
+                    var disjoint = new InventoryDisjointService(itemResources.Items, itemResources.Disjoint,
+                        itemResources.GoldLimits, itemResources.EpicPieces, clock: clock);
+                    var denied = session.DisjointEquipment(new(savedGear.Position, -1, 0), disjoint, out var deniedReceipt);
+                    That(!denied.Accepted && denied.Error == 19 && denied.Plan is null && deniedReceipt is null &&
+                        QuestCompletionRepositoryTests.Same(beforeDisjoint, session.Selected!) &&
+                        QuestCompletionRepositoryTests.Same(beforeDisjoint, repository.LoadCharacter(owner, before.Slot)),
+                        "实际掉落拾取保存后经城镇Session拒绝分解，完整装备、钱包及revision零变化");
+                }
                 passed = true;
             }
             finally
