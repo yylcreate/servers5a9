@@ -548,11 +548,13 @@ internal sealed partial class TcpPeer : IDisposable
         CardMembershipInformation = information.Body;
         PremiumInfo = information.Body;
         var next = Read();
-        while (next is { Kind: 0, Opcode: 66 })
+        while (next is { Kind: 0, Opcode: 66, Body.Length: 11 } &&
+            (next.Body[2] == 27 || BinaryPrimitives.ReadInt64LittleEndian(next.Body.AsSpan(3)) == 0))
         {
-            TestCheck.That(!initialization, "登录不能在恢复选择之前发送契约横幅更新");
-            TestCheck.That(next.Body.Length == 11 && U16(next.Body, 0) == 2 && next.Body[2] is 27 or 84 or 97 &&
-                BinaryPrimitives.ReadInt64LittleEndian(next.Body.AsSpan(3)) >= 0,
+            long remaining = next.Body.Length == 11 ? BinaryPrimitives.ReadInt64LittleEndian(next.Body.AsSpan(3)) : -1;
+            TestCheck.That(!initialization || remaining == 0, "登录不能在恢复选择之前发送有效契约横幅，已失效资格可先清除");
+            TestCheck.That(next.Body.Length == 11 && U16(next.Body, 0) == 2 && next.Body[2] is > 0 and < 128 &&
+                (remaining == 0 || next.Body[2] == 27 && remaining > 0),
                 "契约更新用本版66完整期限触发原生提示，不把1760当作效果刷新");
             next = Read();
         }
@@ -571,8 +573,8 @@ internal sealed partial class TcpPeer : IDisposable
         var updates = new List<byte>();
         while (next is { Kind: 0, Opcode: 66 })
         {
-            TestCheck.That(next.Body.Length == 11 && U16(next.Body, 0) == 2 && next.Body[2] is 84 or 97 &&
-                BinaryPrimitives.ReadInt64LittleEndian(next.Body.AsSpan(3)) >= 0,
+            TestCheck.That(next.Body.Length == 11 && U16(next.Body, 0) == 2 && next.Body[2] is > 0 and < 128 and not 27 &&
+                BinaryPrimitives.ReadInt64LittleEndian(next.Body.AsSpan(3)) > 0,
                 "契约横幅与真实期限更新均在选择集和Player之后发送");
             updates.Add(next.Body[2]);
             next = Read();
@@ -585,18 +587,18 @@ internal sealed partial class TcpPeer : IDisposable
         {
             byte type = CardMembershipInformation[1 + index * 9];
             long remaining = BinaryPrimitives.ReadInt64LittleEndian(CardMembershipInformation.AsSpan(2 + index * 9));
-            TestCheck.That(type is > 0 and < 132 && remaining >= 0 && PremiumServices.TryAdd(type, remaining),
-                "统一契约目录类型合法、无重复且期限非负");
+            TestCheck.That(type is > 0 and < 132 && remaining > 0 && PremiumServices.TryAdd(type, remaining),
+                "统一契约目录只含有效资格，类型合法、无重复且期限为正");
         }
         if (initialization)
-            TestCheck.That(updates.SequenceEqual(PremiumServices.Where(pair => pair.Key is 84 or 97 && pair.Value > 0)
-                .Select(pair => pair.Key).Order()), "每次选角恢复成长/晶体横幅，128只通过完整1760初始化，不能进入有符号66类型字段");
-        TestCheck.That(PremiumServices.ContainsKey(56) && PremiumServices.ContainsKey(58),
-            "统一契约列表包含56/58的有效期限或显式清除值，不覆盖22/27");
+            TestCheck.That(updates.SequenceEqual(PremiumServices.Keys.Where(type => type < 128 && type != 27).Order()),
+                "每次选角恢复所有可安全更新的有效契约横幅；达人沿技能路径，128以上不能进入有符号66类型字段");
+        TestCheck.That(updates.Distinct().Count() == updates.Count && updates.All(PremiumServices.ContainsKey),
+            "横幅不重复且只触发本次1760中确实持有的服务，不借其他类型带出显示");
         TestCheck.That(DevilService0.Length == 77 && DevilService0[0] == 1 && U16(DevilService0, 1) == 1 &&
             DevilService0.AsSpan(3, 2).IndexOfAnyExcept((byte)0) == -1 && DevilService0[13] <= 10 &&
             Enumerable.Range(0, 8).All(slot => DevilService0.AsSpan(5 + slot * 9, 4).IndexOfAnyExcept((byte)0) == -1) &&
-            Enumerable.Range(0, 8).Any(slot => U32(DevilService0, 9 + slot * 9) > 0) == (PremiumServices[58] > 0),
+            Enumerable.Range(0, 8).Any(slot => U32(DevilService0, 9 + slot * 9) > 0) == (PremiumServices.GetValueOrDefault((byte)58) > 0),
             "魔王八项期限独立投影，58概览与至少一项有效服务一致，黄金牌次数不超过10");
     }
     public void Barrier(Action<WirePacket>? validateNotification = null,
@@ -889,9 +891,10 @@ internal sealed partial class TcpPeer : IDisposable
     }
 
     public void CheckBlackDiamondRefresh(bool active, bool dungeon = false, bool appearanceChanged = true, bool pcRoom = false,
-        bool allowDailyReset = false)
+        bool allowDailyReset = false, bool devilExpired = false)
     {
         Send(63);
+        SendBarrier();
         var first = Read();
         if (allowDailyReset && first is { Kind: 0, Opcode: 541 })
         {
@@ -916,9 +919,26 @@ internal sealed partial class TcpPeer : IDisposable
         bool ceraFirst = first is { Kind: 0, Opcode: 53 };
         var overview = ceraFirst ? Expect(0, 1760) : first;
         TestCheck.That(overview is { Kind: 0, Opcode: 1760 } && overview.Body.Length == 1 + overview.Body[0] * 9 &&
-            Enumerable.Range(0, overview.Body[0]).Any(index => overview.Body[1 + index * 9] == 56 &&
-                (BinaryPrimitives.ReadInt64LittleEndian(overview.Body.AsSpan(2 + index * 9)) > 0) == active),
-            "黑钻刷新包含当前56有效期或明确清除值，不跳过其他通知");
+            Enumerable.Range(0, overview.Body[0]).All(index => BinaryPrimitives.ReadInt64LittleEndian(overview.Body.AsSpan(2 + index * 9)) > 0) &&
+            Enumerable.Range(0, overview.Body[0]).Any(index => overview.Body[1 + index * 9] == 56) == active,
+            "黑钻有效时1760包含正期限56，失效时移除该项，不用0秒条目假清除");
+        var cleared = new List<byte>();
+        bool updatedBlackDiamond = false;
+        var next = Read();
+        while (next is { Kind: 0, Opcode: 66 })
+        {
+            long seconds = next.Body.Length == 11 ? BinaryPrimitives.ReadInt64LittleEndian(next.Body.AsSpan(3)) : -1;
+            TestCheck.That(next.Body.Length == 11 && U16(next.Body, 0) == 2 && next.Body[2] is 56 or 58 &&
+                (next.Body[2] == 56 ? seconds >= 0 && (seconds > 0) == active && !updatedBlackDiamond : seconds == 0) &&
+                !cleared.Contains(next.Body[2]),
+                "56有效时实际刷新横幅，失效时原生66清除；58仅在真实到期时撤销且不重复");
+            if (next.Body[2] == 56) updatedBlackDiamond = true;
+            if (seconds == 0) cleared.Add(next.Body[2]);
+            next = Read();
+        }
+        pushedBack = next;
+        TestCheck.That(updatedBlackDiamond, "黑钻资格变更必须实际收到56的66通知，不能仅靠1760或Actor代替横幅触发");
+        TestCheck.That(!devilExpired || cleared.Contains(58), "曾有效的魔王到期必须收到58的66清除，不在1760中伪造零期限");
         if (appearanceChanged)
         {
             AssertBlackDiamondActor(Expect(0, 2).Body, active, dungeon, pcRoom);
@@ -928,7 +948,7 @@ internal sealed partial class TcpPeer : IDisposable
         }
         // 屏障ACK不表示命令尾部已完成；GM或时钟变化也可能由上一请求尾部发现。
         if (!ceraFirst) Expect(0, 53);
-        Barrier();
+        Expect(1, 1347, [1]);
     }
     public void CheckPcRoomRefresh(bool enabled, bool blackDiamond, bool dungeon = false, bool appearanceChanged = true)
     {
@@ -971,8 +991,10 @@ internal sealed partial class TcpPeer : IDisposable
             TestCheck.That(premium.Length == 1 + premium[0] * 9, "网吧资格更新保留完整u8/u8/i64会员表");
             var entries = Enumerable.Range(0, premium[0]).ToDictionary(index => premium[1 + index * 9],
                 index => BinaryPrimitives.ReadInt64LittleEndian(premium.AsSpan(2 + index * 9)));
-            TestCheck.That(entries.TryGetValue(128, out long seconds) && (enabled ? seconds > 0 : seconds == 0),
-                "开启经1760初始化128，副本内关闭只同步期限且等待安全返城重选");
+            TestCheck.That(entries.Values.All(seconds => seconds > 0) && (enabled
+                ? entries.TryGetValue(128, out long seconds) && seconds > 0
+                : !entries.ContainsKey(128)),
+                "开启经1760初始化128，副本内关闭不发假清除条目，仍等待安全返城重选");
             if (appearanceChanged)
             {
                 var actors = notices.Where(packet => packet.Opcode == 2).ToArray();

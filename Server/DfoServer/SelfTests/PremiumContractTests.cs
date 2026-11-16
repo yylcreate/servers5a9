@@ -78,8 +78,7 @@ internal static class PremiumContractTests
             { Contracts = projectionWallet.PremiumContracts.Add(type, 1010) }, DateTimeOffset.FromUnixTimeSeconds(1000)),
                 [3, 27, 10, 0, 0, 0, 0, 0, 0, 0, 58, 10, 0, 0, 0, 0, 0, 0, 0, 131, 1, 0, 0, 0, 0, 0, 0, 0],
                 "八项魔王内部账本分别映射为58概览，1760不发送内部类型且保留其他契约");
-            Reject<InvalidDataException>(() => PremiumPackets.SelectEntries(AccountWallet.Empty,
-                DateTimeOffset.FromUnixTimeSeconds(1000), [type]), "内部账本键不能作为客户端清除类型");
+            Reject<InvalidDataException>(() => PremiumPackets.Updated(type, 0, 1000), "内部账本键不能作为客户端清除类型");
         }
         var mixedDevil = projectionWallet with
         { Contracts = projectionWallet.PremiumContracts.Add(58, 1020).Add(580, 1010).Add(587, 1030) };
@@ -94,8 +93,12 @@ internal static class PremiumContractTests
         { Contracts = projectionWallet.PremiumContracts.Clear().Add(58, 999).Add(580, 999).Add(587, 1000) },
             DateTimeOffset.FromUnixTimeSeconds(1000)), [0], "已到期及恰好到期的魔王服务不保留活动概览");
         Bytes(PremiumPackets.SelectEntries(AccountWallet.Empty with
-        { Contracts = projectionWallet.PremiumContracts.Clear().Add(587, 1000) }, DateTimeOffset.FromUnixTimeSeconds(1000), [58]),
-            [1, 58, 0, 0, 0, 0, 0, 0, 0, 0], "到期清除仍只发送合法58零期限");
+        { Contracts = projectionWallet.PremiumContracts.Clear().Add(587, 1000) }, DateTimeOffset.FromUnixTimeSeconds(1000)),
+            [0], "到期魔王概览不进入1760，避免客户端置启用位并显示37/38横幅");
+        Bytes(PremiumPackets.SelectEntries(AccountWallet.Empty.SetContractExpiry(84, 1060), DateTimeOffset.FromUnixTimeSeconds(1000)),
+            [1, 84, 60, 0, 0, 0, 0, 0, 0, 0], "成长资格只投影84及剩余秒，由客户端选择35/36贴图，不附加58");
+        Bytes(PremiumPackets.Updated(58, 0, 1000), [2, 0, 58, 0, 0, 0, 0, 0, 0, 0, 0],
+            "已发布魔王资格以66/type2零期限撤销，不通过1760假清除");
 
         var position = new InventorySlot(InventoryListType.Main, 65);
         var request = new ConsumableUseRequest(position, 0, 43, 0);
