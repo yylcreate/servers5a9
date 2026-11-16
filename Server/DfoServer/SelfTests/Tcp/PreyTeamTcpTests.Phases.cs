@@ -231,6 +231,14 @@ internal static partial class PreyTeamTcpTests
         var restored = Symbols(packets[0].Skip(retryStart).Last(row => row is { Kind: 0, Opcode: 583 }).Body);
         That(reloaded.Any(row => row is { Kind: 0, Opcode: 30 }) && restored[roomHp] == reducedHp && restored[worldHp] == reducedHp,
             "本体再次挑战按上次虚弱到期的世界HP恢复房内HP，不重置为满血");
+        That(restored[departure] == 320, "支援选图在本体停靠窗口准备，左侧没有当前站自然入场");
+        Board(fixture, peers[1], towns, 4);
+        int supportSelectionStart = packets[1].Count;
+        string supportAttempt = fixture.Snapshot("SELECT last_attempt FROM character_dungeon_state WHERE character_id=$p0", peers[1].Id);
+        peers[1].Send(15, Build(writer => writer.Write((uint)support[0])));
+        var supportSelection = Read(peers[1], "support member selecting before dungeon timeout");
+        AntonTcpProbe.Note(reports[1], supportSelection);
+        Ack(supportSelection, 15, [1], "支援成员在左侧只选图不入图，末阶段自动退场覆盖无Run的选图状态");
         int dungeonSeconds = catalog.Find(boss)!.LimitTimeSeconds!.Value;
         int timeoutStart = packets[0].Count;
         clock.Advance(dungeonSeconds - 1);
@@ -259,11 +267,11 @@ internal static partial class PreyTeamTcpTests
         var deadlineRetry = Read(peers[0], "second phase boss retry after dungeon timeout");
         AntonTcpProbe.Note(reports[0], deadlineRetry);
         Ack(deadlineRetry, 37, [1], "单图失败及成员重试期限结束后可正常再次加载原本体");
-        Board(fixture, peers[1], towns, 4);
-        peers[1].Send(15, Build(writer => writer.Write((uint)support[0])));
-        var supportSelection = Read(peers[1], "support member selecting at final clear");
-        AntonTcpProbe.Note(reports[1], supportSelection);
-        Ack(supportSelection, 15, [1], "支援成员在左侧只选图不入图，末阶段自动退场覆盖无Run的选图状态");
+        AntonTcpProbe.Note(reports[1], Read(peers[1], "support member still selecting at final clear"));
+        That(Position(fixture, peers[1]) is { Town: 59, Area: 4 } &&
+            supportAttempt == fixture.Snapshot("SELECT last_attempt FROM character_dungeon_state WHERE character_id=$p0", peers[1].Id) &&
+            packets[1].Skip(supportSelectionStart).All(row => row is not { Kind: 0, Opcode: 24 or 28 or 29 }),
+            "本体超时及重试后，支援保持左侧无Run选图，不曾安装副本或退回城镇");
         int[] completionStarts = packets.Select(rows => rows.Count).ToArray();
         FinishLoadedDungeon(peers[0], catalog, boss, info, map, reports[0],
             beforeBossClear: () => ReportBossHp(5000), leave: false);
