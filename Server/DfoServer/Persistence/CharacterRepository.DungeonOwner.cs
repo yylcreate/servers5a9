@@ -326,8 +326,8 @@ internal sealed partial class CharacterRepository : IPartyDungeonStore
             Validate(tx);
             var result = reservations.Select(r =>
             {
-                var character = r.Position != r.Expected.Position || r.Inventory is not null
-                    ? SaveInTransaction(db,tx,r.Owner,r.Expected,r.Position,r.Expected.Return,r.Inventory) : r.Expected;
+                var character = r.Position != r.Expected.Position || r.ReturnPosition is { } back && back != r.Expected.Return || r.Inventory is not null
+                    ? SaveInTransaction(db,tx,r.Owner,r.Expected,r.Position,r.ReturnPosition ?? r.Expected.Return,r.Inventory) : r.Expected;
                 return r.Hope is { } hope
                     ? ClearOperationHopeAcceptancesInTransaction(db,tx,r.Owner,character,hope.Catalog,[hope.Acceptance]) : character;
             }).ToArray();

@@ -29,11 +29,14 @@ internal sealed partial class CharacterHandler
         if (!CharacterRequests.TryOtherPlayer(request.Body, out ushort target)) return CommandResult.Unhandled;
         var source = context.Session.OnlineCharacter();
         long epoch = context.Session.SelectionEpoch;
-        if (source is not { Ready: true } || online is null) return CommandResult.Handled;
-        var other = online.PublicCharacter(target);
+        if (source is not { Ready: true }) return CommandResult.Handled;
+        var supportScene = context.SupportPartyScene;
+        var support = supportScene is null ? null : context.Session.PublicAccountSupport(supportScene.Receipt, target);
+        var other = support ?? online?.PublicCharacter(target);
         if (other is null) return CommandResult.Handled;
         bool Current() => context.Session.Ready && context.Session.SelectionEpoch == epoch &&
-            context.Session.Selected?.Id == source.CharacterId && other.IsUnchanged();
+            context.Session.Selected?.Id == source.CharacterId && other.IsUnchanged() &&
+            (support is null || ReferenceEquals(context.SupportPartyScene, supportScene));
         await projection.OtherPlayerAsync(context, other, Current);
         return CommandResult.Handled;
     }

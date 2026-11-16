@@ -78,6 +78,8 @@ internal static partial class SinglePlayerDungeonRunTests
             route with { Rooms = [first, duplicated, BossPlan(boss, 20)] }, authority, out _, out _),
             "相同MAP编号的非起始格不能通过注入第二组支援兵的复验");
         var run = created!;
+        That(run.LivingPublishedCompanions().IsEmpty && run.PartyCompanions().SequenceEqual(first.Monsters),
+            "首次29之前队伍显示可绑定当前计划，仍不伪造已加载事实");
         run.CompleteLoading(run.Snapshot.Identity, Guid.NewGuid());
         That(run.Move(run.Snapshot.Identity, Guid.NewGuid(), reused.Position).Outcome == DungeonRunOutcome.Accepted,
             "起始房间的友方支援兵不阻挡正常过门");
@@ -85,6 +87,7 @@ internal static partial class SinglePlayerDungeonRunTests
         That(run.CurrentMonsterPlan.Monsters.Count == 0 && first.Monsters.All(actor =>
             run.PublishedFriendlyActor(actor.ObjectKey) == actor),
             "过门不创建同模板第二组支援兵，原演员对象key仍属于本次实例");
+        That(run.PartyCompanions().SequenceEqual(first.Monsters), "过房队伍显示继续绑定原支援演员");
         That(run.Move(run.Snapshot.Identity, Guid.NewGuid(), start.Position).Outcome == DungeonRunOutcome.Accepted &&
             run.Snapshot.MapPayload == DungeonMapPayload.Cached,
             "回访起始房间使用缓存，不重发支援兵生成列表");
@@ -103,11 +106,14 @@ internal static partial class SinglePlayerDungeonRunTests
         That(next!.CurrentMonsterPlan.Monsters.Count == 0 && carried.All(actor =>
             next.PublishedFriendlyActor(actor.ObjectKey) == actor),
             "新START_MAP没有第二组支援兵，服务端仍按原key和完整模板认领演员");
+        That(next.PartyCompanions().SequenceEqual(carried), "助手继承在首次加载前恢复同一份支援名册");
         next.CompleteLoading(next.Snapshot.Identity, Guid.NewGuid());
         That(next.Move(run.Snapshot.Identity, Guid.NewGuid(), reused.Position).Outcome == DungeonRunOutcome.Rejected,
             "继承演员不复用旧副本实例的操作身份");
         var retired = carried[0];
         next.RetireNonCombatObject(retired.ObjectKey);
+        That(next.PartyCompanions().All(actor => actor.ObjectKey != retired.ObjectKey),
+            "已退场演员不保留可点击的支援队伍条目");
         That(next.LivingPublishedCompanions().Length == 2 &&
             !next.HasLivingFriendlyActor(retired.MonsterId, next.Snapshot) && run.LivingPublishedCompanions().Length == 3,
             "本轮退场只更新新实例墓碑，下一轮排除退场支援兵，不修改旧实例冻结状态");

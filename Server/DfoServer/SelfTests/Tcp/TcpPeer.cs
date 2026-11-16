@@ -48,6 +48,7 @@ internal sealed partial class TcpPeer : IDisposable
     public byte[] Roster { get; private set; } = [];
     public byte[] LoginEndpoint { get; private set; } = [];
     public WirePacket[] InitialAccountMaterialLists { get; private set; } = [];
+    public byte[] StrongwayEventState { get; private set; } = [];
     public byte[] StrongwayHistory { get; private set; } = [];
     public byte[] StrongwayAccountRewards { get; private set; } = [];
     public byte[] StrongwayNpcDisplay { get; private set; } = [];
@@ -196,6 +197,8 @@ internal sealed partial class TcpPeer : IDisposable
             digest ??= account == "10000" ? "e10adc3949ba59abbe56e057f20f883e" : NativeLoginWire.Digest;
             peer.Send(1, NativeLoginWire.Login(account, digest));
             peer.LoginEndpoint = peer.Expect(1, 1).Body;
+            peer.PrivilegeSelectionRoster = peer.Expect(0, 1643).Body;
+            TestCheck.That(peer.PrivilegeSelectionRoster.Length == 496, "首次登录在角色名册创建前安装完整礼遇购买状态");
             peer.Roster = peer.Expect(0, 2).Body;
             return peer;
         }
@@ -346,6 +349,13 @@ internal sealed partial class TcpPeer : IDisposable
         return packet;
     }
 
+    void ReadStrongwayEvent(WirePacket packet)
+    {
+        TestCheck.That(packet.Body.Length == 21 && packet.Body[0] == 5, "强者活动完整五档行宽");
+        for (int id = 0; id < 5; id++)
+            TestCheck.That(packet.Body[1 + id * 4] == id && packet.Body[2 + id * 4] <= 1, "强者活动槽位顺序与已领标记合法");
+        StrongwayEventState = packet.Body;
+    }
     public WirePacket Expect(byte kind, ushort opcode, byte[]? body = null)
     {
         var packet = Read();
@@ -824,6 +834,44 @@ internal sealed partial class TcpPeer : IDisposable
             case 833:
                 CheckParticularHellUsage(packet.Body);
                 break;
+            case 1304:
+            {
+                // 周切复用活动维护入口；预期从当前角色账号的原始账本独立计算，不调用生产Builder。
+                var at = fixture!.UtcNow;
+                var day = at.ToOffset(TimeSpan.FromHours(8)).AddHours(-6).Date;
+                var wednesday = day.AddDays(-((int)day.DayOfWeek - (int)DayOfWeek.Wednesday + 7) % 7);
+                int week = wednesday.Year * 10000 + wednesday.Month * 100 + wednesday.Day;
+                var account = fixture.Query("SELECT account FROM characters WHERE id=$p0", Id).Single()[0];
+                var clears = fixture.Query("""
+                    SELECT c.week,c.instance_id,s.mode,s.elapsed_ms FROM character_strongway2019_completions c
+                    JOIN character_strongway2019_statistics s
+                      ON s.account=c.account AND s.character_id=c.character_id AND s.instance_id=c.instance_id
+                    WHERE c.account=$p0 AND c.created_at<=$p1 AND s.elapsed_ms IS NOT NULL
+                    """, account, at.ToUnixTimeSeconds());
+                int CountClears(int mode, bool currentWeek = false, bool timed = false) => clears
+                    .Where(row => Convert.ToInt32(row[2]) == mode && (!currentWeek || Convert.ToInt32(row[0]) == week) &&
+                        (!timed || Convert.ToInt64(row[3]) <= 420000))
+                    .Select(row => row[1]).Distinct().Count();
+                int simple = CountClears(0, currentWeek: true);
+                int[] progress = [simple, simple, CountClears(2), CountClears(3), CountClears(3, timed: true)];
+                int[] goals = [1, 3, 5, 5, 1];
+                var claims = fixture.Query("SELECT spec_id,period FROM account_strongway2019_event_claims WHERE account=$p0", account);
+                byte[] expected = Build(writer =>
+                {
+                    writer.Write((byte)5);
+                    for (byte id = 0; id < 5; id++)
+                    {
+                        bool claimed = claims.Any(row => Convert.ToInt32(row[0]) == id &&
+                            Convert.ToInt32(row[1]) == (id < 2 ? week : 0));
+                        writer.Write(id);
+                        writer.Write(claimed ? (byte)1 : (byte)0);
+                        writer.Write(checked((ushort)Math.Min(progress[id], goals[id])));
+                    }
+                });
+                TestCheck.Bytes(packet.Body, expected, "在线周切1304完整五档、已领及进度对应当前账号与周期账本");
+                ReadStrongwayEvent(packet);
+                break;
+            }
             case 1536:
                 TestCheck.That(packet.Body.Length == 5 && packet.Body[2] <= 6 && packet.Body[3] == 0 && packet.Body[4] == 0,
                     "在线强袭信息保持完整五字节");
@@ -1374,6 +1422,8 @@ internal sealed partial class TcpPeer : IDisposable
         }
         foreach (var notice in expected.Skip(afterCargo))
         {
+            if (notice == ((byte)0, (ushort)22))
+                ReadStrongwayEvent(Expect(0, 1304));
             if (notice == ((byte)0, (ushort)22) && LoginEndpoint.Length > 3 && LoginEndpoint[3] == 55)
             {
                 StrongwayHistory = Expect(0, 1491, strongwayHistory ?? new byte[16]).Body;

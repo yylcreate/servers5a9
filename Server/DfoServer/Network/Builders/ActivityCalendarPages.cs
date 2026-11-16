@@ -22,7 +22,7 @@ internal static class ActivityCalendarPages
                 2484 => ("95jp privilege service/0/0", "查看礼遇资格、每日奖励与累计登录奖励。"),
                 64 => ("design popup window/2/0", "通关后购买黄金卡牌，可获得双份物品奖励。"),
                 266 => ("design popup window/2/0", "打开商城的积分商城页，按商品价格兑换奖励。"),
-                312 => ("design popup window/2/0", "前往强者之路活动NPC，进入活动地下城挑战。"),
+                312 => ("agit war spec event/0/0", "完成五档强者之路任务，领取简单、英雄及匹配奖励礼盒。"),
                 2037 => ("design popup window/2/0", "开启赛丽亚幸运盒累计幸运值，达到阶段可获得双倍奖励。"),
                 2395 => ("design popup window/2/0", "前往魔界营地的红尾乔纳森，使用时空石商店。"),
                 2514 => ("design popup window/2/0", "50级并完成前置任务后，在赛丽亚旅馆寻找神秘猫咪与巴斯泰托。"),

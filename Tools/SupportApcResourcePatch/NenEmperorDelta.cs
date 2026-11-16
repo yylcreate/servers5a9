@@ -6,11 +6,12 @@ using static TemplateDelta;
 internal static class NenEmperorDelta
 {
     internal const int BaseId = 36900;
+    internal const float InitialDamageRate = 2.5f, DamageRate = 25f;
     const string DirectoryPath = "aicharacter/support/nenemperor/";
     const string ProfilePath = "etc/support_companion_profiles.etc";
-    static readonly TemplateDefinition Definition = new(BaseId, "高调的木木",
+    internal static readonly TemplateDefinition Definition = new(BaseId, "高调的木木",
         "aicharacter/atfighter/grief_nenmaster1/grief_nenmaster.aic", DirectoryPath + "nenemperor.aic", "atfighter", 1,
-        [36,40,79,243,67,239,240,120,117,90,16,15,112,111,241], [114,242,78]);
+        [36,40,79,243,67,239,240,120,117,90,16,15,112,111,241,42], [114,242,78]);
 
     internal static void Write(PvfArchive source, string sourcePath, string outfitsPath, string eligibilityPath, string output)
     {
@@ -52,11 +53,12 @@ internal static class NenEmperorDelta
             Drop(source, template, tag);
         foreach (string tag in new[] { "USE FSM AI", "team status rate", "speech on situation", "limit passiveobject" })
             Drop(source, template, tag);
+        RestoreNativeCooldown(source, template);
         Set(source, template, "think term", ScriptToken.Int(200));
         Set(source, template, "vision", ScriptToken.Int(0));
         Set(source, template, "warlike", ScriptToken.Int(100));
-        // 强度只在新专用模板落点调节；2.5为首版输出系数，20%须以完整实战有效伤害校准。
-        Set(source, template, "attack damage rate", ScriptToken.Float(2.5f));
+        // 仅专用念皇模板增强为首版伤害的十倍，不修改共享技能或冷却。
+        Set(source, template, "attack damage rate", ScriptToken.Float(DamageRate));
         var combat = new List<ScriptToken>();
         var originalWear = Section(source, light, "equipment");
         if (originalWear.Count % 3 != 0 || originalWear.Any(t => t.Kind != 0)) throw new InvalidDataException("Malformed donor equipment");
@@ -140,7 +142,7 @@ internal static class NenEmperorDelta
             base_id = BaseId, templates = report, skills = skillEvidence, dependencies,
             map_approval_source = eligibility.RootElement.GetProperty("pvf").GetString(),
             map_approval_reused_paths = Path.GetFullPath(eligibilityPath), maps = mapEvidence, skipped,
-            attack_damage_rate = 2.5f, damage_share_target = .20, runtime_gameplay = "pending"
+            attack_damage_rate = DamageRate, damage_share_target = .20, runtime_gameplay = "pending"
         }, options));
         Console.WriteLine($"NEN_EMPEROR_DELTA templates={sets.Length + 1} completeSets={sets.Length} skills={skills.Count} maps={mapEvidence.Count} resources={entries.Count}; source read-only; gameplay pending");
 
@@ -195,5 +197,80 @@ internal static class NenEmperorDelta
                     throw new InvalidDataException("Avatar item is not rare: " + path);
             }
         }
+    }
+
+    // NPC供体带无冷却标记及旧命名KEY的覆盖表，不能随专用支援模板继承。
+    internal static void RestoreNativeCooldown(PvfArchive source, List<ScriptToken> tokens)
+    {
+        Drop(source, tokens, "no cooltime");
+        Drop(source, tokens, "key cooltime");
+    }
+
+    internal static void WriteRepair(PvfArchive source, string output, bool boostDamage = false)
+    {
+        if (Directory.Exists(output) || File.Exists(output)) throw new IOException("Output already exists: " + output);
+        var registry = Read(source, "aicharacter/aicharacter.lst");
+        if (registry.Count % 2 != 0) throw new InvalidDataException("Malformed AIC registry");
+        var paths = Enumerable.Range(0, registry.Count / 2).ToDictionary(i => registry[2 * i].Value,
+            i => PvfArchive.NormalizePath("aicharacter/" + registry[2 * i + 1].Text));
+        var profiles = new PvfTokenDocument(source.ReadTokens(ProfilePath), source.ResolveString);
+        if (!profiles.Diagnostics.IsEmpty || profiles.Sections.Where(row => row.Name == "profile").Any(row =>
+            !row.IsBlock || row.Values.Length != 4 || row.Values[0].Type != 0 || row.Values[2].Type != 0))
+            throw new InvalidDataException("Malformed support profiles");
+        var ids = profiles.Sections.Where(row => row.Name == "profile" && row.Values[0].Value == BaseId)
+            .Select(row => row.Values[2].Value).Order().ToArray();
+        if (!ids.SequenceEqual(Enumerable.Range(BaseId + 1, 25))) throw new InvalidDataException("Expected the registered 25 complete male support variants");
+        var entries = new List<object>();
+        var audit = new List<object>();
+        foreach (int id in ids.Prepend(BaseId))
+        {
+            if (!paths.TryGetValue(id, out string? path) || !path.StartsWith(DirectoryPath, StringComparison.Ordinal))
+                throw new InvalidDataException("Unexpected male support path: " + id);
+            var tokens = Read(source, path);
+            var minimum = Section(source, tokens, "minimum info");
+            if (minimum.Count < 6 || minimum[1].Value != 7 || minimum[2].Value != 1 || minimum[5].Value != 95)
+                throw new InvalidDataException("Male support identity changed: " + id);
+            bool noCooldown = tokens.Any(t => t.Kind == 3 && t.Text == "[no cooltime]");
+            bool oldKeyCooldown = tokens.Any(t => t.Kind == 3 && t.Text == "[key cooltime]");
+            float beforeRate = 0;
+            bool changed;
+            if (boostDamage)
+            {
+                if (noCooldown || oldKeyCooldown) throw new InvalidDataException("Native cooldown repair must precede damage boost: " + id);
+                var rate = Section(source, tokens, "attack damage rate");
+                if (rate.Count != 1 || rate[0].Kind != 2 ||
+                    rate[0].Value != BitConverter.SingleToInt32Bits(InitialDamageRate) &&
+                    rate[0].Value != BitConverter.SingleToInt32Bits(DamageRate))
+                    throw new InvalidDataException("Unexpected male support damage rate: " + id);
+                beforeRate = BitConverter.Int32BitsToSingle(rate[0].Value);
+                changed = beforeRate != DamageRate;
+                Set(source, tokens, "attack damage rate", ScriptToken.Float(DamageRate));
+            }
+            else
+            {
+                RestoreNativeCooldown(source, tokens);
+                changed = noCooldown || oldKeyCooldown;
+            }
+            if (changed)
+                entries.Add(new { path, data_type = 1, append = false,
+                    expected_before_sha256 = MapMigration.Hash(source.ReadRaw(path)), tokens });
+            audit.Add(new { id, path, removed_no_cooltime = !boostDamage && noCooldown,
+                removed_old_key_cooltime = !boostDamage && oldKeyCooldown,
+                before_damage_rate = beforeRate, target_damage_rate = boostDamage ? DamageRate : 0 });
+        }
+        var peerIds = profiles.Sections.Where(row => row.Name == "profile" && row.Values[0].Value != BaseId)
+            .Select(row => row.Values[2].Value).Concat(TemplateDelta.Definitions.Select(d => d.Id)).Distinct().Order();
+        var peers = peerIds.Select(id =>
+        {
+            string path = paths[id];
+            var tokens = Read(source, path);
+            return new { id, path, no_cooltime = tokens.Any(t => t.Kind == 3 && t.Text == "[no cooltime]") };
+        }).ToArray();
+        Directory.CreateDirectory(output);
+        var options = new JsonSerializerOptions { WriteIndented = true };
+        File.WriteAllText(Path.Combine(output, "delta.json"), JsonSerializer.Serialize(new { schema = "support-profile-delta-v1", entries }, options));
+        File.WriteAllText(Path.Combine(output, boostDamage ? "damage-report.json" : "cooldown-report.json"), JsonSerializer.Serialize(new { templates = audit, peers,
+            resources = entries.Count, native_skill_cooldowns_preserved = true, whole_pvf_hash_computed = false }, options));
+        Console.WriteLine($"NEN_{(boostDamage ? "DAMAGE_BOOST" : "COOLDOWN_REPAIR")} templates={audit.Count} changed={entries.Count} peers={peers.Length} peerNoCooldown={peers.Count(p => p.no_cooltime)}; source read-only");
     }
 }

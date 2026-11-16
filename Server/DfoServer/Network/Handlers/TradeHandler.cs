@@ -57,6 +57,9 @@ internal sealed class TradeHandler(TradeRegistry trades, OnlineSessionDirectory 
             return CommandResult.Handled;
         }
         Deliver(view.Other(participant), NotiPacketType.STATE_ITEMTRADE, TradePackets.State(participant.CharacterId, state));
+        // 确认成功的 ACK 不更新本人的交易状态，须在成交前同步同一确认者。
+        if (state == 1)
+            Deliver(participant, NotiPacketType.STATE_ITEMTRADE, TradePackets.State(participant.CharacterId, state));
         if (both)
         {
             Deliver(view.First, NotiPacketType.ITEMTRADE_REG_ITEM_FINISH, TradePackets.RegisterFinished());

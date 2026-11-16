@@ -53,6 +53,8 @@ internal static partial class DevelopmentGm
         try
         {
             request.Validate();
+            if (request.Action == DevelopmentAction.AccountSupport)
+                return AccountSupport(repository, owners, find(request.Account), request, debugSettings);
             if (request.Action == DevelopmentAction.Adventure) return Adventure(repository, owners, find, request);
             if (request.Action is DevelopmentAction.LuckyProfession or DevelopmentAction.ReturningAdventurer)
                 return SetAdventurerBenefit(repository, owners, find, request, debugSettings);

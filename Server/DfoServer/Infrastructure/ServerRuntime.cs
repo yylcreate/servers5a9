@@ -169,6 +169,7 @@ internal static class ServerRuntime
         accounts.EnsureDevelopmentAccount();
         // 网吧身份默认关闭：仅当数据目录 pc-room.json 显式配置 {"enabled":true} 时默认开启；GM 的 pc-room on/off 只改当前进程（不落盘）。
         var supportStore = new Game.Settings.SupportCompanionStore(options.DataDirectory);
+        var accountSupportStore = new AccountSupportSelectionStore(options.DataDirectory);
         var fatigueStore = new AccountFatigueStore(options.DataDirectory);
         var adventurerStore = new AdventurerBenefitStore(options.DataDirectory);
         var adventurerBenefits = new Game.Events.AdventurerBenefitService(new GameWorld.Events.AdventurerBenefitCatalog(pvf),
@@ -183,7 +184,8 @@ internal static class ServerRuntime
         repository.ConfigureReturningAdventurers(returningCatalog, adventurerBenefits, returningAntiEvil.Compute, clock);
         var debugSettings = new GameDebugSettings(supportStore.Read(), supportStore.Write,
             fatigueStore.Read(), fatigueStore.Write) { PremiumPcRoom = PremiumPcRoomDefault(options.DataDirectory),
-            SupportProfiles = GameWorld.Dungeons.SupportCompanionCatalog.Load(pvf), AdventurerBenefits = adventurerBenefits };
+            SupportProfiles = GameWorld.Dungeons.SupportCompanionCatalog.Load(pvf), AdventurerBenefits = adventurerBenefits,
+            AccountSupports = new(accountSupportStore.Read(), accountSupportStore.Write) };
         debugSettings.ReturningAdventurers = new Game.Events.ReturningAdventurerService(repository, returningCatalog, adventurerBenefits,
             itemResources.Items, itemResources.GoldLimits, itemResources.EpicPieces, debugSettings, clock);
         var monsterBattleLevels = new DungeonBattleLevelConfiguration(options.DataDirectory);
@@ -638,6 +640,7 @@ internal static class ServerRuntime
         Strongway2019Catalog? strongwayCatalog = null;
         Strongway2019MatchingService? strongwayMatching = null;
         Strongway2019Projection? strongwayProjection = null;
+        var strongwayEvent = new Game.Strongway2019.Strongway2019EventService(repository, itemResources.Items, debugSettings, clock);
         Strongway2019Handler? strongwayHandler = null;
         Func<Game.Characters.Character, int>? strongwayAntiEvil = null;
         Game.Dungeons.PartyDungeonService? partyDungeons = null;
@@ -797,7 +800,7 @@ internal static class ServerRuntime
             strongwayAntiEvil = new Game.Characters.CharacterAntiEvil(itemResources.Items, new(pvf),
                 itemResources.RecoveryConsumables, clock, itemResources.Contracts, sets: new(pvf)).Compute;
             strongwayMatching = new(parties, strongwayCatalog, clock, serverEvents: events, completionRecovery: true);
-            var strongwayProfiles = new Strongway2019ProfileProjection(repository, strongwayCatalog.DungeonStartDelay, repository);
+            var strongwayProfiles = new Strongway2019ProfileProjection(repository, strongwayCatalog.DungeonStartDelay, repository, strongwayEvent);
             projection.Strongway2019Profile = strongwayProfiles;
             var strongwayRewards = new Strongway2019RewardProjection(itemResources.Items, repository, log, strongwayProfiles, online);
             strongwayProjection = new(strongwayRewards, strongwayMatching, clock, strongwayCatalog);
@@ -1131,12 +1134,13 @@ internal static class ServerRuntime
         if (dailyAttendance is not null) new DailyAttendanceHandler(log).Register(commands);
         new ReturningAdventurerHandler(inventoryProjection, log).Register(commands);
         if (weeklyAttendance is not null) new WeeklyAttendanceHandler().Register(commands);
+        new Strongway2019EventHandler(strongwayEvent).Register(commands);
         if (monsterMockBattle is not null) new MonsterMockBattleHandler(log).Register(commands);
         commands.Seal();
         log.Write("startup", new { Stage = "Command registration", State = "complete", Commands = commands.Count });
         var login = new LoginHandler(options, owners, accounts, channels, log);
         var native = new NativeChannel(options, online, log, new NpcFavorAppearanceService(npcFavor));
-        var game = new GameProtocolHandler(options, login, commands, repository, towns, online, projection, log, createActivity, mailboxProjection, quests, debugSettings, adventureProjection,questEffects,itemResources.Contracts,stats,inventoryProjection,clock,guildProjection,passiveDrops,devil,creatures,creatureProjection,questStages,itemResources.Boosters,native,itemResources.Items,itemResources.GoldLimits,itemResources.EpicPieces,experienceBonuses,weaponSkinProjection,expertStores,presence,incounts: incounts,levels: levelProjection,social: social,parties: parties,operationHope: operationHope,prepareDungeon: dungeon is DungeonHandler formal ? formal.PreparePartyContext : null,guildManagement: guildManagementProjection,guildInvitations: guildInvitations,guildCargo: guildCargoProjection,guildEconomy: guildEconomyProjection,guildTeleport: guildTeleportHandler,guildTeleportService: guildTeleportService,guildNpcs: guildNpcProjection,enableLukeRaidStart: lukeStart is not null,arena: arena,guildDungeons: guildDungeons,pvpRatings: pvpRatings,tagEvildomRun: tagEvildomRun,imperialArena: imperialArenaProjection, monsterBattleLevels: monsterBattleLevels.Settings, monsterAi: monsterAi.Settings, itemCycles: serverItemCycles,lukeRejoin: lukeRejoin,guildNpcBenefits: guildNpcBenefitService, trade: tradeHandler, pvpMissions: pvpMissions, missionBook: pvpMissionBook, serverEvents: events, promotionStore: repository, settingsProjection: settingsProjection, consumables: itemResources.RecoveryConsumables, springTreasure: springTreasure, strongway2019: strongwayCatalog, strongway2019AntiEvil: strongwayAntiEvil, strongwayMatching: strongwayMatching, strongwayProjection: strongwayProjection, pcRoom: itemResources.PcRoom, pcRoomTimePoint: pcRoomTimePoint, riftNamedEpics: riftNamedEpics, endlessAdventure: endlessAdventure, dailyAttendance: dailyAttendance, weeklyAttendance: weeklyAttendance, monsterMockBattle: monsterMockBattle, epicPieceBonuses: itemResources.EpicPieceBonusDrops, dropControl: dropControl.Settings);
+        var game = new GameProtocolHandler(options, login, commands, repository, towns, online, projection, log, createActivity, mailboxProjection, quests, debugSettings, adventureProjection,questEffects,itemResources.Contracts,stats,inventoryProjection,clock,guildProjection,passiveDrops,devil,creatures,creatureProjection,questStages,itemResources.Boosters,native,itemResources.Items,itemResources.GoldLimits,itemResources.EpicPieces,experienceBonuses,weaponSkinProjection,expertStores,presence,incounts: incounts,levels: levelProjection,social: social,parties: parties,operationHope: operationHope,prepareDungeon: dungeon is DungeonHandler formal ? formal.PreparePartyContext : null,guildManagement: guildManagementProjection,guildInvitations: guildInvitations,guildCargo: guildCargoProjection,guildEconomy: guildEconomyProjection,guildTeleport: guildTeleportHandler,guildTeleportService: guildTeleportService,guildNpcs: guildNpcProjection,enableLukeRaidStart: lukeStart is not null,arena: arena,guildDungeons: guildDungeons,pvpRatings: pvpRatings,tagEvildomRun: tagEvildomRun,imperialArena: imperialArenaProjection, monsterBattleLevels: monsterBattleLevels.Settings, monsterAi: monsterAi.Settings, itemCycles: serverItemCycles,lukeRejoin: lukeRejoin,guildNpcBenefits: guildNpcBenefitService, trade: tradeHandler, pvpMissions: pvpMissions, missionBook: pvpMissionBook, serverEvents: events, promotionStore: repository, settingsProjection: settingsProjection, consumables: itemResources.RecoveryConsumables, springTreasure: springTreasure, strongway2019: strongwayCatalog, strongway2019AntiEvil: strongwayAntiEvil, strongwayMatching: strongwayMatching, strongwayProjection: strongwayProjection, pcRoom: itemResources.PcRoom, pcRoomTimePoint: pcRoomTimePoint, riftNamedEpics: riftNamedEpics, endlessAdventure: endlessAdventure, dailyAttendance: dailyAttendance, weeklyAttendance: weeklyAttendance, monsterMockBattle: monsterMockBattle, epicPieceBonuses: itemResources.EpicPieceBonusDrops, dropControl: dropControl.Settings, accountSupportSkills: learning, accountSupportBoxes: itemResources.CollectBoxes, accountSupportGuildEconomy: guildEconomyService, accountSupportGuildNpcs: guildNpcService);
         if (options.EnableHostedDungeonEligibility)
             game.AttachHostedDungeonEligibility(new HostedDungeonEligibilityCoordinator(
                 new HostedDungeonEligibilityOptions

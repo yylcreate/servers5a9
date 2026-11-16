@@ -8,6 +8,7 @@ namespace DfoServer.Network.Protocol;
 
 internal sealed record PartyCardTemplate(DfoServer.Game.Dungeons.PartyDungeonInstance Instance,
     DfoServer.Game.Dungeons.FormalDungeonReceipt Receipt, byte[] Body);
+internal sealed record DungeonSupportScene(DfoServer.Game.Dungeons.FormalDungeonReceipt Receipt, uint Serial);
 
 internal sealed class GameConnectionContext(ConnectionContext connection, AccountOwners.Lease owner, GameSession session, GameConnectionSender sender,
     IGameConnectionActivity? activity = null, ChannelIdentity channel = default)
@@ -15,11 +16,17 @@ internal sealed class GameConnectionContext(ConnectionContext connection, Accoun
     internal MarriageAppearance? MarriageAppearance { get; init; }
     // 仅记录本连接已写出的任务期段；账号任务状态仍由原Session和仓储持有。
     internal (long Epoch, long Period)? BattlePassMissionDisplay { get; set; }
+    // 只保存实际发布的活动周期；进度和领奖资格由账号账本读取。
+    internal (long Epoch, int Week)? Strongway2019EventDisplay { get; set; }
     // 本连接当前目录的账号材料显示槽；余额仍只取Selected的钱包，不进入实体库存。
     internal (long Epoch, int[] ItemIds)? ActivityCalendarItems { get; set; }
     internal PartyCardTemplate? PartyCardTemplate { get; set; }
     internal DfoServer.Network.Projection.FiendwarCounterRoom? FiendwarCounterRoom { get; set; }
+    internal DfoServer.Game.Dungeons.FiendwarKeyLeaseMessage? FiendwarWrittenOffer { get; set; }
     internal DfoServer.Network.Projection.AntonNativeRoom? AntonNativeRoom { get; set; }
+    // 写帧回调与入站分派可在不同线程执行，整份场景身份通过单个引用发布。
+    internal volatile DungeonSupportScene? SupportPartyScene;
+    internal uint SupportCommandSequence { get; set; }
     internal Func<Task>? AfterDispatch { get; set; }
     internal DfoServer.Network.Projection.ServerEventProjection? ServerEvents { get; set; }
     internal DfoServer.Network.Projection.DailyAttendanceProjection? DailyAttendance { get; set; }

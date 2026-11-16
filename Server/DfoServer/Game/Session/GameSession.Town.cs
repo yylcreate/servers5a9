@@ -101,7 +101,7 @@ internal sealed partial class GameSession
             { TravelReason = "fiendwar-raid-or-battle-required"; return null; }
         }
         using var movement = fiendwar is not null && plan.Position is { Town: 57 } target
-            ? fiendwar.Battle.ReserveFiendwarMovement(fiendwar.Actor, target.Area) : null;
+            ? fiendwar.Battle.ReserveFiendwarMovement(fiendwar.Actor, target.Area, allowEncounter: false) : null;
         if (fiendwar is not null && movement is null)
         { TravelReason = "fiendwar-area-unavailable"; return null; }
         var prey = raidCombat is { Actor.IsCurrent: true, Battle.Kind: Game.Raids.RaidKind.Prey, Battle.PreyGuide: false } preyBinding

@@ -67,7 +67,7 @@ internal static partial class RaidCombatProjection
             () => FiendwarPackets.Users(context.FiendwarUsers.Where(row => view.FiendwarPositions.GetValueOrDefault(row.Key, -1) != row.Value)
                 .Select(row => new FiendwarUserRow(2, checked((byte)row.Value), row.Key, 0))
                 .Concat(view.FiendwarPositions.OrderBy(row => row.Key)
-                    .Select(row => new FiendwarUserRow(1, checked((byte)row.Value), row.Key, 0))).ToArray()),
+                    .Select(row => new FiendwarUserRow(1, checked((byte)row.Value), row.Key, view.FiendwarRecoveryEnds.GetValueOrDefault(row.Key)))).ToArray()),
             "fiendwar_users", Guard, allowShorter: true, written: () => context.FiendwarUsers = view.FiendwarPositions);
         KeyValuePair<int, long>[] warnings = [];
         context.Sender.PostPrepared(0, (ushort)NotiPacketType.FIEND_WAR_BOARD_WARNING, 1 + field.Areas.Count * 2,
@@ -93,11 +93,13 @@ internal static partial class RaidCombatProjection
                 1 + 60 * (enemy ? 14 : 10), () =>
                 {
                     var old = enemy ? context.FiendwarEnemies : context.FiendwarMonsters;
-                    removed = old.Where(row => !units.TryGetValue(row.Key, out var unit) || unit != row.Value)
+                    removed = old.Where(row => !units.TryGetValue(row.Key, out var unit) ||
+                            unit.Serial != row.Value.Serial || unit.Kind != row.Value.Kind)
                         .Select(row => new FiendwarUnitRow(checked((byte)row.Key), checked((uint)row.Value.Serial), checked((byte)row.Value.Kind), 2)).ToArray();
                     var rows = removed
                         .Concat(units.OrderBy(row => row.Key).Select(row =>
-                            new FiendwarUnitRow(checked((byte)row.Key), checked((uint)row.Value.Serial), checked((byte)row.Value.Kind), 1))).ToArray();
+                            new FiendwarUnitRow(checked((byte)row.Key), checked((uint)row.Value.Serial), checked((byte)row.Value.Kind), 1,
+                                checked((uint)(row.Value.Grade + 1))))).ToArray();
                     return enemy ? FiendwarPackets.Enemies(rows) : FiendwarPackets.Monsters(rows);
                 }, enemy ? "fiendwar_enemies" : "fiendwar_monsters", Guard, allowShorter: true, written: () =>
                 {
@@ -178,11 +180,12 @@ internal static partial class RaidCombatProjection
             .ToImmutableDictionary(row => row.Key, row =>
             {
                 var unit = (enemy ? row.Value.Enemy : row.Value.Monster)!.Value;
-                return reveal ? unit : unit with { Kind = 0 };
+                // 已匹配原生RawFlags 2/3/4与NavigationFrame 36/37/38的LV.1/2/3文字。
+                return unit with { Kind = reveal ? unit.Kind : 0 };
             });
         if (enemy)
             foreach (var row in view.FiendwarFacilities)
-                units = units.Add(row.Key, new(row.Value.Target.EnemySerial, reveal ? row.Value.Kind : 0));
+                units = units.Add(row.Key, new(row.Value.Target.EnemySerial, reveal ? row.Value.Kind : 0, row.Value.Target.Grade));
         return units;
     }
 

@@ -149,6 +149,8 @@ internal sealed partial class GameSession
     sealed record PreparedFormalDungeon(Character Character, long SelectionEpoch, FormalDungeon Dungeon, uint NextKey)
     {
         public FormalDungeonReceipt? AntonHatcherySource { get; init; }
+        internal DfoServer.Game.Raids.AntonRaidBattle.FiendwarTakeover? FiendwarTakeover { get; init; }
+        internal FiendwarTakeoverInstallation? FiendwarInstallation { get; init; }
         public DungeonPracticeAdmission? Practice { get; init; }
         public InventoryItem? QuickSlotEnergySource { get; init; }
         public InventoryEventPrecondition? RequiredEvent { get; init; }
@@ -716,9 +718,22 @@ internal sealed partial class GameSession
         Location? tutorialReturn = null, TutorialScenes? tutorialScenes = null,
         CrackDimensionRewardServices? crackRewards = null, PartyDungeonPreparation? shared = null,
         uint? partyFirstKey = null, Guid? partyInstance = null, BossRushCatalog? bossRush = null,
-        HelperRotationCapture? helperRotation = null)
+        HelperRotationCapture? helperRotation = null, IReadOnlySet<ushort>? fiendwarExcluded = null)
     {
         if (expected.DungeonState is not { } state) return RejectFormal("resources-no-dungeon-state");
+        if (shared is null && helperRotation is null && !entry.IsTutorial && !entry.IsTrainingRoom && !entry.IsClassExperience &&
+            !entry.IsPractice && !entry.IsTournament && entry.AllowsCompanionAi)
+        {
+            var ids = debugSettings?.AccountSupports.Read(owner.Account).CharacterIds ?? [];
+            ids = [.. ids.Where(id => id != expected.Id).Take(DungeonCompanion.AvailablePartySlots(entry.PartyMemberCount))];
+            if (!ids.IsEmpty)
+            {
+                if (accountSupportSkills is null || accountSupportStats is null || accountSupportBoxes is null ||
+                    CaptureAccountSupportCharacters(ids, accountSupportSkills, accountSupportStats, accountSupportBoxes) is not { } sources)
+                    return RejectFormal("account-support-source-unavailable");
+                entry = entry with { AccountSupports = sources };
+            }
+        }
         if (items is not null) EquipmentRarityBonusPolicy.Prepare(expected, items);
         state.Validate();
         // 保留 #693 的兼容游标和溢出重试；这个数值只选择新实例编号范围，不恢复旧房间或地面对象。
@@ -727,14 +742,14 @@ internal sealed partial class GameSession
         uint minimumKey = helperRotation is { Companions.IsEmpty: false }
             ? Math.Max(CharacterDungeonState.FirstObjectKey, (uint)helperRotation.Companions.Max(actor => actor.ObjectKey) + 1)
             : CharacterDungeonState.FirstObjectKey;
-        uint first = helperRotation is null ? partyFirstKey ?? state.NextObjectKey :
+        uint first = fiendwarExcluded is not null ? CharacterDungeonState.FirstObjectKey : helperRotation is null ? partyFirstKey ?? state.NextObjectKey :
             Math.Max(partyFirstKey ?? state.NextObjectKey, minimumKey);
         for (int attempt = 0; attempt < 2; attempt++)
         {
             try
             {
                 return PrepareFormalDungeonKeyRange(expected, epoch, entry, rooms, drops, items, draw, pieces,
-                    first, prepareDrops, tutorialReturn, tutorialScenes, crackRewards, shared, partyInstance, bossRush, helperRotation);
+                    first, prepareDrops, tutorialReturn, tutorialScenes, crackRewards, shared, partyInstance, bossRush, helperRotation, fiendwarExcluded);
             }
             catch (DungeonObjectKeyOverflowException)
             {
@@ -750,7 +765,8 @@ internal sealed partial class GameSession
         uint firstObjectKey,
         Func<DungeonEntryPlan, Func<DungeonPlannedMonster, DungeonDropGenerationPlan>>? prepareDrops,
         Location? tutorialReturn, TutorialScenes? tutorialScenes, CrackDimensionRewardServices? crackRewards,
-        PartyDungeonPreparation? shared, Guid? partyInstance, BossRushCatalog? bossRush, HelperRotationCapture? helperRotation)
+        PartyDungeonPreparation? shared, Guid? partyInstance, BossRushCatalog? bossRush, HelperRotationCapture? helperRotation,
+        IReadOnlySet<ushort>? fiendwarExcluded)
     {
         if (expected.DungeonState is not { } state) return RejectFormal("resources-no-dungeon-state");
         state.Validate();
@@ -788,6 +804,7 @@ internal sealed partial class GameSession
             // 物理路线及伴侣集合均取队长已冻结快照，不能用成员重新读取的开关或空集合复验同一场景。
             var participantEntry = entry with { CharacterRevision = checked(expected.Revision + 1),
                 CompanionMapRows = source.Entry.CompanionMapRows, CompanionProfiles = source.Entry.CompanionProfiles,
+                AccountSupports = source.Entry.AccountSupports,
                 DropControlCaptured = source.Entry.DropControlCaptured, DropMultipliers = source.Entry.DropMultipliers };
             var participantAuthority = new NativeDungeonCombatAuthority();
             if (!SinglePlayerDungeonRun.TryCreate(participantEntry, state.LastAttempt + 1, epoch, source.Route, participantAuthority,
@@ -839,16 +856,18 @@ internal sealed partial class GameSession
         {
             // 现场助手连续轮换仍保留旧友方APC；只接管原演员，不重发工厂创建，也不重新抽GM模板。
             // 此策略仅限无正常离场的助手轮换；原生27→28完整清理链仍需实机验证。
-            entry = entry with { CompanionMapRows = [], CompanionProfiles = helperRotation.Source.Entry.CompanionProfiles };
+            entry = entry with { CompanionMapRows = [], CompanionProfiles = helperRotation.Source.Entry.CompanionProfiles,
+                AccountSupports = helperRotation.Source.Entry.AccountSupports };
         }
         else if (!entry.IsTutorial && !entry.IsTrainingRoom && !entry.IsClassExperience && !entry.IsPractice &&
             !entry.IsTournament && entry.AllowsCompanionAi)
         {
             var support = debugSettings?.SupportConfiguration ?? SupportCompanionConfiguration.Default;
-            var companionRows = DungeonCompanion.EnabledRows(support.SelectionMask);
+            int occupied = entry.PartyMemberCount + entry.AccountSupports.Length;
+            var companionRows = DungeonCompanion.EnabledRows(support.SelectionMask, occupied);
             if (!companionRows.IsEmpty) entry = entry with { CompanionMapRows = companionRows,
                 CompanionProfiles = DungeonCompanion.FreezeProfiles(support, debugSettings?.SupportProfiles ?? SupportCompanionCatalog.Empty,
-                    draw ?? RandomNumberGenerator.GetInt32) };
+                    draw ?? RandomNumberGenerator.GetInt32, occupied) };
         }
         if (entry.IsRevisedBeast)
         {
@@ -887,7 +906,8 @@ internal sealed partial class GameSession
                         includeSpecial: !entry.IsTutorial, playerTeam: entry.PlayerTeam,
                         // 伴侣行只进起始房间：客户端会让该AIC跨房间跟随，逐房间重发会每房多出一名并卡清房。
                         companionRows: map == entry.StartMap ? entry.CompanionMapRows : [], companionProfiles: entry.CompanionProfiles,
-                        suppressCompanions: entry.IsTagSystem);
+                        suppressCompanions: entry.IsTagSystem,
+                        accountSupports: map == entry.StartMap ? entry.AccountSupports : []);
                 if (entry.ChampionPercents.IsEnabled)
                     plan = plan.WithChampionRolls(entry.ChampionPercents, entry.Difficulty, draw ?? RandomNumberGenerator.GetInt32,
                         entry.NamedMonsters);
@@ -980,6 +1000,8 @@ internal sealed partial class GameSession
         }
         else if (prepareDrops is not null && !entry.DisableItemDrops && !entry.IsTagSystem && !entry.IsClassExperience && !entry.IsTournament && !entry.IsPractice && !entry.IsAltar && !entry.IsRevisedBeast)
             throw new InvalidDataException("集合掉落生成计划必须同时装配实际物品依赖");
+        if (fiendwarExcluded is not null)
+            next = RemapFiendwarTakeoverPlans(plans, groundReservations, dropPlans, hellRewardPlans, fiendwarExcluded);
         var route = new DungeonFixedRoute(Array.AsReadOnly(plans.ToArray()),
             Array.AsReadOnly(topology.Links!.Select(link => new DungeonRouteConnection(link.First, link.Second)).ToArray()));
         // 原生clear condition/destroy object独立发送39，不要求OBJ另声明quest type。
@@ -1041,7 +1063,7 @@ internal sealed partial class GameSession
                 error is InvalidDataException or NotSupportedException or FileNotFoundException or OverflowException)
             { return null; }
         }
-        var ground = new DungeonGroundState(run!, route.AllRooms, groundReservations, drops is null ? "" : "monster/monster.lst", passiveGrounds);
+        var ground = new DungeonGroundState(run!, route.AllRooms, groundReservations, drops is null ? "" : "monster/monster.lst", passiveGrounds, fiendwarExcluded);
         var dungeon = new FormalDungeon(run!.Entry, route, run, authority, mapSeed,
             ground, pools, draw ?? RandomNumberGenerator.GetInt32, prepareDrops, dropPlans.ToImmutable())
             { NextObjectKey = next, QuestDrops = questDrops, RewardItems = items ?? SessionItems, OrdinaryReturnPosition = ordinaryReturn, HellRewardPlans = hellRewardPlans.ToImmutable(),
@@ -1925,8 +1947,8 @@ internal sealed partial class GameSession
                 Selected = tagStore.CommitTagEvildomReturn(owner, Selected, dungeon.Run.Snapshot.Identity.InstanceId,
                     back, Selected.Return, after == before ? null : new InventoryPlan(before, after, "dungeon_retreat_stamina", new(Selected)),
                     DfoServer.Game.TagEvildom.TagEvildomPeriod.At(retreatAt).Day);
-            else if (Selected.Position != back || after != before)
-                Selected = repository.Save(owner, Selected, back, Selected.Return,
+            else if (Selected.Position != back || fiendwarReturn?.Defeat == true && Selected.Return != back || after != before)
+                Selected = repository.Save(owner, Selected, back, fiendwarReturn?.Defeat == true ? back : Selected.Return,
                     after == before ? null : new InventoryPlan(before, after, "dungeon_retreat_stamina", new(Selected)));
         }
         if (dungeon.Run.HopeCatalog is { } hope && dungeon.Run.HopeBinding is { } binding)
@@ -1937,7 +1959,7 @@ internal sealed partial class GameSession
         if (dungeon.Run.Return(dungeon.Run.Snapshot.Identity, Guid.NewGuid()).Outcome != DungeonRunOutcome.Accepted) return null;
         dungeon.Ground.ExpireRun();
         // 原生离图保留双成员并恢复队首；返城提交只更新主角记录，不能据此作废已安装的备用资料。
-        var raidChange = ReleaseCurrentRaidDungeon();
+        var raidChange = ReleaseCurrentRaidDungeon(fiendwarFailure: fiendwarReturn?.Defeat ?? true);
         if (fiendwarReturn is not null) raidChange = fiendwarReturn.Install();
         ReleaseCurrentEvildomWarDungeon();
         formalDungeon = null;
@@ -1993,6 +2015,11 @@ internal sealed partial class GameSession
             PartyActors = dungeon.PartyActors,
             GuildMemberships = dungeon.GuildMemberships,
             PartySlot = dungeon.PartySlot,
+            SupportPlayerMask = checked((byte)(PartyDungeon?.Members.Aggregate(0, (mask, member) => mask | 1 << member.Slot)
+                ?? 1 << dungeon.PartySlot)),
+            SupportMembers = DungeonSupportParty.Arrange(
+                PartyDungeon?.Members.Select(member => member.Slot) ?? [dungeon.PartySlot],
+                dungeon.Run.PartyCompanions()),
             Dazzlement = dungeon.Dazzlement,
             ClearTimeMilliseconds = dungeon.ClearTimeMilliseconds
         };

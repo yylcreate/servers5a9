@@ -284,7 +284,7 @@ internal static class TemplateDelta
         while (end < tokens.Count && tokens[end].Kind != 3) end++;
         return tokens[(at + 1)..end];
     }
-    static Dictionary<int, int> Pairs(PvfArchive source, List<ScriptToken> tokens, string tag)
+    internal static Dictionary<int, int> Pairs(PvfArchive source, List<ScriptToken> tokens, string tag)
     {
         var values = Section(source, tokens, tag);
         if (values.Count % 2 != 0 || values.Any(t => t.Kind != 0)) throw new InvalidDataException("Invalid AIC pairs: " + tag);

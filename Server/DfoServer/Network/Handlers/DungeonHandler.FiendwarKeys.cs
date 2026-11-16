@@ -10,7 +10,10 @@ internal sealed partial class DungeonHandler
 {
     static Task PublishFiendwarKeyMessageAsync(GameConnectionContext context, FiendwarKeyLeaseMessage message) =>
         context.Sender.TryPost(0, FiendwarKeyLeasePackets.Opcode, FiendwarKeyLeasePackets.Build(message), "fiendwar_key_lease",
-            () => context.Owner.IsCurrent && context.Session.CanPublishFiendwarKeyMessage(message))
+            () => context.Owner.IsCurrent && context.Session.CanPublishFiendwarKeyMessage(message) &&
+                (message.Kind != FiendwarKeyLeaseKind.Cancel || context.FiendwarWrittenOffer is { } actual &&
+                    actual.Scene == message.Scene && actual.Lease == message.Lease && actual.Handshake == message.Handshake),
+            written: () => { if (message.Kind == FiendwarKeyLeaseKind.Offer) context.FiendwarWrittenOffer = message; })
             ? Task.CompletedTask : Task.FromException(new IOException("Fiendwar key send queue unavailable"));
 
     static async Task PublishFiendwarKeyOffersAsync(FiendwarEntryPreparation pending)
@@ -40,7 +43,7 @@ internal sealed partial class DungeonHandler
             return CommandResult.Handled;
         using var peers = await PartyDungeonProjection.AcquirePeersAsync(context, party.Members);
         if (!ReferenceEquals(context.Session.CurrentParty?.Invoke(), party)) return CommandResult.Handled;
-        if (context.Session.CurrentFiendwarKeyPreparation() is { } pending)
+        if (context.Session.CurrentFiendwarKeyPreparation() is { } pending && request.Scene.Run == pending.Instance.Id)
         {
             var result = context.Session.ReportPreparedFiendwarKeys(pending, request);
             if (!pending.Active)
@@ -55,7 +58,7 @@ internal sealed partial class DungeonHandler
             try
             {
                 // 选择回执只在MapSelect有效；全员ready后按原15/27再提交安装，随后发布完整28/MAI/29。
-                await PartyDungeonProjection.PublishAsync(pending.Selections);
+                if (pending.Takeover is null) await PartyDungeonProjection.PublishAsync(pending.Selections);
                 foreach (var row in pending.Prepared) row.Member.Actor.Session.MarkFiendwarKeySelectionProjected();
                 entered = partyDungeons.CompleteFiendwarKeys(pending, dungeons, rooms);
                 if (entered.Length != 0) await PartyDungeonProjection.PublishAsync(entered);
@@ -64,7 +67,8 @@ internal sealed partial class DungeonHandler
             {
                 if (entered.Length == 0)
                 {
-                    context.Session.CancelRaidDungeonSelection(pending.Selections);
+                    if (pending.Takeover is null) context.Session.CancelRaidDungeonSelection(pending.Selections);
+                    else DfoServer.Game.Raids.AntonRaidBattle.DispatchFiendwarTakeoverFailure(pending.Takeover);
                     await CancelFiendwarKeyOffersAsync(pending, 2);
                 }
             }

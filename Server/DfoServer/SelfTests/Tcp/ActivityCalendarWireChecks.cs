@@ -7,7 +7,13 @@ internal static class ActivityCalendarWireChecks
 {
     // 先独立检查新增页面，再还原旧目录供既有逐字节断言复用；状态尾段不作任何改写。
     internal static byte[] LegacyDirectory(byte[] payload, IReadOnlyCollection<ushort>? expectedCalendar = null,
-        bool? doubleGold = null)
+        bool? doubleGold = null) => ReadDirectory(payload, expectedCalendar, doubleGold, false);
+
+    // 64开关专项只移除该页；其余页面连同全部扩展正文及状态尾段保持原始字节。
+    internal static byte[] WithoutGoldCardPage(byte[] payload, bool active) => ReadDirectory(payload, null, active, true);
+
+    static byte[] ReadDirectory(byte[] payload, IReadOnlyCollection<ushort>? expectedCalendar,
+        bool? doubleGold, bool preserveOtherPages)
     {
         using var input = new MemoryStream(payload);
         using var reader = new BinaryReader(input);
@@ -47,7 +53,8 @@ internal static class ActivityCalendarWireChecks
                         228 => "pcbang benefit play time window/0/0", 2520 => "95jp battle pass/0/0",
                         2532 => "monster mock battle event/0/0", 2378 => "red envelope event/0/0",
                         2484 => "95jp privilege service/0/0",
-                        64 or 266 or 312 or 2037 or 2395 or 2514 or 2522 or 10005 => "design popup window/2/0",
+                        312 => "agit war spec event/0/0",
+                        64 or 266 or 2037 or 2395 or 2514 or 2522 or 10005 => "design popup window/2/0",
                         _ => throw new InvalidDataException("未知活动日历页面")
                     };
                     That(metadata == 1 && first == "" && second == "" && kind == 2 && style == 4 &&
@@ -56,6 +63,19 @@ internal static class ActivityCalendarWireChecks
                     That(content.StartsWith("[text_control] 2 ``` " + title + " ``` 12 36 `COLOR_WHITE` ``` ", StringComparison.Ordinal) &&
                         content.EndsWith(" ``` 12 76 `COLOR_WHITE`\n", StringComparison.Ordinal), "活动内容包含标题与参与说明，文本控件和坐标完整");
                     calendar.Add(id);
+                    if (preserveOtherPages)
+                    {
+                        if (id == 64)
+                        {
+                            That(title == "黄金卡牌双倍物品奖励" &&
+                                content == "[text_control] 2 ``` 黄金卡牌双倍物品奖励 ``` 12 36 `COLOR_WHITE` ``` " +
+                                    "通关后购买黄金卡牌，可获得双份物品奖励。 ``` 12 76 `COLOR_WHITE`\n",
+                                "64页完整标题及说明与已记录的原生108一致，不能以任意通用说明替代");
+                            continue;
+                        }
+                        rows.Add(payload[start..checked((int)input.Position)]);
+                        continue;
+                    }
                     if (id is 64 or 312 or 2484) continue;
                     byte[] legacy = payload[start..(flagAt + 1)]; legacy[^1] = 0; rows.Add(legacy);
                     continue;

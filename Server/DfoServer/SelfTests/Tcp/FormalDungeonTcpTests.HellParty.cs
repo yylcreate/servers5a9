@@ -18,6 +18,79 @@ namespace DfoServer.Testing;
 
 internal static partial class FormalDungeonTcpTests
 {
+    internal static void VerifyBlackDiamondHellRetreat(TcpTestFixture fixture, TcpTestResources resources, DateTimeOffset now)
+    {
+        // 复用本组已启动服务、时钟与只读资源；普通、过期和死亡对照由既有虚弱回归覆盖。
+        That(DevelopmentGmClient.TryExecute(fixture.Options.GmPort, "pc-room", out string pcRoom) &&
+            pcRoom == "OK {\"premiumPcRoom\":false}", "黑钻深渊退图不借全局网吧资格免罚");
+        That(DevelopmentGmClient.TryExecute(fixture.Options.GmPort, "infinite-fatigue off", out _),
+            "黑钻深渊回归关闭无限疲劳，保留真实入场消耗");
+        var definition = resources.Dungeons.Get(291100308);
+        That(!definition.DisableGiveupPenalty && !definition.IsTutorial && !definition.IsClassExperience && !definition.IsTournament,
+            "黑钻深渊选用未声明退图免罚的真实普通副本，不以资源豁免替代黑钻资格");
+        var area = resources.Towns.Areas.Values.First(row => row.Level <= 95 && row.DungeonWorldMap is { } world &&
+            resources.Towns.DungeonMaps[world].Options.Any(option => option.DungeonId == 291100308));
+        var done = area.Quests.Concat(area.AnyQuests.Take(1)).Append(6080).ToHashSet();
+        var walk = area.Map(done).Bounds.First(row => row.Conditions.Length == 0 && row.Quests.All(done.Contains)).Bounds;
+        var position = new Location(area.Town, area.Area,
+            checked((ushort)(walk.X + walk.Width / 2)), checked((ushort)(walk.Y + walk.Height / 2)));
+        Character created;
+        using (var owner = new AccountOwners().Acquire(fixture.Options.DevelopmentAccount, () => { }))
+        {
+            var candidate = CharacterCreation.Prepare("DiamondHell", resources.Characters.Get(0), position, position, resources.Learning.Get);
+            var learning = SkillPointLedger.Synchronize(0, 0, 95, candidate.InitialLearning with
+                { Experience = resources.Growth.GetLevelStartExperience(95) }, resources.Learning);
+            var repository = new CharacterRepository(fixture.Database);
+            created = repository.Create(owner, candidate with { Level = 95, AcceptedStoryLevel = 95,
+                CompletedQuests = done.ToArray(), InitialLearning = learning });
+            created = repository.CommitInventory(owner, created, new(created.Inventory, created.Inventory with
+            {
+                Items = created.Inventory.Items.Add(new(0, new(InventoryListType.Main, 121), new(3330, ItemKind.Material, 30))),
+                AccountWallet = created.Inventory.AccountWallet.ActivateContract(56, 86400, now)
+            }, "test_black_diamond_hell"));
+        }
+        long Tickets() => (long)fixture.Query("SELECT coalesce(sum(json_extract(item_core,'$.Value')),0) FROM character_inventory_items WHERE character_id=$p0 AND json_extract(item_core,'$.ItemId')=3330", created.Id)[0][0];
+        using (var peer = Open(fixture))
+        {
+            AssertBlackDiamondActor(peer.Select(created.Slot, prepared: true, resumeTown: true, room: false)[2].Body, active: true);
+            That(peer.PremiumServices[56] > 0 && (!peer.PremiumServices.TryGetValue(128, out long pcRoomRemaining) || pcRoomRemaining == 0) &&
+                peer.PlayerBody.Length >= 125 && peer.PlayerBody[36 + 84] == 100,
+                "真实深渊角色具有有效56、无128，初始Player虚弱比例为100");
+            SelectMap(peer, incompleteHellQuest: false, daybreakRemaining: 2);
+            // 与既有深渊入口使用同一实测请求，不修改EntryPlan或合成深渊状态。
+            peer.Send(16, Convert.FromHexString("94D6591104000001" + "00FFFF" + "0000000000" + "E2170000" + "00" + "00000000"));
+            byte[] information = peer.Expect(0, 28).Body;
+            byte[] map = peer.Expect(0, 29).Body;
+            That(information.Length == 36 && U32(information, 0) == 291100308 && information[4] == 4 &&
+                information[10] == 2 && information[11] == 2 && U16(information, 14) == 1 && information[18] == 0x0B &&
+                map.Length >= 23 && map[7] == 1 && map.Length == 23 + map[18] * 22,
+                "有效黑钻沿真实16进入深渊：28资格与密门坐标、29模式及演员布局完整");
+            byte[] delta = peer.Expect(0, 14).Body;
+            That(delta.Length >= 5 && delta[0] == 0 && U16(delta, 3) == 121 && Tickets() == 0 &&
+                fixture.Query("SELECT count(*) FROM character_dungeon_state WHERE character_id=$p0 AND last_attempt>0", created.Id) is [[1L]],
+                "黑钻深渊入场仍真实消耗30张3330并持久化入场状态");
+            Load(peer, fatigue: false);
+            peer.Expect(0, 36);
+            peer.Barrier();
+            peer.Send(42);
+            peer.Expect(1, 42, [1]);
+            peer.Expect(0, 3, [1, (byte)peer.Id, (byte)(peer.Id >> 8), 0]);
+            peer.Expect(0, 24);
+            RefreshedQuests(peer);
+            peer.Barrier();
+            That(fixture.Query("SELECT stamina_until FROM characters WHERE id=$p0", created.Id) is [[0L]] && Tickets() == 0,
+                "有效黑钻真实深渊42退图完成回城后不持久化虚弱，也不退还已耗邀请函");
+        }
+        using (var peer = Open(fixture))
+        {
+            AssertBlackDiamondActor(peer.Select(created.Slot, prepared: true, resumeTown: true, room: false)[2].Body, active: true);
+            That(peer.PlayerBody.Length >= 125 && peer.PlayerBody[36 + 84] == 100 &&
+                fixture.Query("SELECT stamina_until FROM characters WHERE id=$p0", created.Id) is [[0L]],
+                "黑钻深渊退图后新连接重选仍投递Player100%且持久虚弱为零，不只确认ACK42");
+            peer.Barrier();
+        }
+    }
+
     // 实验性（#256，未在95客户端实证）：深渊派对入场的真实 TCP，op16 请求 [7]=1。
     // 1) 未完成 [hell quest] 6080 → NOTI27禁用按钮，强制请求拒绝 [0,9,0,0]；2) 已完成但没有 3330 邀请函 → 拒绝 [0,0x1B,0,0]，不落任何入场状态；
     // 3) 已完成且有 30 张 3330 → 入场成功，DUNGEON_INFO/START_MAP 带深渊字段，入场提交时扣 30 张 3330（NOTI 14 背包增量 + 库内数量归零 + 入场状态落库）；

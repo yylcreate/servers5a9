@@ -15,6 +15,7 @@ internal static class SelfTestRunner
     {
         await PreyGuideWaitingReturnTests.RunCoreAsync();
         ServerDefaultsUpgradeTests.RunCore();
+        DungeonSupportPartyTests.RunCore();
         SaveImportGuardTests.RunCore();
         PreyTeamResourceTests.RunCore();
         PreyTeamBattleTests.RunCore();
@@ -509,6 +510,8 @@ internal static class SelfTestRunner
         SkillLearningTests.RunCore();
         SkillLearningCatalogTests.RunCore();
         SkillLayoutTests.Run();
+        AccountSupportCharacterTests.RunCore();
+        AccountSupportSelectionTests.RunCore();
         ItemRequestTests.Run();
         ConsumableUseTests.RunCore();
         DungeonEpicDropBuffTests.RunCore();

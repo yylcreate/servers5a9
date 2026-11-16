@@ -2,6 +2,8 @@ using DfoServer.Game.Accounts;
 using DfoServer.Game.BattlePass;
 using DfoServer.GameWorld.BattlePass;
 using DfoServer.Game.Characters;
+using DfoServer.Game.Raids;
+using DfoServer.Game.Session;
 using DfoServer.Game.Inventory.Models;
 using DfoServer.Game.Inventory.Services;
 using DfoServer.Game.Skills;
@@ -133,6 +135,7 @@ internal static partial class FiendwarRaidTcpTests
         }
         var raid = RaidCatalog.Load(resources.Archive).PrepareResources(resources.Archive,
             SelfTestCatalogs.Dungeons(resources.Archive), resources.ItemResources.Items).Find(2)!.Resources!;
+        VerifyTownScopes(fixture, resources, repository, raid);
         var fieldEnemies = new HashSet<int>();
         var fieldMonsters = new HashSet<int>();
         var clearedAreas = new HashSet<int>();
@@ -314,5 +317,167 @@ internal static partial class FiendwarRaidTcpTests
                 }
             }
         }
+    }
+
+    // 共用本组已经启动的Runtime、资源及数据库；不为同屏用例再次冷启动战场。
+    static void VerifyTownScopes(TcpTestFixture fixture, TcpTestResources resources, CharacterRepository repository, RaidResources raid)
+    {
+        var peers = new List<TcpPeer>();
+        int movement = 0;
+        GameSession[] Sessions()
+        {
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            var host = typeof(TcpTestFixture).GetField("runtimeHost", flags)!.GetValue(fixture)!;
+            var protocol = host.GetType().GetFields(flags).Select(field => field.GetValue(host))
+                .OfType<DfoServer.Network.Protocol.GameProtocolHandler>().Single();
+            var directory = typeof(DfoServer.Network.Protocol.GameProtocolHandler).GetFields(flags)
+                .Select(field => field.GetValue(protocol)).OfType<OnlineSessionDirectory>().Single();
+            return Enumerable.Range(0, peers.Count).Select(index => directory.Find("fwscope" + index)!).ToArray();
+        }
+        List<WirePacket>[] ReadAll(int sender)
+        {
+            var result = peers.Select(_ => new List<WirePacket>()).ToArray();
+            foreach (int index in Enumerable.Range(0, peers.Count).OrderBy(index => index == sender ? 0 : 1))
+                result[index].AddRange(AntonTcpProbe.Barrier(peers[index], "fiendwar town scope"));
+            return result;
+        }
+        bool Has(List<WirePacket> rows, ushort opcode, ushort actor) => rows.Any(row =>
+            row is { Kind: 0 } && row.Opcode == opcode && row.Body.Length >= 2 && U16(row.Body, 0) == actor);
+        void Join(int leader, int member)
+        {
+            peers[leader].Send(10, AntonRaidTcpTests.Peer(peers[member].Id, 0, true)); ReadAll(leader);
+            peers[member].Send(11, AntonRaidTcpTests.Peer(peers[leader].Id, 0, false));
+            That(ReadAll(member)[member].Any(row => row is { Kind: 1, Opcode: 11, Body: [1, ..] }), "真实邀请加入本团");
+        }
+        void Travel(int index, byte area)
+        {
+            var peer = peers[index]; var from = peer.SavedTownPosition();
+            var landing = resources.Towns.Entrance(from, new(57, area, 0, 0), new HashSet<int> { 8672 })
+                ?? throw new InvalidDataException("同屏回归缺少真实地区门");
+            peer.Send(36, Area(57, area, landing.X, landing.Y, 57, from.Area));
+            var rows = ReadAll(index);
+            That(peer.SavedTownPosition().Town == 57 && peer.SavedTownPosition().Area == area, "真实36提交同屏目标地区");
+            if ((index & 1) != 0)
+                That(Has(rows[index], 23, peers[index - 1].Id), "后进入的同团队员建立先进入队长的地图实体");
+            That(rows[index].All(row => row is not { Kind: 0, Opcode: 6 }), "同屏旅行不删除团队Actor/队伍槽");
+        }
+        void MoveAndCheck(int index, bool publicArea)
+        {
+            var peer = peers[index]; var point = peer.SavedTownPosition();
+            ushort speed = checked((ushort)(137 + movement++));
+            peer.Send(35, Build(w => { w.Write(point.X); w.Write(point.Y); w.Write((byte)5); w.Write(speed); }));
+            var rows = ReadAll(index);
+            foreach (int receiver in Enumerable.Range(0, peers.Count).Where(value => value != index))
+                That(Has(rows[receiver], 22, peer.Id) == (publicArea || receiver / 2 == index / 2),
+                    "真实位置只广播同团，公共街区恢复所有账号：" + index + "->" + receiver);
+        }
+        try
+        {
+            for (int index = 0; index < 4; index++)
+            {
+                string account = "fwscope" + index;
+                using var owner = new AccountOwners().Acquire(account, () => { });
+                var point = new Location(38, 0, 629, 196);
+                var candidate = CharacterCreation.Prepare("FwScope" + index, resources.Characters.Get(0), point, point, resources.Learning.Get);
+                var learning = SkillPointLedger.Synchronize(0, 0, 95, candidate.InitialLearning with
+                    { Experience = resources.Growth.GetLevelStartExperience(95) }, resources.Learning);
+                var role = repository.Create(owner, candidate with { Level = 95, AcceptedStoryLevel = 95,
+                    CompletedQuests = [8672], InitialLearning = learning });
+                var items = resources.ItemResources;
+                InventoryService.Commit(repository, owner, role, new InventoryService(items.Items, items.GoldLimits, items.EpicPieces)
+                    .Grant(role, [new(10306760, 2)]));
+                var peer = Open(fixture, account, gamePort: ChannelTcpTests.Endpoints(fixture)[39], channelNumber: 39);
+                peers.Add(peer); peer.Select(); ReadAll(index);
+                peer.Send(1426, []); ReadAll(index);
+            }
+            That(peers.Select(peer => peer.Id).Distinct().Count() == 4, "两团使用四个不同账号和真实角色");
+            MoveAndCheck(0, true);
+            foreach (int leader in new[] { 0, 2 })
+            {
+                peers[leader].Send(664, Build(w => { w.Write((byte)2); w.Write(Name("scope" + leader)); w.Write(new byte[] { 0, 0, 0, 7 }); }));
+                That(ReadAll(leader)[leader].Any(row => row is { Kind: 1, Opcode: 664, Body: [1, ..] }), "真实创建两个独立漩涡团队");
+                Join(leader, leader + 1);
+            }
+            for (int i = 0; i < peers.Count; i++) Travel(i, 2);
+            var sessions = Sessions();
+            RaidTownScope Capture(int index) => sessions[index].CaptureRaidTownScope(sessions[index].Selected!);
+            var waitingScopes = Enumerable.Range(0, 4).Select(Capture).ToArray();
+            That(waitingScopes.All(scope => scope.IsCurrent) && waitingScopes[0].Scene == waitingScopes[1].Scene &&
+                waitingScopes[2].Scene == waitingScopes[3].Scene && waitingScopes[0].Scene != waitingScopes[2].Scene,
+                "真实Session捕获原聚合的同团身份，异团scope键不同");
+            const System.Reflection.BindingFlags privateFields = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            var registry = (RaidRegistry)typeof(GameSession).GetField("raidRegistry", privateFields)!.GetValue(sessions[0])!;
+            var originalParty = registry.FindCurrent(sessions[0], sessions[0].SelectionEpoch)!;
+            MoveAndCheck(0, false); MoveAndCheck(2, false);
+            peers[0].Send(665, Build(w => w.Write(peers[1].Id)));
+            var kicked = ReadAll(0);
+            That(peers[1].SavedTownPosition() is { Town: 57, Area: 1 } &&
+                kicked[1].Any(row => row is { Kind: 1, Opcode: 665, Body: [1, 1] }), "候战踢人精确返回公共招募区");
+            That(!waitingScopes[1].IsCurrent && waitingScopes[0].IsCurrent && waitingScopes[2].IsCurrent,
+                "真实踢人只失效被踢原成员token，原团及他团不误失效");
+            Join(0, 1); Travel(1, 2);
+            var rejoined = Capture(1);
+            That(rejoined.IsCurrent && !ReferenceEquals(rejoined.Member, waitingScopes[1].Member), "真实重新加入取得新成员发布token");
+            peers[1].Send(665, Build(w => w.Write(peers[1].Id))); ReadAll(1);
+            That(peers[1].SavedTownPosition() is { Town: 57, Area: 1 }, "主动退团同样返回公共招募区");
+            That(!rejoined.IsCurrent, "主动退团同步撤销本次原成员token");
+            Join(0, 1); Travel(1, 2);
+
+            var occupied = new HashSet<int>();
+            var beforeStart = Enumerable.Range(0, 4).Select(Capture).ToArray();
+            foreach (int leader in new[] { 0, 2 })
+            {
+                peers[leader].Send(666);
+                var started = ReadAll(leader);
+                That(started[leader].Any(row => row is { Kind: 1, Opcode: 666, Body: [1] }) &&
+                    new[] { leader, leader + 1 }.All(index => started[index].Any(row => row is { Kind: 0, Opcode: 1522 })),
+                    "两个双成员团队都在同地实际开战，保留本人和队员必要通知");
+                foreach (int index in new[] { leader, leader + 1 })
+                {
+                    That(!Has(started[index], 6, peers[index ^ 1].Id), "同地开战Hide不删除本团队伍Actor");
+                    var current = Capture(index);
+                    That(!beforeStart[index].IsCurrent && current.IsCurrent && current.Scene.Started is not null &&
+                        ReferenceEquals(current.Scene.Raid, beforeStart[index].Scene.Raid) &&
+                        !ReferenceEquals(current.Member, beforeStart[index].Member), "真实START保留团生命周期并轮换候战成员token");
+                }
+                foreach (var frame in started[leader].Where(row => row is { Kind: 0, Opcode: 1526 or 1527 }))
+                {
+                    int width = frame.Opcode == 1526 ? 10 : 14;
+                    That(frame.Body.Length == 1 + frame.Body[0] * width, "开战兵线采用现有真实通知读宽");
+                    for (int at = 1; at < frame.Body.Length; at += width)
+                        if (U32(frame.Body, at + 6) == 1) occupied.Add(frame.Body[at]);
+                }
+            }
+            MoveAndCheck(0, false); MoveAndCheck(2, false);
+            byte empty = checked((byte)raid.Fiendwar!.Areas[2].Neighbours.First(next => next is not (30 or 31) && !occupied.Contains(next)));
+            for (int i = 0; i < peers.Count; i++) Travel(i, empty);
+            MoveAndCheck(0, false); MoveAndCheck(2, false);
+            for (int i = 0; i < peers.Count; i++) Travel(i, 2);
+            MoveAndCheck(0, false); MoveAndCheck(2, false);
+            for (int i = 0; i < peers.Count; i++)
+            {
+                peers[i].Send(665, Build(w => w.Write(peers[i].Id))); ReadAll(i);
+                That(peers[i].SavedTownPosition() is { Town: 57, Area: 1 }, "开战退团沿原路径回公共区域");
+            }
+            MoveAndCheck(0, true);
+            That(!originalParty.TownIdentity.IsCurrent && beforeStart.All(scope => !scope.IsCurrent),
+                "真实末位离团使原团生命周期及全部旧发布资格失效");
+            // 只压到既有分配器的回绕边界，不创建65535个团；分配与新建仍由真实664执行。
+            var next = (Dictionary<DfoServer.GameWorld.Channels.ChannelIdentity, ushort>)typeof(RaidRegistry)
+                .GetField("next", privateFields)!.GetValue(registry)!;
+            lock (typeof(RaidRegistry).GetField("gate", privateFields)!.GetValue(registry)!)
+                next[originalParty.Channel] = checked((ushort)((originalParty.Key & 0xFFFF) - 1));
+            peers[0].Send(664, Build(w => { w.Write((byte)2); w.Write(Name("scopeReuse")); w.Write(new byte[] { 0, 0, 0, 7 }); }));
+            var recreated = ReadAll(0)[0].Single(row => row is { Kind: 1, Opcode: 664, Body: [1, ..] });
+            var replacement = registry.FindCurrent(sessions[0], sessions[0].SelectionEpoch)!;
+            That(U32(recreated.Body, 1) == originalParty.Key && !ReferenceEquals(replacement.TownIdentity, originalParty.TownIdentity),
+                "真实分配器复用旧Key时新团仍取得独立生命周期");
+            Join(0, 1); Travel(0, 2); Travel(1, 2); MoveAndCheck(0, false);
+            for (int index = 0; index < 2; index++)
+            {
+                peers[index].Send(665, Build(w => w.Write(peers[index].Id))); ReadAll(index);
+            }
+        }
+        finally { foreach (var peer in peers) peer.Dispose(); }
     }
 }

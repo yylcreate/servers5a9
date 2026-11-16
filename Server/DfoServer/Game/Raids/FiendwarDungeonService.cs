@@ -11,6 +11,19 @@ namespace DfoServer.Game.Raids;
 internal sealed class FiendwarDungeonService(RaidRegistry registry, PartyService parties, RaidDungeonCatalog catalog, RaidDungeonCatalog? guideCatalog = null)
 {
     internal RaidParty? Find(GameSession session) => registry.FindCurrent(session, session.SelectionEpoch);
+    internal bool RequiresAreaEncounter(GameSession session, AreaRequest request)
+    {
+        if (request.Town != 57 || session.Selected?.Position is not { Town: 57 } position || position.Area == request.Area ||
+            Find(session) is not { Type: 2, Started: not null } raid ||
+            raid.Members.SingleOrDefault(member => ReferenceEquals(member.Actor.Session, session)) is not { } member ||
+            session.CurrentRaidBattle(member.Actor) is not { Kind: RaidKind.Fiendwar } battle ||
+            battle.FiendwarDefinition is not { } definition || !definition.Areas.TryGetValue(request.Area, out var area) ||
+            area.DungeonId <= 0 || battle.View.Fiendwar?.Areas.GetValueOrDefault(request.Area) is not { } presence) return false;
+        return presence.Enemy is not null || presence.Monster is not null ||
+            area.Roles.Any(role => role != "[ally area]") &&
+            battle.View.Dungeons.GetValueOrDefault(area.DungeonId) == RaidDungeonState.Open;
+    }
+
     internal FiendwarAreaEncounter? CaptureAreaEncounter(GameSession session, AreaRequest request)
     {
         if (session.Phase != SessionPhase.Town || session.ChannelEntry?.Type != 45 || request.Town != 57 ||
@@ -23,7 +36,11 @@ internal sealed class FiendwarDungeonService(RaidRegistry registry, PartyService
             !battle.AllowsFiendwarEntry(target.DungeonId)) return null;
         // 00DEB440在发送36前列出当前地区成员，确认的是这批成员共同进入目标战斗。
         var members = EncounterMembers(session, raid);
-        return new(raid, members, battle, position.Area, target.DungeonId, request);
+        var activeCatalog = raid.Guide ? guideCatalog : catalog;
+        if (activeCatalog?.Find(target.DungeonId) is not { } dungeon ||
+            battle.FiendwarTarget(target.DungeonId, dungeon.Mazes.Where(maze => maze.QuestConnectionTokens.Count == 0)
+                .Select(maze => maze.SourceOrdinal).ToArray()) is not { } frozen) return null;
+        return new(raid, members, battle, position.Area, target.DungeonId, request, frozen);
     }
 
     internal FiendwarAreaTravelReceipt[] TravelEncounter(FiendwarAreaEncounter encounter, out string? reason)
@@ -33,13 +50,10 @@ internal sealed class FiendwarDungeonService(RaidRegistry registry, PartyService
         if (actors.Length is < 1 or > 4) return [];
         var captured = actors.Select(actor => actor.Session.CaptureFiendwarAreaTravel(actor, encounter.Request)).ToArray();
         if (captured.Any(row => row is null)) { reason = "fiendwar-area-travel-rejected"; return []; }
-        using var movement = encounter.Battle.ReserveFiendwarAreaMovement(actors, encounter.Source, encounter.Request.Area);
-        if (movement is null) { reason = "fiendwar-area-unavailable"; return []; }
-        var result = GameSession.CommitFiendwarAreaTravel(captured.Select(row => row!).ToArray(), movement,
+        var result = GameSession.PrepareFiendwarAreaTransition(captured.Select(row => row!).ToArray(), encounter,
             () => registry.IsCurrent(encounter.Raid) && actors.All(actor => actor.IsCurrent &&
                 actor.Session.CurrentRaidBattle(actor) == encounter.Battle));
         if (result.Length == 0) return [];
-        foreach (var row in result) Travelled(row.Actor.Session);
         reason = null;
         return result;
     }
@@ -53,11 +67,11 @@ internal sealed class FiendwarDungeonService(RaidRegistry registry, PartyService
             registry.IsCurrent(encounter.Raid) && encounter.Battle.AllowsFiendwarEntry(encounter.Dungeon) &&
             receipts.Length == encounter.Members.Members.Length && receipts.All(row =>
                 encounter.Members.Members.Any(member => member.Actor == row.Actor) && row.Actor.IsCurrent &&
-                row.Actor.Owner.Generation == row.Travel.Generation && row.Actor.Session.SelectionEpoch == row.Travel.SelectionEpoch &&
-                row.Actor.Session.Phase == SessionPhase.Town && ReferenceEquals(row.Actor.Session.Selected, row.Travel.Character) &&
-                row.Travel.Character.Position is { Town: 57 } position && position.Area == encounter.Request.Area &&
+                row.Actor.Owner.Generation == row.Transition.Generation && row.Actor.Session.SelectionEpoch == row.Transition.SelectionEpoch &&
+                row.Actor.Session.Phase == SessionPhase.Town && ReferenceEquals(row.Actor.Session.Selected, row.Transition.Expected) &&
+                row.Transition.Pending.IsCurrent && row.Transition.Pending.Target == encounter.Target &&
                 row.Actor.Session.CurrentRaidBattle(row.Actor) == encounter.Battle &&
-                encounter.Battle.FiendwarPosition(row.Actor.Character) == encounter.Request.Area));
+                encounter.Battle.FiendwarAdmissionPosition(row.Actor) == encounter.Request.Area));
         }
         catch (InvalidOperationException error) when (error.Message == "组合成员租约已失效" && receipts.Any(row => !row.Actor.Owner.IsCurrent))
         { return false; }
@@ -71,7 +85,7 @@ internal sealed class FiendwarDungeonService(RaidRegistry registry, PartyService
             !member.Actor.IsCurrent || session.CurrentRaidBattle(member.Actor) is not { Kind: RaidKind.Fiendwar } battle ||
             battle.Instance != start.InstanceId || battle.FiendwarPosition(member.Actor.Character) != position.Area ||
             battle.FiendwarDefinition is not { } definition || definition.Guide != raid.Guide ||
-            !definition.Areas.TryGetValue(position.Area, out var area) || area.DungeonId <= 0 ||
+            !definition.Areas.TryGetValue(battle.FiendwarAdmissionPosition(member.Actor), out var area) || area.DungeonId <= 0 ||
             !battle.AllowsFiendwarEntry(area.DungeonId)) return null;
         return area.DungeonId;
     }
@@ -81,7 +95,10 @@ internal sealed class FiendwarDungeonService(RaidRegistry registry, PartyService
         var actor = raid.Members.Single(member => ReferenceEquals(member.Actor.Session, session)).Actor;
         var battle = session.CurrentRaidBattle(actor);
         if (battle is null) return raid;
+        if (battle.CaptureFiendwarPending(actor) is { } pending)
+            return raid with { Members = raid.Members.Where(member => pending.Members.Any(row => row.Actor == member.Actor)).ToImmutableArray() };
         var members = raid.Members.Where(member =>
+            battle.CaptureFiendwarPending(member.Actor) is null &&
             battle.FiendwarPosition(member.Actor.Character) == battle.FiendwarPosition(actor.Character)).ToImmutableArray();
         if (members.Length > 4)
         {
@@ -99,16 +116,18 @@ internal sealed class FiendwarDungeonService(RaidRegistry registry, PartyService
         if (Find(initiator) is not { Type: 2, Started: { } start } raid ||
             raid.Members.SingleOrDefault(member => ReferenceEquals(member.Actor.Session, initiator)) is not { } anchor ||
             initiator.CurrentRaidBattle(anchor.Actor) is not { Kind: RaidKind.Fiendwar } battle || battle.Instance != start.InstanceId ||
-            battle.FiendwarAreaForDungeon(dungeon) is not { } area || battle.FiendwarPosition(anchor.Actor.Character) != area ||
+            battle.FiendwarAreaForDungeon(dungeon) is not { } area || battle.FiendwarAdmissionPosition(anchor.Actor) != area ||
             !battle.AllowsFiendwarEntry(dungeon)) return null;
-        var members = EncounterMembers(initiator, raid).Members.Where(member => member.Actor.IsCurrent && battle.FiendwarPosition(member.Actor.Character) == area)
+        var members = EncounterMembers(initiator, raid).Members.Where(member => member.Actor.IsCurrent && battle.FiendwarAdmissionPosition(member.Actor) == area)
             .OrderBy(member => member == anchor ? 0 : 1).ThenBy(member => member.Slot).ToArray();
-        if (members.Length is < 1 or > 4 || members.Any(member => member.Actor.Session.Phase != SessionPhase.Town)) return null;
+        if (members.Length is < 1 or > 4 || members.Any(member => member.Actor.Session.Phase != SessionPhase.Town ||
+            !battle.CanEnterFiendwarEncounter(member.Actor))) return null;
         if (expectedMembers is not null && (members.Length != expectedMembers.Members.Length ||
             members.Any(member => !expectedMembers.Members.Any(expected => expected.Actor == member.Actor)))) return null;
         var grouped = AccountOwners.Lease.ExecuteGroup(members.Select(member => (member.Actor.Owner, member.Actor.Character)).ToArray(),
             () => registry.IsCurrent(raid) && members.All(member => member.Actor.IsCurrent &&
-                battle.FiendwarPosition(member.Actor.Character) == area && member.Actor.Session.Selected?.Position is { Town: 57 } position && position.Area == area)
+                battle.CanEnterFiendwarEncounter(member.Actor) && battle.FiendwarAdmissionPosition(member.Actor) == area && member.Actor.Session.Selected?.Position is { Town: 57 } position &&
+                (position.Area == area || battle.CaptureFiendwarPending(member.Actor)?.Target.Area == area))
                 ? parties.GroupFiendwar(battle.Instance, members.Select(member => member.Actor).ToArray()) : null);
         if (grouped is not { } result) return null;
         parties.Publish(result.Notices);
@@ -127,13 +146,14 @@ internal sealed class FiendwarDungeonService(RaidRegistry registry, PartyService
         var anchor = actors[0]!;
         var battle = initiator.CurrentRaidBattle(anchor);
         if (battle is not { Kind: RaidKind.Fiendwar } || battle.Instance != start.InstanceId ||
-            battle.FiendwarAreaForDungeon(dungeon) is not { } area || actors.Any(actor => battle.FiendwarPosition(actor!.Character) != area)) return [];
+            battle.FiendwarAreaForDungeon(dungeon) is not { } area || actors.Any(actor => battle.FiendwarAdmissionPosition(actor!) != area)) return [];
         var activeCatalog = raid.Guide ? guideCatalog : catalog;
         if (activeCatalog is not { Ready: true } || battle.FiendwarDefinition?.Guide != raid.Guide) return [];
         string? rejection = "fiendwar-selection-changed";
         var notices = AccountOwners.Lease.ExecuteGroup(actors.Select(actor => (actor!.Owner, actor.Character)).ToArray(), () =>
         {
-            if (!parties.IsCurrent(party) || !registry.IsCurrent(raid) || actors.Any(actor => !actor!.IsCurrent)) return [];
+            if (!parties.IsCurrent(party) || !registry.IsCurrent(raid) || actors.Any(actor => !actor!.IsCurrent ||
+                !battle.CanEnterFiendwarEncounter(actor))) return [];
             if (replay)
             {
                 if (initiator.ReplayAntonLoading(dungeon) is not { } receipt) return [];
@@ -145,8 +165,9 @@ internal sealed class FiendwarDungeonService(RaidRegistry registry, PartyService
             if (!battle.AllowsFiendwarEntry(dungeon) || activeCatalog.Find(dungeon) is not { } definition) return [];
             var mazes = definition.Mazes.Where(maze => maze.QuestConnectionTokens.Count == 0).Select(maze => maze.SourceOrdinal).ToArray();
             if (battle.FiendwarTarget(dungeon, mazes) is not { } target) { rejection = "fiendwar-maze-unavailable"; return []; }
+            if (actors.Any(actor => battle.CaptureFiendwarPending(actor!) is { } pending && pending.Target != target)) return [];
             byte encounterKey = checked((byte)(raid.Members.Single(member => member.Actor == anchor).Slot + 1));
-            var scale = battle.FiendwarEntryScale(dungeon, actors.Select(actor => actor!.Character));
+            var scale = battle.FiendwarEntryScale(dungeon, actors.Select(actor => actor!.Character), target);
             var fromTown = actors.ToDictionary(actor => actor!.Character, actor => actor!.Session.Phase == SessionPhase.Town);
             var selections = actors.Select(actor => new RaidDungeonSelection(new(start.InstanceId, actor!, 0, encounterKey, activeCatalog,
                 () => actor!.IsCurrent && registry.Find(actor)?.Started?.InstanceId == start.InstanceId,

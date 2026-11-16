@@ -11,7 +11,9 @@ internal sealed partial class GameSession
             !towns.Areas.TryGetValue(((byte)room.Town, (byte)room.Area), out var area)) return null;
         if (combat.Battle.Kind == RaidKind.Fiendwar) room = room with { Area = combat.Battle.FiendwarPosition(actor.Character) };
         if (!towns.Areas.TryGetValue(((byte)room.Town, (byte)room.Area), out area)) return null;
-        if (character.Position.Town == room.Town && character.Position.Area == room.Area)
+        bool imprisoned = combat.Battle.Kind == RaidKind.Fiendwar && combat.Battle.FiendwarImprisoned(actor);
+        if (character.Position.Town == room.Town && character.Position.Area == room.Area &&
+            (!imprisoned || character.Return == character.Position))
             return new Game.Town.TownTravelReceipt(character, owner.Generation, SelectionEpoch);
         var target = new GameWorld.Towns.Location(area.Town, area.Area, 0, 0);
         if (towns.DestinationAdmission(target, character.Level, completed) != "ready") return null;
@@ -20,7 +22,7 @@ internal sealed partial class GameSession
                 .Select(link => towns.Entrance(new(link.Town, link.Area, 0, 0), target, completed)).FirstOrDefault(position => position is not null);
         if (landing is null && combat.Battle.Kind == RaidKind.Fiendwar) landing = towns.Spawn(target, completed);
         // 普雷候战区不是普通返回地区；重返只恢复攻坚落点，保留进入频道前的完整返回点。
-        var back = combat.Battle is { Kind: RaidKind.Prey, PreyGuide: false } ? character.Return : null;
+        var back = imprisoned ? landing : combat.Battle is { Kind: RaidKind.Prey, PreyGuide: false } ? character.Return : null;
         return landing is null ? null : CommitTravel(new(landing, back, "ready"));
     });
 

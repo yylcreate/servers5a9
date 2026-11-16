@@ -198,7 +198,15 @@ internal sealed partial class InventoryCashShopService(ItemCatalog catalog, Cash
             }
             else
             {
-                if (requested.PaymentMode != 0 || product.CeraPrice < 0) return InventoryResult.Reject(17);
+                // 原生装扮礼包购买窗使用1标记期限选项；它仍购买源盒并按商品真实价格扣款。
+                // 仅适配本批独立编号、无兑换券和奖励选择段的装扮礼包，不改变单件装扮兑换。
+                bool importedAvatarPackage = requested.PaymentMode == 1 && !selectedPackage &&
+                    requested.RelatedItemId == 0 && requested.RelatedSlot == 0 &&
+                    (product.Section == "package" && product.ItemId is >= 491000001 and <= 491000428 ||
+                     product.Section == "community package" && product.ItemId is >= 491010001 and <= 491011262) &&
+                    avatars?.Get(product.ItemId).Available == true;
+                if (requested.PaymentMode != 0 && !importedAvatarPackage || product.CeraPrice < 0)
+                    return InventoryResult.Reject(17) with { RejectReason = "cash_shop_product_payment_mode" };
                 total += product.CeraPrice;
                 gold += product.GoldPrice;
                 var template = !devilProduct && !privilegeProduct && CurrencyWallet.RewardKind(product.ItemId) is null && !pieces.ByPiece.ContainsKey(product.ItemId) &&

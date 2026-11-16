@@ -49,6 +49,7 @@ internal static class TcpRegressionTests
         ("fiendwar-facility-rules", (_, _, resources) => FiendwarBattlefieldTests.RunFacilitiesAsync(resources.Archive)),
         ("fiendwar-neutral-rules", (_, _, resources) =>
         {
+            FiendwarResourceTests.RunCore();
             FiendwarBattlefieldTests.RunNeutralRules(resources.Archive);
             return Task.CompletedTask;
         }),
@@ -693,6 +694,7 @@ internal static class TcpRegressionTests
             DungeonSettlementTests.RunGuildDungeonStorage(resources.Archive);
             return Task.CompletedTask;
         }),
+        ("strongway2019-event", (_, _, resources) => { Strongway2019RewardTests.EventClaims(); Strongway2019RewardTests.EventResources(resources.Archive, resources.ItemResources); return Task.CompletedTask; }),
         ("database-schema", (_, _, _) => { DatabaseSchemaTests.Run(); return Task.CompletedTask; }),
         ("notice-storage", (_, _, _) => { ClientSettingsStoreTests.SeenNoticeStorage(); return Task.CompletedTask; }),
         ("notice", SeenNoticeTcpTests.RunAsync),

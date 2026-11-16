@@ -157,7 +157,7 @@ internal static partial class CashShopTcpTests
     static void AssertPromotionNativeUnavailableRefresh(WirePacket packet, long count, IReadOnlyList<ushort> extraEvents)
         => AssertPromotionNativeEvents(ReadPromotionNativeRefresh(packet), null, null, extraEvents, count);
 
-    static byte[] ReadPromotionNativeRefresh(WirePacket packet)
+    internal static byte[] ReadPromotionNativeRefresh(WirePacket packet)
     {
         That(packet is { Kind: 0, Opcode: 108, Protected: true }, "购买刷新沿原保护压缩108发布，不重复ACK");
         using var compressed = new MemoryStream(packet.Body);

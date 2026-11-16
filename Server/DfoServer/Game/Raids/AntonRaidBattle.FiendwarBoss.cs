@@ -10,12 +10,12 @@ internal sealed partial class AntonRaidBattle
     static readonly TimeSpan FiendwarBossWindow = TimeSpan.FromSeconds(15);
     static readonly TimeSpan FiendwarBossReportGrace = TimeSpan.FromSeconds(5);
 
-    internal FiendwarCombatScale FiendwarEntryScale(int dungeon, IEnumerable<ushort> actors)
+    internal FiendwarCombatScale FiendwarEntryScale(int dungeon, IEnumerable<ushort> actors, FiendwarDungeonTarget? target = null)
     {
         lock (gate)
             return FiendwarAreaForDungeon(dungeon) is 30 or 31
                 ? fiendwarBossScale ??= new(members.Keys.Select(actor => actor.Character), sharedBoss: true)
-                : new(actors, original: fiendwarDefinition!.Guide);
+                : new(actors, original: fiendwarDefinition!.Guide, grade: target?.Grade ?? 1);
     }
 
     static FiendwarWorld BossSide(int area) => area == 30 ? FiendwarWorld.Black : FiendwarWorld.White;
