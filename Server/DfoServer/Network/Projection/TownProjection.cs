@@ -7,6 +7,7 @@ using DfoServer.Network.Builders.Inventory;
 using DfoServer.Network.Projection.Inventory;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Town;
+using DfoServer.Game.Raids;
 using DfoServer.Game.Dungeons;
 using DfoServer.Game.Events;
 using DfoServer.Game.CashShopPromotions;
@@ -542,7 +543,7 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
         bool joined = context.Owner.Execute(() =>
         {
             if (!CanSend()) return false;
-            presence?.Join(context.Owner, context.Sender, receipt.Character, context.Channel, context.Session.ReadAdventureName(), pvpGrade: context.Session.ReadPvpGrade(receipt.Character));
+            presence?.Join(context.Owner, context.Sender, receipt.Character, context.Channel, context.Session.ReadAdventureName(), pvpGrade: context.Session.ReadPvpGrade(receipt.Character), scope: context.Session.CaptureRaidTownScope(receipt.Character));
             if (arrival is not null)
                 presence?.Publish(context.Owner, context.Sender, (ushort)NotiPacketType.SHOW_EFFECT, arrival, "teleport_aura_arrival_peer");
             return true;
@@ -606,10 +607,26 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
             if (!query.IsCurrent() || !ReferenceEquals(context.Session.Selected, captured) || !(canJoin?.Invoke() ?? true)) return false;
             if (panel is not null)
                 GuildDungeons?.Post(context, panel, query.IsCurrent);
-            presence?.Join(context.Owner, context.Sender, captured, context.Channel, context.Session.ReadAdventureName(), pvpGrade: context.Session.ReadPvpGrade(captured));
+            presence?.Join(context.Owner, context.Sender, captured, context.Channel, context.Session.ReadAdventureName(), pvpGrade: context.Session.ReadPvpGrade(captured), scope: context.Session.CaptureRaidTownScope(captured));
             GuildEconomy?.Post(context, force: true);
             return true;
         });
+    }
+
+    internal void RefreshRaidScope(GameConnectionContext context, RaidActor recipient)
+    {
+        try
+        {
+            recipient.Owner.Execute(() =>
+            {
+                if (recipient.IsCurrent && context.Session.Ready && context.Session.CanChangeTownParty &&
+                    context.Session.Selected is { } character)
+                    presence?.Refresh(context.Owner, context.Sender, character, broadcast: false, allowMissing: true,
+                        scope: context.Session.CaptureRaidTownScope(character), sameAreaOnly: true);
+                return true;
+            });
+        }
+        catch (InvalidOperationException) when (!recipient.Owner.IsCurrent) { }
     }
 
     internal void QueueRaidDeparture(GameConnectionContext context, Character character, Func<bool> current)
@@ -633,7 +650,7 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
     {
         context.Sender.Post(0, (ushort)NotiPacketType.USER_AREA, TownPackets.Position(character, true), "raid_waiting_area", current);
         context.Sender.Post(0, (ushort)NotiPacketType.AREA_USERS, TownPackets.Transition(character), "raid_waiting_transition", current);
-        presence?.Join(context.Owner, context.Sender, character, context.Channel, context.Session.ReadAdventureName(), pvpGrade: context.Session.ReadPvpGrade(character));
+        presence?.Join(context.Owner, context.Sender, character, context.Channel, context.Session.ReadAdventureName(), pvpGrade: context.Session.ReadPvpGrade(character), scope: context.Session.CaptureRaidTownScope(character));
     }
 
     public async Task ReturnToSelectionAsync(GameConnectionContext context, Func<bool>? canReturn = null)
@@ -703,7 +720,7 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
         context.Owner.Execute(() =>
         {
             if (CanSend())
-                presence?.Join(context.Owner, context.Sender, receipt.Character, context.Channel, context.Session.ReadAdventureName(), pvpGrade: context.Session.ReadPvpGrade(receipt.Character));
+                presence?.Join(context.Owner, context.Sender, receipt.Character, context.Channel, context.Session.ReadAdventureName(), pvpGrade: context.Session.ReadPvpGrade(receipt.Character), scope: context.Session.CaptureRaidTownScope(receipt.Character));
             return true;
         });
     }
@@ -828,17 +845,26 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
 
     public void Move(GameConnectionContext context, ushort scaledSpeed = 100)
     {
-        if (context.Session.Selected is { } c)
-            presence?.Move(context.Owner, context.Sender, c, scaledSpeed);
+        context.Owner.Execute(() =>
+        {
+            if (context.Session.Selected is { } c)
+                presence?.Move(context.Owner, context.Sender, c, scaledSpeed, context.Session.CaptureRaidTownScope(c));
+            return true;
+        });
     }
 
     public void Remove(GameConnectionContext context) => presence?.Remove(context.Sender);
     public void Refresh(GameConnectionContext context, bool marriageOnly = false, string? adventureName = null,
         DfoServer.Game.Pvp.PvpDisplayGrade? pvpGrade = null)
     {
-        if (context.Session.Selected is { } c)
-            presence?.Refresh(context.Owner, context.Sender, c, adventureName ?? context.Session.ReadAdventureName(),
-                marriageOnly: marriageOnly, pvpGrade: pvpGrade ?? context.Session.ReadPvpGrade(c));
+        context.Owner.Execute(() =>
+        {
+            if (context.Session.Selected is { } c)
+                presence?.Refresh(context.Owner, context.Sender, c, adventureName ?? context.Session.ReadAdventureName(),
+                    marriageOnly: marriageOnly, pvpGrade: pvpGrade ?? context.Session.ReadPvpGrade(c),
+                    scope: context.Session.CaptureRaidTownScope(c));
+            return true;
+        });
     }
     public async Task DetachAsync(GameConnectionContext context)
     {

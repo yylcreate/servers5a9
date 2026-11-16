@@ -832,6 +832,44 @@ internal sealed partial class TcpPeer : IDisposable
             case 833:
                 CheckParticularHellUsage(packet.Body);
                 break;
+            case 1304:
+            {
+                // 周切复用活动维护入口；预期从当前角色账号的原始账本独立计算，不调用生产Builder。
+                var at = fixture!.UtcNow;
+                var day = at.ToOffset(TimeSpan.FromHours(8)).AddHours(-6).Date;
+                var wednesday = day.AddDays(-((int)day.DayOfWeek - (int)DayOfWeek.Wednesday + 7) % 7);
+                int week = wednesday.Year * 10000 + wednesday.Month * 100 + wednesday.Day;
+                var account = fixture.Query("SELECT account FROM characters WHERE id=$p0", Id).Single()[0];
+                var clears = fixture.Query("""
+                    SELECT c.week,c.instance_id,s.mode,s.elapsed_ms FROM character_strongway2019_completions c
+                    JOIN character_strongway2019_statistics s
+                      ON s.account=c.account AND s.character_id=c.character_id AND s.instance_id=c.instance_id
+                    WHERE c.account=$p0 AND c.created_at<=$p1 AND s.elapsed_ms IS NOT NULL
+                    """, account, at.ToUnixTimeSeconds());
+                int CountClears(int mode, bool currentWeek = false, bool timed = false) => clears
+                    .Where(row => Convert.ToInt32(row[2]) == mode && (!currentWeek || Convert.ToInt32(row[0]) == week) &&
+                        (!timed || Convert.ToInt64(row[3]) <= 420000))
+                    .Select(row => row[1]).Distinct().Count();
+                int simple = CountClears(0, currentWeek: true);
+                int[] progress = [simple, simple, CountClears(2), CountClears(3), CountClears(3, timed: true)];
+                int[] goals = [1, 3, 5, 5, 1];
+                var claims = fixture.Query("SELECT spec_id,period FROM account_strongway2019_event_claims WHERE account=$p0", account);
+                byte[] expected = Build(writer =>
+                {
+                    writer.Write((byte)5);
+                    for (byte id = 0; id < 5; id++)
+                    {
+                        bool claimed = claims.Any(row => Convert.ToInt32(row[0]) == id &&
+                            Convert.ToInt32(row[1]) == (id < 2 ? week : 0));
+                        writer.Write(id);
+                        writer.Write(claimed ? (byte)1 : (byte)0);
+                        writer.Write(checked((ushort)Math.Min(progress[id], goals[id])));
+                    }
+                });
+                TestCheck.Bytes(packet.Body, expected, "在线周切1304完整五档、已领及进度对应当前账号与周期账本");
+                ReadStrongwayEvent(packet);
+                break;
+            }
             case 1536:
                 TestCheck.That(packet.Body.Length == 5 && packet.Body[2] <= 6 && packet.Body[3] == 0 && packet.Body[4] == 0,
                     "在线强袭信息保持完整五字节");
