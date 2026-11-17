@@ -140,6 +140,7 @@ internal static class ExpertJobLearningTests
                 "放弃副职业清理当前与持久化已学图，不泄漏到下一职业");
             DatabaseSchemaTests.RewindRaidLifecycle(path);
             using (var db = database.Open()) DatabaseSchemaTests.RemoveEmptyPromotionFixtureSchema(db);
+            DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(path);
             Sql(DatabaseSchemaTests.GuildExtensionFixtureRewindSql + "ALTER TABLE character_expert_job DROP COLUMN learned_recipes; ALTER TABLE characters DROP COLUMN selected_skill_tree; PRAGMA user_version=77");
             _ = new SqliteGameDatabase(path);
             That(repository.LoadCharacter(owner, 0).ExpertJobRecipes.IsEmpty, "v77旧库升级为空学习集合，不凭等级补造学习记录");

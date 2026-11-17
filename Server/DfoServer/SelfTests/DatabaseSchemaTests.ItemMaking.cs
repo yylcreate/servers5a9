@@ -23,6 +23,7 @@ internal static partial class DatabaseSchemaTests
         {
             Check(Query(db, "SELECT count(*) FROM item_making_skill_info") is 0L, "新角色默认零熟练度，不额外写空行");
             RemoveSkillTreeExpansionSchema(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, "DROP TABLE item_making_skill_info; DROP TABLE character_weekly_dungeon; PRAGMA user_version=75");
             using var tx = db.BeginTransaction();
             ItemMakingSkillSchema.Upgrade(db, tx);
@@ -72,6 +73,7 @@ internal static partial class DatabaseSchemaTests
         using (var db = Open(collision))
         {
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, "DROP TABLE item_making_skill_info; CREATE TABLE item_making_skill_info(unknown INTEGER); PRAGMA user_version=76");
         }
         Reject<InvalidDataException>(() => _ = new CharacterRepository(collision), "未知同名表不能被迁移当作合法经验覆盖");
@@ -84,6 +86,7 @@ internal static partial class DatabaseSchemaTests
         using (var db = Open(preview))
         {
             RemoveSkillTreeExpansionSchema(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, "DROP TABLE character_weekly_dungeon; PRAGMA user_version=76");
         }
         oldRepository = new(preview);

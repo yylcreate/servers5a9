@@ -7,6 +7,7 @@ using DfoServer.Game.Dungeons;
 using DfoServer.Game.Session;
 using DfoServer.Game.Raids;
 using DfoServer.Network.Protocol;
+using DfoServer.Network.Projection;
 using DfoServer.Network.Parsers;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Currency;
@@ -32,6 +33,7 @@ internal static partial class FiendwarRaidTcpTests
         var results = new HashSet<ushort>();
         var victories = new HashSet<ushort>();
         var dungeonScenes = new HashSet<ushort>();
+        var clearFrames = new Dictionary<ushort, (int Clear, int Town)>();
         var movieCards = new HashSet<ushort>();
         var movieChoices = new HashSet<(ushort Character, byte Kind)>();
         var teamRewards = new Dictionary<ushort, Dictionary<ushort, byte[]>>();
@@ -229,15 +231,30 @@ internal static partial class FiendwarRaidTcpTests
                     Convert.ToInt64(fixture.Query("SELECT revive_coins FROM characters WHERE id=$p0", target.Id)[0][0]) == coins - (index < 4 ? 1 : 0),
                     "共享四币实际扣钱包与第五次拒绝：" + index);
             }
-            foreach (var peer in first) { peer.Send(42); Drain(peer); }
-            // 取消罚站后立即原地重进；先前死亡与用币不能污染新Run。
+            var spentRun = Sessions(first)[0].PartyDungeon!.Id;
+            int? coinLimit = Sessions(first)[0].CurrentFormalDungeonScene()!.Entry.CoinLimit;
+            RetreatDefeatedTeam(first);
+            // 真实战败回基地，等原禁闭截止后沿原生路线重进；不补币或清空个人惩罚。
             entry = Enter(first, 15);
+            var freshSession = Sessions(first)[0];
+            var freshActor = freshSession.ReadLukeDisconnectActorHint()!;
+            var freshBattle = freshSession.CurrentRaidBattle(freshActor)!;
+            Guid freshRun = freshSession.PartyDungeon!.Id;
+            That(freshRun != spentRun && freshSession.CurrentFormalDungeonScene()!.Entry.CoinLimit == coinLimit &&
+                freshBattle.StatusSnapshot(freshBattle.View).Single(row => row.Run == freshRun).UsedCoins == 0,
+                "战败后真实新Run身份不同、共享用币为零且保留原CoinLimit，旧钱包消耗不回填");
             // 四人场保留雷达，走真实终局正例；其余人数继续覆盖拆过设施的负例。
             if (count != 4) Clear(first, 15, entry);
+            var clearedView = freshBattle.View;
             if (count is 1 or 8)
+            {
                 ReturnFromClearedMenu(first, count == 1 ? (byte)0 : (byte)1);
+                That(freshBattle.View.FiendwarFailureCounts == clearedView.FiendwarFailureCounts &&
+                    freshBattle.View.FiendwarRecoveryEnds == clearedView.FiendwarRecoveryEnds,
+                    "真正Clear后的原菜单退出不增加战败次数或重置禁闭截止");
+            }
             else
-                foreach (var peer in first) { peer.Send(42); Drain(peer); }
+                RetreatDefeatedTeam(first);
             That(first.All(peer => fixture.Query("SELECT state FROM character_raid_runs WHERE character_id=$p0", peer.Id) is [[0L]]),
                 "四人真实终图死亡清雷达只记局部成果");
             That(peers.All(peer => fixture.Query("SELECT count(*) FROM guild_contribution_events WHERE source=5 AND character_id=$p0", peer.Id) is [[0L]]),
@@ -251,6 +268,17 @@ internal static partial class FiendwarRaidTcpTests
             // 一人/八人保留局部超时；单人另有299秒断线，四人保留较短安全通关正例。
             if (count != 4)
             {
+                var sessions = Sessions(timed);
+                var actors = sessions.Select(session => session.ReadLukeDisconnectActorHint()!).ToArray();
+                var battle = sessions[0].CurrentRaidBattle(actors[0])!;
+                Guid timedRun = sessions[0].PartyDungeon!.Id;
+                var timedTarget = sessions[0].CurrentFiendwarPending()!.Target;
+                var counts = actors.Select(actor => battle.View.FiendwarFailureCounts.GetValueOrDefault(actor.Character)).ToArray();
+                const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                DateTimeOffset deadline;
+                lock (typeof(AntonRaidBattle).GetField("gate", flags)!.GetValue(battle)!)
+                    deadline = ((Dictionary<Guid, (int Area, FiendwarCombatScale Scale, DateTimeOffset Started, DateTimeOffset Deadline)>)
+                        typeof(AntonRaidBattle).GetField("fiendwarEncounters", flags)!.GetValue(battle)!)[timedRun].Deadline;
                 clock.Advance(raid.Fiendwar!.Areas[17].LimitSeconds * 2);
                 foreach (var peer in timed)
                 {
@@ -259,13 +287,20 @@ internal static partial class FiendwarRaidTcpTests
                     for (int budget = 0; budget < 256 && !exitSeen; budget++)
                     {
                         var frame = peer.Read();
-                        exitSeen = frame is { Kind: 0, Opcode: 24, Body.Length: >= 4 } && frame.Body[0] == 57 && frame.Body[1] == 17;
+                        Observe(peer, frame);
+                        exitSeen = frame is { Kind: 0, Opcode: 24, Body.Length: >= 4 } && frame.Body[0] == 57 &&
+                            frame.Body[1] == battle.FiendwarBaseArea;
                     }
-                    That(exitSeen, "局部超时自动返回原战场区域，不要求客户端主动撤退"); Drain(peer);
+                    That(exitSeen, "局部超时自动返回资源基地，不要求客户端主动撤退"); Drain(peer);
                 }
+                That(battle.View.Fiendwar!.FailedTargets[17] == new FiendwarFieldEncounter(timedRun, timedTarget) &&
+                    battle.View.Fiendwar.FailedTargetTimes[17] == deadline,
+                    "局部超时准确失败事实匹配超时前冻结的原Run、完整target和真实encounter截止");
+                FinishDefeatRecovery(timed, battle, actors, counts, deadline);
                 Enter(timed, 17);
             }
-            foreach (var peer in timed) { peer.Send(42); Drain(peer); }
+            RetreatDefeatedTeam(timed);
+            if (count == 4 && battlePassProbe is null) VerifyOutpostGrades(first);
             foreach (int camp in new[] { 27, 28, 29 })
             {
                 MoveTeam(first, camp);
@@ -276,7 +311,11 @@ internal static partial class FiendwarRaidTcpTests
                     return;
                 }
                 if (camp == 27) VerifyPlayResultReport(first, true, "原生报告后ESC退场");
+                var beforeClearReturn = freshBattle.View;
                 foreach (var peer in first) { peer.Send(42); Drain(peer); }
+                That(freshBattle.View.FiendwarFailureCounts == beforeClearReturn.FiendwarFailureCounts &&
+                    freshBattle.View.FiendwarRecoveryEnds == beforeClearReturn.FiendwarRecoveryEnds,
+                    "三兵营真正Clear后的42退出不增加个人次数或重置禁闭截止");
                 if (camp != 29)
                 {
                     // 后返回成员的23仍会广播给先返回成员；先收齐本轮全队退场再隔离拒绝请求。
@@ -295,13 +334,15 @@ internal static partial class FiendwarRaidTcpTests
             int firstWorld = count == 4 ? 31 : 30, secondWorld = firstWorld == 30 ? 31 : 30;
             uint firstElementSymbol = firstWorld == 30 ? 92u : 93u, secondElementSymbol = firstWorld == 30 ? 93u : 92u;
             MoveTeam(first, firstWorld);
+            var firstWorldSafe = first.ToDictionary(peer => peer.Id, peer => peer.SavedTownPosition());
             var blackRoom = Clear(first, firstWorld, Enter(first, firstWorld), terminal: false);
             if (count == 8)
             {
                 uint elementBeforeDeath = symbols[(first[0].Id, 92)];
                 ClearMap(first, blackRoom[0].Single(row => row is { Kind: 0, Opcode: 29 }).Body, true);
                 WaitReturn(first);
-                That(first.All(peer => locations[peer.Id] == firstWorld), "机制未完成的提前击杀保留原桥，不冒充跨侧完成");
+                That(first.All(peer => peer.SavedTownPosition() == firstWorldSafe[peer.Id] && locations[peer.Id] == firstWorldSafe[peer.Id].Area),
+                    "机制未完成的提前击杀回真实source安全入口，没有Saved事实不提交桥位置");
                 That(fixture.Query("SELECT phase0_event IS NULL FROM character_raid_runs WHERE character_id=$p0", first[0].Id) is [[1L]],
                     "机制尚未完成就击杀单侧本体，只安全退出原房间、不生成最终资格");
                 blackRoom = Clear(first, 30, Enter(first, 30), terminal: false);
@@ -341,6 +382,15 @@ internal static partial class FiendwarRaidTcpTests
             var white = second.Length == 0 ? first : second;
             MoveTeam(white, secondWorld);
             var whiteRoom = Clear(white, secondWorld, Enter(white, secondWorld), terminal: false);
+            var whiteSessions = Sessions(white);
+            var whiteActors = whiteSessions.Select(session => session.ReadLukeDisconnectActorHint()!).ToArray();
+            Guid whiteRun = whiteSessions[0].PartyDungeon!.Id;
+            That(whiteActors.Select((actor, index) => actor.IsCurrent &&
+                    ReferenceEquals(whiteSessions[index].CurrentRaidBattle(actor), freshBattle) &&
+                    whiteSessions[index].PartyDungeon?.Id == whiteRun && whiteSessions[index].CurrentFormalDungeonScene() is { } scene &&
+                    scene.Entry.RaidEntry?.InstanceId == freshBattle.Instance && scene.Snapshot.Identity.InstanceId == whiteRun &&
+                    scene.Snapshot.Identity.CharacterId == actor.Character).All(value => value),
+                "白侧真实当前成员及场景均绑定原Battle和同一正式Run，不以原地15/16入口必须有pending为前提");
             That(symbols[(white[0].Id, secondElementSymbol)] is >= 5 and <= 8, "另一侧保留第四个必要元素，接力不重抽已做成果");
             BossReport(white, 1, symbols[(white[0].Id, secondElementSymbol)]);
             That(symbols[(white[0].Id, secondElementSymbol)] == 9, "完成第四元素才开启另一侧原窗口");
@@ -363,7 +413,78 @@ internal static partial class FiendwarRaidTcpTests
                     "白世界实际使用一枚共享币，后续成就按本场用币事实判断");
                 foreach (var peer in white.Skip(1)) Drain(peer);
             }
+            AntonRaidBattle.FiendwarPending? finalPending = null;
+            FiendwarBossRound? finalBoss = null;
+            Location[]? finalSources = null;
+            if (count == 8)
+            {
+                finalPending = Sessions(white)[0].CurrentFiendwarPending();
+                That(finalPending is { IsCurrent: true } && ReferenceEquals(finalPending.Battle, freshBattle) && finalPending.RunId == whiteRun &&
+                    Sessions(white).All(session => session.CurrentFiendwarPending() == finalPending),
+                    "最终本体原Run保持精确pending，双侧关门只限制新准入而不能撤销已有Run");
+                finalBoss = finalPending!.Battle.View.FiendwarBoss;
+                finalSources = white.Select(peer => peer.SavedTownPosition()).ToArray();
+                fixture.Sql($"CREATE TRIGGER fail_final_fiendwar_clear BEFORE UPDATE OF area ON characters " +
+                    $"WHEN NEW.id={white[1].Id} AND NEW.area={secondWorld} " +
+                    $"AND (SELECT area FROM characters WHERE id={white[0].Id})={secondWorld} " +
+                    "BEGIN SELECT RAISE(ABORT,'final world clear rollback'); END");
+            }
+            bool finalBaseThreatened = freshBattle.View.Fiendwar!.BaseThreatened;
             ClearMap(white, bossMap, true);
+            if (finalPending is not null)
+            {
+                That(finalPending.IsCurrent && finalPending.Battle.View.FiendwarBoss == finalBoss && !finalPending.Completed &&
+                    white.Select(peer => peer.SavedTownPosition()).SequenceEqual(finalSources!) &&
+                    finalPending.Members.All(row => !finalPending.Battle.HasDungeonContribution(row.Actor, finalPending.RunId!.Value)),
+                    "最后侧真实39的位置事务在第二成员SQL故障时整队回滚，不改变原Boss、位置或贡献");
+                var finalSessions = Sessions(white);
+                AccountOwners.Lease.ExecuteGroup(finalPending.Members.Select(row => (row.Actor.Owner, row.Actor.Character)).ToArray(), () =>
+                {
+                    const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                    var formal = typeof(GameSession).GetProperty("formalDungeon", flags)!;
+                    var facts = finalPending.Members.Select(row =>
+                    {
+                        var dungeon = formal.GetValue(row.Actor.Session)!;
+                        var run = (SinglePlayerDungeonRun)dungeon.GetType().GetProperty("Run")!.GetValue(dungeon)!;
+                        return (row.Actor, Fact: run.ClearFact!);
+                    }).ToArray();
+                    That(facts.All(row => row.Fact is not null && row.Fact.Identity.InstanceId == finalPending.RunId),
+                        "COMMIT故障窗口复用原真实39已保存的全员ClearFact");
+                    var beforeCommit = finalPending.Battle.View;
+                    var selected = finalSessions.Select(session => session.Selected).ToArray();
+                    string sql = fixture.Snapshot("SELECT id,revision,town,area,x,y,return_town,return_area,return_x,return_y FROM characters ORDER BY id");
+                    Guid finalRun = finalPending.RunId!.Value;
+                    var runs = (System.Collections.IDictionary)typeof(AntonRaidBattle).GetField("dungeonRuns", flags)!.GetValue(finalPending.Battle)!;
+                    var raidRun = runs[finalRun]!;
+                    var clearFacts = (System.Collections.IDictionary)raidRun.GetType().GetProperty("ClearFacts")!.GetValue(raidRun)!;
+                    bool reachedCommit = false, installed = false, failedCommit = false;
+                    try
+                    {
+                        _ = finalPending.Battle.CompleteFiendwarDungeon(facts, finalPending, () =>
+                        {
+                            reachedCommit = true;
+                            throw new Microsoft.Data.Sqlite.SqliteException("Controlled final COMMIT failure", 10);
+                        }, () => installed = true);
+                    }
+                    catch (Microsoft.Data.Sqlite.SqliteException) when (reachedCommit) { failedCommit = true; }
+                    That(reachedCommit && failedCommit && !installed && clearFacts.Count == 0 &&
+                        ReferenceEquals(finalPending.Battle.View, beforeCommit) && beforeCommit.FiendwarBoss == finalBoss &&
+                        !finalPending.Completed && finalPending.IsCurrent &&
+                        finalSessions.Select((session, index) => ReferenceEquals(session.Selected, selected[index])).All(value => value) &&
+                        facts.All(row => !finalPending.Battle.HasDungeonContribution(row.Actor, finalRun)) &&
+                        sql == fixture.Snapshot("SELECT id,revision,town,area,x,y,return_town,return_area,return_x,return_y FROM characters ORDER BY id"),
+                        "Join0候选已推演后COMMIT委托抛错，Battle引用、Run.ClearFacts、贡献、pending及全员位置均未安装");
+                    return true;
+                });
+                fixture.Sql("DROP TRIGGER fail_final_fiendwar_clear");
+                int last = Enumerable.Range(0, bossMap[18]).Where(index => bossMap[19 + index * 22 + 21] != 1 &&
+                    bossMap[19 + index * 22 + 13] != 9).OrderBy(index => bossMap[19 + index * 22 + 13] == 3).Last();
+                int at = 19 + last * 22;
+                white[0].Send(39, FormalDungeonTcpTests.Death(U16(bossMap, at + 6), white[0].Id, bossMap[at + 12]));
+                foreach (var peer in white) Drain(peer);
+                That(finalPending.Completed && finalPending.Battle.View.FiendwarBoss is { Joined: true, RemainingHp: 0 },
+                    "同一本体ClearFact重放才原子安装Join0与全员位置，原Run未被新准入关门误取消");
+            }
             foreach (var peer in white) Drain(peer);
             WaitReturn(white);
             foreach (var peer in peers) Drain(peer);
@@ -382,6 +503,8 @@ internal static partial class FiendwarRaidTcpTests
             That(peers.All(peer => fixture.Query("SELECT count(*) FROM character_fiendwar_title_facts WHERE character_id=$p0 AND quest_id=7005", peer.Id)
                     is [[long facilityFacts]] && facilityFacts == (count == 4 ? 1 : 0)),
                 "真实未拆设施通关记一次，拆过雷达的场次不记成就");
+            var safetyTotalsBefore = peers.Select(peer => fixture.Snapshot(
+                "SELECT total FROM character_fiendwar_title_facts WHERE character_id=$p0 AND quest_id=7004", peer.Id)).ToArray();
             foreach (var peer in peers)
             {
                 // 已返场的另一分队沿原生417消费持久事实；客户端任意Delta不能多记或补造。
@@ -389,9 +512,22 @@ internal static partial class FiendwarRaidTcpTests
                     writer.Write(ushort.MaxValue); writer.Write(ushort.MaxValue); }));
                 Drain(peer);
             }
-            That(peers.All(peer => fixture.Query("SELECT total,applied FROM character_fiendwar_title_facts WHERE character_id=$p0 AND quest_id=7004", peer.Id)
-                    is var safetyFacts && (count == 1 ? safetyFacts.Length == 0 : safetyFacts is [[1L, 1L]])),
-                "真实安全通关只记一次，单人长断线曾到基地前线不记；417最大自报不补造或放大事实");
+            That(peers.Select((peer, index) => fixture.Query("SELECT total,applied FROM character_fiendwar_title_facts WHERE character_id=$p0 AND quest_id=7004", peer.Id)
+                    is var safetyFacts && (finalBaseThreatened ? safetyFacts.Length == 0 : safetyFacts is [[1L, 1L]]) &&
+                    safetyTotalsBefore[index] == fixture.Snapshot(
+                        "SELECT total FROM character_fiendwar_title_facts WHERE character_id=$p0 AND quest_id=7004", peer.Id)).All(value => value),
+                "真实终局威胁决定安全事实无行或恰一次；首次417只消费已有事实，不由最大Delta补造total");
+            var safetyFactsBefore = peers.Select(peer => fixture.Snapshot(
+                "SELECT total,applied FROM character_fiendwar_title_facts WHERE character_id=$p0 AND quest_id=7004", peer.Id)).ToArray();
+            foreach (var peer in peers)
+            {
+                peer.Send(417, Build(writer => { writer.Write(7004); writer.Write(ushort.MaxValue);
+                    writer.Write(ushort.MaxValue); writer.Write(ushort.MaxValue); }));
+                Drain(peer);
+            }
+            That(peers.Select((peer, index) => safetyFactsBefore[index] == fixture.Snapshot(
+                    "SELECT total,applied FROM character_fiendwar_title_facts WHERE character_id=$p0 AND quest_id=7004", peer.Id)).All(value => value),
+                "消费后重放417最大自报前后完整事实不变，不重复消费或放大事实");
             foreach (var (peer, index) in peers.Select((peer, index) => (peer, index)))
             {
                 long expected = count == 1 ? 250 : count == 4 || index < 4 ? 1000 : index is 6 or 7 ? 0 : 250;
@@ -521,14 +657,22 @@ internal static partial class FiendwarRaidTcpTests
             fresh.Send(668, BitConverter.GetBytes(candidate!.Key + 1));
             That(Drain(fresh).Any(frame => frame is { Kind: 1, Opcode: 668, Body: [0, 19, 0] }), "错团重返拒绝且不消费候选");
             fresh.Send(668, BitConverter.GetBytes(candidate.Key));
-            That(Drain(fresh).Any(frame => frame is { Kind: 1, Opcode: 668, Body: [1] }), "668实际恢复原Battle与战场位置");
+            var rejoined = Drain(fresh);
+            That(rejoined.Any(frame => frame is { Kind: 1, Opcode: 668, Body: [1] }), "668实际恢复原Battle与战场位置");
+            That(rejoined.Any(frame => frame is { Kind: 0, Opcode: 1522, Body: [] }) &&
+                FacilityIds(rejoined).Order().SequenceEqual(Enumerable.Range(81, 8).Select(value => (uint)value)),
+                "真实668 START后完整同步当前设施，不把重返当作历史设施消息重播");
             // 单人第299秒成功重返后保持在线跨过原300秒，再走原668幂等及后续战场操作。
             if (count == 1 && advanceToDeadline) clock.Advance(1);
             fresh.Send(668, BitConverter.GetBytes(candidate.Key));
-            That(Drain(fresh).Any(frame => frame is { Kind: 1, Opcode: 668, Body: [1] }) &&
+            var replayed = Drain(fresh);
+            That(replayed.Any(frame => frame is { Kind: 1, Opcode: 668, Body: [1] }) &&
                 fixture.Snapshot("SELECT * FROM character_inventory_items WHERE character_id=$p0 ORDER BY item_uid", id) == before &&
                 fixture.Query("SELECT count(*) FROM character_raid_runs WHERE character_id=$p0", id) is [[1L]],
                 "重返及重复请求不重扣门票、不新建入场或重抽奖励");
+            That(replayed.Any(frame => frame is { Kind: 0, Opcode: 1522, Body: [] }) &&
+                FacilityIds(replayed).Order().SequenceEqual(Enumerable.Range(81, 8).Select(value => (uint)value)),
+                "同连接重复668实际重建START后不能沿用旧设施cache而漏掉同步");
             foreach (var peer in peers.Where(peer => peer != fresh)) Drain(peer);
             return fresh;
         }
@@ -901,6 +1045,11 @@ internal static partial class FiendwarRaidTcpTests
         }
         void Observe(TcpPeer peer, WirePacket frame)
         {
+                if (frame is { Kind: 0, Opcode: 31 or 24 })
+                {
+                    var seen = clearFrames.GetValueOrDefault(peer.Id);
+                    clearFrames[peer.Id] = frame.Opcode == 31 ? (seen.Clear + 1, seen.Town) : (seen.Clear, seen.Town + 1);
+                }
                 if (frame is { Kind: 0, Opcode: 1526 or 1527 })
                 {
                     int width = frame.Opcode == 1526 ? 10 : 14;
@@ -998,9 +1147,221 @@ internal static partial class FiendwarRaidTcpTests
             That(before == System.Text.Json.JsonSerializer.Serialize(fixture.Query(
                 "SELECT id,revision FROM characters ORDER BY id")), "支援显示不修改角色持久revision或资产");
         }
+        void RetreatDefeatedTeam(TcpPeer[] team)
+        {
+            var sessions = Sessions(team);
+            var actors = sessions.Select(session => session.ReadLukeDisconnectActorHint()!).ToArray();
+            var battle = sessions[0].CurrentRaidBattle(actors[0])!;
+            Guid run = sessions[0].PartyDungeon!.Id;
+            var target = sessions[0].CurrentFiendwarPending()!.Target;
+            var counts = actors.Select(actor => battle.View.FiendwarFailureCounts.GetValueOrDefault(actor.Character)).ToArray();
+            var failedAt = clock.GetUtcNow();
+            string Wallets() => fixture.Snapshot("SELECT id,revive_coins FROM characters ORDER BY id");
+            string wallets = Wallets();
+            foreach (var peer in team)
+            {
+                peer.Send(42);
+                var frames = Drain(peer);
+                That(frames.Count(row => row is { Kind: 1, Opcode: 42, Body: [1] }) == 1 &&
+                    frames.Any(row => row is { Kind: 0, Opcode: 24, Body: [57, byte area, ..] } && area == battle.FiendwarBaseArea),
+                    "未清图真实42恰一次成功ACK并实际24返回资源基地");
+            }
+            CompletePriorCommands();
+            foreach (var peer in team) Drain(peer);
+            That(battle.View.Fiendwar!.FailedTargets[target.Area] == new FiendwarFieldEncounter(run, target) &&
+                battle.View.Fiendwar.FailedTargetTimes[target.Area] == failedAt && Wallets() == wallets,
+                "主动战败保持原Run、完整target和首次失败时刻，退出不更改先前实际消耗的钱包");
+            FinishDefeatRecovery(team, battle, actors, counts, failedAt);
+        }
+        void FinishDefeatRecovery(TcpPeer[] team, AntonRaidBattle battle, RaidActor[] actors, int[] beforeCounts,
+            DateTimeOffset expectedFailureAt)
+        {
+            CompletePriorCommands();
+            foreach (var peer in team) Drain(peer);
+            var sessions = Sessions(team);
+            var durations = battle.FiendwarDefinition!.DieImprisonSeconds;
+            var counts = battle.View.FiendwarFailureCounts;
+            var ends = battle.View.FiendwarRecoveryEnds;
+            foreach (int index in Enumerable.Range(0, team.Length))
+            {
+                var peer = team[index];
+                var session = sessions[index];
+                var position = session.Selected!.Position;
+                That(session.Phase == SessionPhase.Town && session.PartyDungeon is null && position.Town == 57 &&
+                    position.Area == battle.FiendwarBaseArea && session.Selected.Return == position &&
+                    peer.SavedTownPosition() == position && locations[peer.Id] == battle.FiendwarBaseArea &&
+                    fixture.Query("SELECT town,area,x,y,return_town,return_area,return_x,return_y FROM characters WHERE id=$p0", peer.Id)
+                        .Single().Select(value => Convert.ToInt64(value)).SequenceEqual(new long[]
+                            { position.Town, position.Area, position.X, position.Y, position.Town, position.Area, position.X, position.Y }),
+                    "失败实际退场后Session、真实24、SavedTownPosition和SQL的Position/Return均为资源基地");
+                That(counts[peer.Id] == beforeCounts[index] + 1 && ends[peer.Id] == checked((uint)expectedFailureAt
+                    .AddSeconds(durations[Math.Min(beforeCounts[index], durations.Length - 1)]).ToUnixTimeSeconds()),
+                    "个人战败恰加一次，禁闭截止由失败前计数、独立真实失败时刻及资源末档封顶确定");
+            }
+            var now = clock.GetUtcNow();
+            long stamp = clock.GetTimestamp();
+            uint maxEnd = actors.Max(actor => ends[actor.Character]);
+            var remaining = DateTimeOffset.FromUnixTimeSeconds(maxEnd) - now;
+            if (remaining > TimeSpan.Zero)
+            {
+                int destination = raid.Fiendwar!.Areas[battle.FiendwarBaseArea].Neighbours.First();
+                var source = sessions[0].Selected!.Position;
+                var landing = resources.Towns.Entrance(source, new Location(57, checked((byte)destination), 0, 0), new HashSet<int> { 8672 })
+                    ?? resources.Towns.Spawn(new Location(57, checked((byte)destination), 0, 0), new HashSet<int> { 8672 })
+                    ?? throw new InvalidDataException("Fiendwar base exit has no valid landing");
+                string Assets() => fixture.Snapshot() +
+                    fixture.Snapshot("SELECT * FROM character_inventory_items ORDER BY item_uid") +
+                    fixture.Snapshot("SELECT * FROM character_inventory_slots ORDER BY character_id,list_type,slot_index") +
+                    fixture.Snapshot("SELECT * FROM account_wallets ORDER BY account") +
+                    fixture.Snapshot("SELECT * FROM account_material_balances ORDER BY account,item_id");
+                string assets = Assets();
+                var selected = sessions.Select(session => session.Selected).ToArray();
+                foreach (int index in Enumerable.Range(0, team.Length).Where(index => ends[team[index].Id] > now.ToUnixTimeSeconds()))
+                {
+                    That(!battle.CanEnterFiendwarEncounter(actors[index]), "原截止前领域进图仍被个人禁闭拒绝");
+                    using var movement = battle.ReserveFiendwarMovement(actors[index], destination);
+                    That(movement is null, "原截止前资源基地出口不能预留真实移动");
+                    team[index].Send(36, Area(57, checked((byte)destination), landing.X, landing.Y, 57, checked((ushort)battle.FiendwarBaseArea)));
+                    var rejected = team.Select(Drain).ToArray();
+                    That(rejected.All(frames => !frames.Any(row => row is { Kind: 0, Opcode: 23 or 24 or 27 or 28 or 29 or FiendwarKeyLeaseRequests.Opcode })) &&
+                        sessions.Select((session, member) => ReferenceEquals(session.Selected, selected[member])).All(value => value) &&
+                        Assets() == assets && battle.View.FiendwarFailureCounts == counts && battle.View.FiendwarRecoveryEnds == ends,
+                        "禁闭期真实合法36被拒绝，不发布移动或FWL、不改SQL/revision/完整钱包资产或个人截止");
+                }
+                That(remaining <= TimeSpan.FromSeconds(durations.Max()), "恢复仅推进本次真实禁闭剩余差值，不超过资源末档");
+                int milliseconds = checked((int)(remaining.Ticks / TimeSpan.TicksPerMillisecond));
+                That(TimeSpan.FromMilliseconds(milliseconds) == remaining, "真实绝对截止可精确表示为一次毫秒推进");
+                clock.AdvanceMillisecondsWithoutCallbacks(milliseconds);
+                That(clock.GetUtcNow() == DateTimeOffset.FromUnixTimeSeconds(maxEnd) && clock.GetTimestamp() - stamp == milliseconds,
+                    "只推进一次正差到真实Unix截止，不追加固定等待或一秒宽限");
+            }
+            else
+                That(clock.GetTimestamp() == stamp && clock.GetUtcNow() == now, "截止已经过去时零次推进，不伪造禁闭前拒绝");
+            That(battle.View.FiendwarFailureCounts == counts && battle.View.FiendwarRecoveryEnds == ends &&
+                actors.All(actor => battle.CanEnterFiendwarEncounter(actor)),
+                "到期恢复原角色领域入口，历史次数及绝对截止原样保留，后继原MoveTeam/Enter核真实成功");
+        }
+        void VerifyOutpostGrades(TcpPeer[] team)
+        {
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            FiendwarFacilityEncounter? originalFacility = null;
+            Guid previousRun = Guid.Empty;
+            for (int attempt = 1; attempt <= 4; attempt++)
+            {
+                int grade = Math.Min(3, attempt);
+                MoveTeam(team, 19);
+                _ = Enter(team, 19);
+                var sessions = Sessions(team);
+                var instance = sessions[0].PartyDungeon!;
+                var actors = sessions.Select(session => session.ReadLukeDisconnectActorHint()!).ToArray();
+                var battle = sessions[0].CurrentRaidBattle(actors[0])!;
+                var target = sessions[0].CurrentFiendwarPending()!.Target;
+                var facility = battle.View.FiendwarFacilities[19];
+                originalFacility ??= facility;
+                That(target.Grade == grade && target == (originalFacility.Target with { Grade = grade }) &&
+                    facility.Boss == originalFacility.Boss && instance.Id != previousRun &&
+                    battle.FiendwarScale(instance.Id) is { } scale && scale.Grade == grade &&
+                    scale.ScaleHp(900) == (ulong)(300 * (grade + 2)) && scale.ScaleDefense(900) == (ulong)(300 * (grade + 2)) &&
+                    scale.ScaleAttack(900) == 900,
+                    "真实36/FWL新Run冻结原前哨Boss/代次/serial和一级、二级、三级血防，四人攻击不加Grade");
+                if (previousRun != Guid.Empty)
+                {
+                    foreach (var actor in actors) battle.ReleaseDungeon(actor, previousRun);
+                    That(battle.IsFiendwarRunCurrent(instance.Id), "前哨旧Run迟到释放不拆同serial的新Grade正式Run");
+                }
+                var counts = actors.Select(actor => battle.View.FiendwarFailureCounts.GetValueOrDefault(actor.Character)).ToArray();
+                var failedAt = clock.GetUtcNow();
+                var facilitiesBefore = battle.View.FiendwarFacilities;
+                AntonRaidBattleView expiredOnly;
+                lock (typeof(AntonRaidBattle).GetField("gate", flags)!.GetValue(battle)!)
+                    expiredOnly = (AntonRaidBattleView)typeof(AntonRaidBattle).GetMethod("ProjectFiendwar", flags)!.Invoke(battle,
+                        [battle.View with { FiendwarExpiredRuns = battle.View.FiendwarExpiredRuns.Add(instance.Id) }, battle.View.Fiendwar!])!;
+                That(expiredOnly.FiendwarFacilities == facilitiesBefore, "原Installed Run仅Expired而无准确失败事实不升前哨Grade");
+                var runs = (System.Collections.IDictionary)typeof(AntonRaidBattle).GetField("dungeonRuns", flags)!.GetValue(battle)!;
+                var run = runs[instance.Id]!;
+                void Fail()
+                {
+                    lock (typeof(AntonRaidBattle).GetField("gate", flags)!.GetValue(battle)!)
+                        typeof(AntonRaidBattle).GetMethod("FailFiendwarRunLocked", flags)!.Invoke(battle, [run, failedAt]);
+                }
+                Fail();
+                var failed = battle.View;
+                var upgraded = failed.FiendwarFacilities[19];
+                That(upgraded == (facility with { Target = target with { Grade = Math.Min(3, grade + 1) } }) &&
+                    facilitiesBefore.Where(row => row.Key != 19).All(row => failed.FiendwarFacilities[row.Key] == row.Value) &&
+                    failed.Fiendwar!.FailedTargets[19] == new FiendwarFieldEncounter(instance.Id, target) &&
+                    failed.Fiendwar.FailedTargetTimes[19] == failedAt && !battle.IsFiendwarRunCurrent(instance.Id) &&
+                    (grade == 3 || !battle.IsFiendwarTargetCurrent(target, target.Dungeon, target.MazeOrdinal)) &&
+                    actors.All(actor => battle.CanReturnFiendwarDefeat(actor, instance.Id)),
+                    "准确Installed原Run失败只升原前哨一次且三级封顶，保留失败旧target/首次时刻并拒绝旧选择");
+                Fail();
+                That(ReferenceEquals(battle.View, failed), "前哨同一失败Run重试不再升级或续期");
+                var service = new PartyDungeonService(new DfoServer.Game.Party.PartyService(repository), repository);
+                string Positions() => fixture.Snapshot("SELECT id,revision,town,area,x,y,return_town,return_area,return_x,return_y FROM characters ORDER BY id");
+                int disconnected = -1;
+                if (grade == 1)
+                {
+                    string before = Positions();
+                    fixture.Sql($"CREATE TRIGGER fail_outpost_base BEFORE UPDATE OF area ON characters WHEN NEW.id={team[1].Id} AND NEW.area={battle.FiendwarBaseArea} " +
+                        $"AND (SELECT area FROM characters WHERE id={team[0].Id})={battle.FiendwarBaseArea} BEGIN SELECT RAISE(ABORT,'outpost base rollback'); END");
+                    bool rejected = false;
+                    try { service.ReturnFiendwarDefeat(sessions[0], instance); }
+                    catch (Microsoft.Data.Sqlite.SqliteException) { rejected = true; }
+                    finally { fixture.Sql("DROP TRIGGER fail_outpost_base"); }
+                    That(rejected && Positions() == before && battle.View.FiendwarFacilities[19] == upgraded &&
+                        sessions.All(session => session.PartyDungeon == instance) &&
+                        actors.Select((actor, index) => battle.View.FiendwarFailureCounts.GetValueOrDefault(actor.Character) == counts[index]).All(value => value),
+                        "首次前哨失败后基地SQL整批回滚，重试前Grade只升一次、无人提前加禁闭次数");
+                    clock.AdvanceMillisecondsWithoutCallbacks(5000);
+                    disconnected = peers.FindIndex(peer => ReferenceEquals(peer, team[1]));
+                    That(disconnected >= 0, "真实失败回滚后只断开原四人名册中的第二成员");
+                    team[1].Dispose();
+                    That(SpinWait.SpinUntil(() => fixture.LukeRejoinCandidate(team[1].Id) is { OldOwnerReleased: true },
+                        TimeSpan.FromSeconds(10)), "已有准确失败且基地SQL未消费时，真实断线释放原owner并保留重返候选");
+                    uint expectedEnd = checked((uint)failedAt.AddSeconds(battle.FiendwarDefinition!.DieImprisonSeconds[
+                        Math.Min(counts[1], battle.FiendwarDefinition.DieImprisonSeconds.Length - 1)]).ToUnixTimeSeconds());
+                    That(battle.View.FiendwarFailureCounts.GetValueOrDefault(team[1].Id) == counts[1] + 1 &&
+                        battle.View.FiendwarRecoveryEnds[team[1].Id] == expectedEnd && battle.View.FiendwarFacilities[19] == upgraded &&
+                        actors.Select((actor, member) => member == 1 ||
+                            battle.View.FiendwarFailureCounts.GetValueOrDefault(actor.Character) == counts[member]).All(value => value),
+                        "普通断线只消费本人已有原Run/旧target/首次FailureAt，不因目标已升Grade而漏罚，不提前消费存活队友");
+                    var consumedCounts = battle.View.FiendwarFailureCounts;
+                    var consumedEnds = battle.View.FiendwarRecoveryEnds;
+                    battle.DetachStart(actors[1], disconnected: true);
+                    battle.ReleaseDungeon(actors[1], instance.Id);
+                    That(battle.View.FiendwarFailureCounts == consumedCounts && battle.View.FiendwarRecoveryEnds == consumedEnds &&
+                        battle.View.FiendwarFacilities[19] == upgraded, "旧owner重复断线与迟到原Run释放不重复消费或续期");
+                }
+                var returnedNotices = service.ReturnFiendwarDefeat(sessions[0], instance);
+                That(returnedNotices.Length == team.Length - (disconnected >= 0 ? 1 : 0),
+                    "基地事务只提交仍属原Run的真实成员，断线成员已由准确原失败消费");
+                PartyDungeonProjection.PublishAsync(returnedNotices).GetAwaiter().GetResult();
+                foreach (var peer in team.Where((_, index) => disconnected < 0 || index != 1)) Drain(peer);
+                if (disconnected >= 0)
+                {
+                    var consumedCounts = battle.View.FiendwarFailureCounts;
+                    var consumedEnds = battle.View.FiendwarRecoveryEnds;
+                    team[1] = Reconnect(disconnected, advanceToDeadline: false);
+                    sessions = Sessions(team);
+                    actors = sessions.Select(session => session.ReadLukeDisconnectActorHint()!).ToArray();
+                    That(battle.View.FiendwarFailureCounts == consumedCounts && battle.View.FiendwarRecoveryEnds == consumedEnds &&
+                        actors.All(actor => actor.IsCurrent && ReferenceEquals(actor.Session.CurrentRaidBattle(actor), battle)),
+                        "原角色668重返沿首次截止恢复基地，同团新owner不再消费已完成的原失败");
+                }
+                That(sessions.All(session => session.Phase == SessionPhase.Town &&
+                    session.Selected!.Position.Area == battle.FiendwarBaseArea && session.Selected.Return == session.Selected.Position) &&
+                    actors.Select((actor, index) => battle.View.FiendwarFailureCounts[actor.Character] == counts[index] + 1 &&
+                        battle.View.FiendwarRecoveryEnds[actor.Character] == (uint)failedAt.AddSeconds(battle.FiendwarDefinition!.DieImprisonSeconds[
+                            Math.Min(counts[index], battle.FiendwarDefinition.DieImprisonSeconds.Length - 1)]).ToUnixTimeSeconds()).All(value => value) &&
+                    battle.View.FiendwarFacilities[19] == upgraded,
+                    "前哨原名册实际基地/Return事务与个人次数一起提交，重试仍用首次失败截止且不重升Grade");
+                FinishDefeatRecovery(team, battle, actors, counts, failedAt);
+                previousRun = instance.Id;
+            }
+        }
         void MoveTeam(TcpPeer[] team, int target, int? from = null)
         {
-            int origin = from ?? locations[team[0].Id];
+            int origin = team[0].SavedTownPosition().Area;
             That(team.All(peer => peer.SavedTownPosition().Area == origin), "出发同区成员沿真实原生确认共同移动");
             var queue = new Queue<int>(); queue.Enqueue(origin);
             var previous = new Dictionary<int, int> { [origin] = -1 };
@@ -1032,34 +1393,54 @@ internal static partial class FiendwarRaidTcpTests
                 // 空区仍各自移动；遭遇的一次确认会同时移动出发地成员，不再让假客户端逐人挤进已开战区域。
                 foreach (var member in team)
                 {
+                    if (moved.Any(rows => rows.Any(row => row is { Kind: 0, Opcode: FiendwarKeyLeaseRequests.Opcode }))) break;
                     if (member.SavedTownPosition().Area == next) continue;
                     // 量子确认缺少反向门时原生写0,0，不能预补Spawn坐标掩盖正式旅行解析缺口。
                     member.Send(36, Area(57, checked((byte)next), next is 30 or 31 ? (ushort)0 : arrival.X,
                         next is 30 or 31 ? (ushort)0 : arrival.Y, 57, checked((ushort)origin)));
                     for (int index = 0; index < team.Length; index++) moved[index].AddRange(Drain(team[index]));
                 }
-                That(team.All(peer => peer.SavedTownPosition().Area == next), "真实36提交并保存全部本次同区成员位置");
                 if (moved.Any(rows => rows.Any(row => row is { Kind: 0, Opcode: FiendwarKeyLeaseRequests.Opcode })))
                 {
+                    That(team.All(peer => peer.SavedTownPosition().Area == origin),
+                        "遇敌36整队仅展示目标，真实安全位置直到clear仍保留source");
                     AntonTcpProbe.CompleteFiendwarEntry(team, moved, Drain);
                     for (int index = 0; index < team.Length; index++) nativeEntries[team[index].Id] = moved[index];
                     if (next != target)
                     {
                         Clear(team, next, Enter(team, next));
                         if (battlePassProbeChecked) return;
+                        var clearedBattle = Sessions(team)[0].CurrentRaidBattle(Sessions(team)[0].ReadLukeDisconnectActorHint()!)!;
+                        var beforeReturn = clearedBattle.View;
                         foreach (var member in team) { member.Send(42); Drain(member); }
+                        That(clearedBattle.View.FiendwarFailureCounts == beforeReturn.FiendwarFailureCounts &&
+                            clearedBattle.View.FiendwarRecoveryEnds == beforeReturn.FiendwarRecoveryEnds,
+                            "沿途真正Clear后的42退出不增加个人次数或重置禁闭截止");
                     }
                 }
+                else That(team.All(peer => peer.SavedTownPosition().Area == next), "空区域36即时提交并保存各成员位置");
                 origin = next;
                 foreach (var member in team) locations[member.Id] = next;
             }
             // 八人时另一线路仍持续接收全团战况，不能把数百个合法广播积到最后才读。
             foreach (var other in peers.Where(other => !team.Contains(other))) Drain(other);
         }
+        GameSession[] Sessions(TcpPeer[] team)
+        {
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            var host = typeof(TcpTestFixture).GetField("runtimeHost", flags)!.GetValue(fixture)!;
+            var protocol = host.GetType().GetFields(flags).Select(field => field.GetValue(host)).OfType<DfoServer.Network.Protocol.GameProtocolHandler>().Single();
+            var directory = typeof(DfoServer.Network.Protocol.GameProtocolHandler).GetFields(flags).Select(field => field.GetValue(protocol))
+                .OfType<OnlineSessionDirectory>().Single();
+            return team.Select(peer => directory.Find("fiend" + count + "x" + peers.IndexOf(peer))!).ToArray();
+        }
         List<WirePacket>[] Enter(TcpPeer[] team, int area, bool direct = false)
         {
             foreach (var peer in team) returned.Remove(peer.Id);
             int dungeon = raid.Fiendwar!.Areas[area].DungeonId;
+            if (!team.All(peer => nativeEntries.TryGetValue(peer.Id, out var frames) &&
+                    frames.Any(row => row is { Kind: 0, Opcode: 28 } && U32(row.Body) == (uint)dungeon)) &&
+                team.Any(peer => peer.SavedTownPosition().Area != area)) MoveTeam(team, area);
             bool natural = team.All(peer => nativeEntries.TryGetValue(peer.Id, out var rows) &&
                 rows.Any(row => row is { Kind: 0, Opcode: 28 } && U32(row.Body) == (uint)dungeon));
             List<WirePacket>[] rows;
@@ -1079,6 +1460,7 @@ internal static partial class FiendwarRaidTcpTests
                 That(rows[0].Any(row => row is { Kind: 1, Opcode: 15, Body: [1] }), "原地撤退重进兼容既有连续15/16");
             }
             var map = rows[0].Single(row => row is { Kind: 0, Opcode: 29 }).Body;
+            var frozenScale = Sessions(team)[0].ReplayAntonLoading(dungeon)!.Entry.FiendwarScale!;
             foreach (var frames in rows)
             {
                 That(frames.Count(row => row is { Kind: 0, Opcode: 27 }) == 1 &&
@@ -1086,21 +1468,27 @@ internal static partial class FiendwarRaidTcpTests
                     "团队完成握手后只建立一次原生选图场景，再完整加载");
                 Bytes(frames.Single(row => row is { Kind: 0, Opcode: 29 }).Body, map, "同遭遇共用真实地图、种子和怪物键");
                 int scaledCount = Math.Min(4, area is 30 or 31 ? count : team.Length);
-                if (scaledCount < 4)
+                bool attackScaled = scaledCount < 4;
+                var combat = frames.Single(row => row is { Kind: 0, Opcode: 32752 }).Body;
+                int expectedLength = attackScaled ? 80 : frozenScale.Grade > 1 ? 72 : 56;
+                uint expectedMagic = attackScaled ? 0x3349414Du : frozenScale.Grade > 1 ? 0x3249414Du : 0x3149414Du;
+                That(frames.FindIndex(row => row is { Kind: 0, Opcode: 32752 }) <
+                    frames.FindIndex(row => row is { Kind: 0, Opcode: 29 }) && combat.Length == expectedLength &&
+                    U32(combat) == expectedMagic && U32(combat, 4) != 0 && U32(combat, 8) == (uint)dungeon &&
+                    U32(combat, 12) == U32(map, 14) && U32(combat, 16) == U32(map, 3) &&
+                    combat[20] == map[0] && combat[21] == map[1] && combat[22] == 0 && combat[23] == 0,
+                    "真实遭遇按实际属性选择精确MAI1/2/3，在原生建图前发送完整房间身份及非零serial");
+                if (attackScaled || frozenScale.Grade > 1)
                 {
-                    var combat = frames.Single(row => row is { Kind: 0, Opcode: 32752 }).Body;
-                    That(frames.FindIndex(row => row is { Kind: 0, Opcode: 32752 }) <
-                        frames.FindIndex(row => row is { Kind: 0, Opcode: 29 }) && combat.Length == 80 &&
-                        U32(combat) == 0x3349414D && U32(combat, 8) == (uint)dungeon &&
-                        U32(combat, 12) == U32(map, 14) && combat[20] == map[0] && combat[21] == map[1],
-                        "真实遭遇在原生建图前发送匹配房间身份的MAI3，不以领域公式代替上线参数");
-                    That(U32(combat, 56) == 2 && BinaryPrimitives.ReadSingleLittleEndian(combat.AsSpan(60)) == scaledCount * .25f &&
-                        U32(combat, 72) == 2 && BinaryPrimitives.ReadSingleLittleEndian(combat.AsSpan(76)) == (40 + scaledCount * 15) / 100f,
-                        "真实网络包同时携带冻结HP及物魔攻击倍率，双世界按整团冻结人数");
+                    That(U32(combat, 56) == 2 && BinaryPrimitives.ReadSingleLittleEndian(combat.AsSpan(60)) == frozenScale.HpMultiplier &&
+                        U32(combat, 64) == (frozenScale.Grade > 1 ? 2u : 0u) &&
+                        BinaryPrimitives.ReadSingleLittleEndian(combat.AsSpan(68)) == (frozenScale.Grade > 1 ? frozenScale.GradeMultiplier : 0) &&
+                        (!attackScaled || U32(combat, 72) == 2 &&
+                            BinaryPrimitives.ReadSingleLittleEndian(combat.AsSpan(76)) == frozenScale.AttackPercent / 100f),
+                        "真实MAI按原EntryScale冻结HP及双防Grade倍率，攻击仅沿人数倍率；四人MAI2不携带攻击覆盖字段");
                 }
                 else
-                    That(frames.Single(row => row is { Kind: 0, Opcode: 32752 }).Body is { Length: 56 } native &&
-                        native.Skip(24).All(value => value == 0), "满倍率团队只发送中性房间身份，不修改原生属性");
+                    That(combat.Skip(24).All(value => value == 0), "满倍率团队只发送中性房间身份，不修改原生属性");
             }
             foreach (var (peer, index) in team.Select((peer, index) => (peer, index)))
                 counterRooms[peer.Id] = rows[index].Single(row => row is { Kind: 0, Opcode: 32752 }).Body;
@@ -1131,6 +1519,12 @@ internal static partial class FiendwarRaidTcpTests
         List<WirePacket>[] Clear(TcpPeer[] team, int area, List<WirePacket>[] rows, bool terminal = true)
         {
             int dungeon = raid.Fiendwar!.Areas[area].DungeonId;
+            var sessions = Sessions(team);
+            var originalRuns = sessions.Select(session => session.PartyDungeon).ToArray();
+            var beforeClearFrames = team.Select(peer => clearFrames.GetValueOrDefault(peer.Id)).ToArray();
+            var originalActors = sessions.Select(session => session.ReadLukeDisconnectActorHint()!).ToArray();
+            var originalBattles = originalActors.Select(actor => actor.Session.CurrentRaidBattle(actor)).ToArray();
+            bool counterContextRebound = false;
             var info = rows[0].Single(row => row is { Kind: 0, Opcode: 28 }).Body;
             var map = rows[0].Single(row => row is { Kind: 0, Opcode: 29 }).Body;
             var path = AntonTcpProbe.Route(raid.EntryCatalog!, dungeon, info[7], map[0], map[1], info[8], info[9]);
@@ -1145,26 +1539,92 @@ internal static partial class FiendwarRaidTcpTests
                         counterRooms[peer.Id] = rows[ordinal].Single(row => row is { Kind: 0, Opcode: 32752 }).Body;
                 }
                 if (!terminal && index + 1 == path.Length) break;
-                ClearMap(team, map, index + 1 == path.Length);
+                ClearMap(team, map, index + 1 == path.Length, () =>
+                {
+                    var resumed = Sessions(team);
+                    That(!counterContextRebound && resumed.Select((session, member) =>
+                        !ReferenceEquals(session, sessions[member]) && !originalActors[member].IsCurrent &&
+                        session.ReadLukeDisconnectActorHint() is { IsCurrent: true } actor && actor.Character == originalActors[member].Character &&
+                        ReferenceEquals(session.CurrentRaidBattle(actor), originalBattles[member]) &&
+                        session.PartyDungeon is { } fresh && fresh != originalRuns[member] && session.Phase == SessionPhase.Dungeon &&
+                        session.CurrentFormalDungeonScene()?.Snapshot.Identity.InstanceId == fresh.Id).All(value => value),
+                        "仅在真实新入场及终房MAI/对象键已证且尚未终杀时，按同角色同Battle和新current owner重绑一次成功上下文");
+                    sessions = resumed;
+                    originalRuns = sessions.Select(session => session.PartyDungeon).ToArray();
+                    beforeClearFrames = team.Select(peer => clearFrames.GetValueOrDefault(peer.Id)).ToArray();
+                    counterContextRebound = true;
+                });
                 if (battlePassProbeChecked) return rows;
             }
+            if (terminal && area is not (30 or 31))
+                for (int index = 0; index < team.Length; index++)
+                {
+                    var session = sessions[index];
+                    var actor = session.ReadLukeDisconnectActorHint();
+                    var battle = actor is null ? null : session.CurrentRaidBattle(actor);
+                    var receipt = session.RaidDungeonResultFocus();
+                    var original = originalRuns[index];
+                    var phase = session.Phase;
+                    // 诊断只附既有条件的当前状态。具体失败条件尚未证明，不放宽原断言。
+                    static string Flag(bool value) => value ? "true" : "false";
+                    bool sameRun = original is { } keptRun && ReferenceEquals(session.PartyDungeon, keptRun);
+                    bool receiptEmpty = receipt is null;
+                    bool receiptInstance = receipt is { } instanceReceipt && original is { } instanceRun &&
+                        instanceReceipt.Snapshot.Identity.InstanceId == instanceRun.Id;
+                    bool receiptDungeon = receipt is { } dungeonReceipt && dungeonReceipt.Entry.DungeonId == dungeon;
+                    bool hasActor = actor is not null;
+                    bool hasBattle = battle is not null;
+                    bool contributed = actor is { } contributionActor && battle is { } contributionBattle &&
+                        original is { } contributionRun &&
+                        contributionBattle.HasDungeonContribution(contributionActor, contributionRun.Id);
+                    bool expired = battle is { } expiredBattle && original is { } expiredRun &&
+                        expiredBattle.View.FiendwarExpiredRuns.Contains(expiredRun.Id);
+                    That(sameRun && phase == SessionPhase.Settlement && !receiptEmpty && receiptInstance &&
+                        receiptDungeon && hasActor && hasBattle && contributed && !expired,
+                        "普通目标真实Clear后原Run、ClearFact与贡献保留结算场景，不被自身成功候选标为Expired；" +
+                        $"原Run引用相等={Flag(sameRun)} Phase={phase} receipt空={Flag(receiptEmpty)} " +
+                        $"instance匹配={(receiptEmpty || original is null ? "未判定" : Flag(receiptInstance))} " +
+                        $"dungeon匹配={(receiptEmpty ? "未判定" : Flag(receiptDungeon))} " +
+                        $"actor有={Flag(hasActor)} battle有={Flag(hasBattle)} " +
+                        $"HasDungeonContribution={(hasActor && hasBattle && original is not null ? Flag(contributed) : "未判定")} " +
+                        $"Expired={(hasBattle && original is not null ? Flag(expired) : "未判定")}；具体失败条件尚未证明");
+                    var seen = clearFrames.GetValueOrDefault(team[index].Id);
+                    That(seen.Clear == beforeClearFrames[index].Clear + 1 && seen.Town == beforeClearFrames[index].Town,
+                        "普通目标成功只发一次31，原生报告及合法退出之前不自动发送24回城");
+                }
             return rows;
         }
-        void ClearMap(TcpPeer[] team, byte[] map, bool bossRoom)
+        void ClearMap(TcpPeer[] team, byte[] map, bool bossRoom, Action? afterCounterRecovery = null)
         {
+            bool probeRollback = count == 1 && bossRoom && !counterRollbackChecked;
+            var counterSession = probeRollback ? Sessions(team)[0] : null;
+            var counterActor = counterSession?.ReadLukeDisconnectActorHint();
+            var counterBattle = counterActor is null ? null : counterSession!.CurrentRaidBattle(counterActor);
+            var counterBefore = counterBattle?.View;
+            var counterAt = clock.GetUtcNow();
+            long counterStamp = clock.GetTimestamp();
             map = VerifyCounterReports(fixture, team, map, counterRooms, previousCounters,
-                count == 1 && bossRoom && !counterRollbackChecked ? failed =>
+                probeRollback ? failed =>
                 {
                     counterRollbackChecked = true;
                     int area = locations[failed.Id];
                     int index = peers.FindIndex(peer => ReferenceEquals(peer, failed));
                     That(index >= 0, "晚SQL失败只重连原成员，不新建角色或攻坚队");
                     team[0] = Reconnect(index, advanceToDeadline: false);
+                    That(counterBefore is not null && !counterActor!.IsCurrent &&
+                        counterBattle!.View.FiendwarFailureCounts == counterBefore.FiendwarFailureCounts &&
+                        counterBattle.View.FiendwarRecoveryEnds == counterBefore.FiendwarRecoveryEnds &&
+                        counterBattle.View.FiendwarFacilities == counterBefore.FiendwarFacilities &&
+                        counterBattle.View.Fiendwar!.FailedTargets == counterBefore.Fiendwar!.FailedTargets &&
+                        counterBattle.View.Fiendwar.FailedTargetTimes == counterBefore.Fiendwar.FailedTargetTimes &&
+                        clock.GetUtcNow() == counterAt && clock.GetTimestamp() == counterStamp,
+                        "Counter普通SQL断线及668不新造失败/Grade/次数/截止，恢复不推进手动时钟掩盖禁闭");
                     var resumed = Clear(team, area, Enter(team, area), terminal: false);
                     var freshMap = resumed[0].Single(row => row is { Kind: 0, Opcode: 29 }).Body;
                     That(counterRooms[team[0].Id] is { Length: 56 or 80 } &&
                         Enumerable.Range(0, freshMap[18]).Any(actor => U32(freshMap, 19 + actor * 22 + 8) is 107013148 or 107013178),
-                        "重连按原区域重新进图并自然走到本体终房，取得新MAI和真实对象键再继续击杀");
+                        "重连按原区域重新进图并自然走到含真实Counter来源的终房，取得新MAI和对象键再继续击杀");
+                    afterCounterRecovery?.Invoke();
                     return freshMap;
                 } : null);
             if (VerifyDynamicSpawns(fixture, team, map, counterRooms)) dynamicSpawnRooms++;

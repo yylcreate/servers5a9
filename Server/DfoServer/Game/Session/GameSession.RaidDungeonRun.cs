@@ -68,7 +68,15 @@ internal sealed partial class GameSession
             change = firstRaid.Battle.RecordAntonPartyClears(facts.ToArray());
             return change is not null;
         }
-        change = firstRaid.Battle.Kind == RaidKind.Fiendwar ? firstRaid.Battle.CompleteFiendwarDungeon(facts.ToArray()) : firstRaid.Battle.Kind == RaidKind.Prey
+        if (firstRaid.Battle.Kind == RaidKind.Fiendwar &&
+            firstRaid.Battle.CompleteFiendwarNeutralSegment(facts.ToArray()) is { } segment)
+        {
+            change = segment;
+            return true;
+        }
+        change = firstRaid.Battle.Kind == RaidKind.Fiendwar ? firstRaid.Battle.FiendwarRunPending(instance) is { } pending
+            ? CommitFiendwarAreaClear(facts.ToArray(), firstRaid.Battle, pending)
+            : firstRaid.Battle.CompleteFiendwarDungeon(facts.ToArray()) : firstRaid.Battle.Kind == RaidKind.Prey
             ? firstRaid.Battle.CompletePreyDungeon(facts.ToArray()) : firstRaid.Battle.CompleteLukeDungeon(facts.ToArray());
         // 网络前中断后只复用同一Run的已提交事件；不重新造事实或重复登记接收者。
         if (change is null && firstRaid.Battle.CaptureLukeRunCleared(instance) is { } cleared)
@@ -122,10 +130,10 @@ internal sealed partial class GameSession
             RaidEvent: observeMap ? RaidStageFactKind.EnterMap : RaidStageFactKind.EnterDungeon)];
     }
 
-    AntonRaidBattleChange? ReleaseCurrentRaidDungeon()
+    AntonRaidBattleChange? ReleaseCurrentRaidDungeon(bool fiendwarFailure = true)
     {
         if (formalDungeon is not { Entry.RaidEntry: not null } dungeon || raidCombat is not { } raid) return null;
-        return raid.Battle.ReleaseDungeon(raid.Actor, dungeon.Run.Snapshot.Identity.InstanceId);
+        return raid.Battle.ReleaseDungeon(raid.Actor, dungeon.Run.Snapshot.Identity.InstanceId, fiendwarFailure);
     }
 
     GameWorld.Towns.Location? RaidDungeonExitPosition(FormalDungeon dungeon, Characters.Character character)

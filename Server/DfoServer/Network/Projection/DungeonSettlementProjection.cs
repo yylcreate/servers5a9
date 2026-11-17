@@ -36,6 +36,8 @@ internal static class DungeonSettlementProjection
         if (enabled)
         {
             context.Session.ConfirmFormalDungeonSettlementEnabled(completion.Receipt);
+            if (completion.Receipt.Entry.RaidEntry is not null)
+                await RaidCombatProjection.RefreshRetryEligibilityAsync(context, Guard);
             if ((completion.Receipt.Entry.IsCosmo || completion.Receipt.Entry.SuppressOrdinaryResultBoard) && context.Session.PartyDungeon is null)
                 await RefreshCosmoRetryAsync(context);
         }

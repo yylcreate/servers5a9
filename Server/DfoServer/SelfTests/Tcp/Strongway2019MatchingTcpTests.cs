@@ -204,8 +204,8 @@ internal static class Strongway2019MatchingTcpTests
                 That(U32(winnerHistory) == 1 && U32(winnerHistory, 4) == 251000 && U32(winnerHistory, 8) == 0 && U32(winnerHistory, 12) == 0,
                     "1491实际胜1次与246000ms真实战斗加5000ms原生显示延迟，不借普通成绩");
                 That(fixture.Query("SELECT json_extract(i.item_core,'$.ItemId'),json_extract(i.item_core,'$.Value') " +
-                    "FROM mailbox_messages m JOIN mailbox_attachments a USING(mail_id) JOIN character_inventory_items i USING(item_uid) " +
-                    "WHERE m.recipient_id=$p0 AND a.claimed=0", peer.Id) is [[490012737L, 1L]], "每个真实胜者持久化完整737邮件附件");
+                    "FROM character_inventory_slots s JOIN character_inventory_items i USING(item_uid) " +
+                    "WHERE s.character_id=$p0 AND s.list_type=0 AND json_extract(i.item_core,'$.ItemId') IN(490012735,490012736,490012737)", peer.Id) is [[490012737L, 1L]], "每个真实胜者持久化完整737入包礼盒");
             }
             That(fixture.Query("SELECT count(*),count(DISTINCT account),count(DISTINCT character_id) " +
                     "FROM account_strongway2019_rewards WHERE dungeon_id=5360 AND bucket=1") is [[4L, 4L, 4L]] &&
@@ -215,7 +215,7 @@ internal static class Strongway2019MatchingTcpTests
             string completed = RewardState();
             peers[0].Send(39, finalDeath!); peers[0].Send(1525, Symbol(0, 7, 4)); FlushAll(peers[0]);
             That(RewardState() == completed && peers.All(peer => transcripts[peer].Count(packet => packet is { Kind: 0, Opcode: 1494 }) == 1),
-                "终点死亡与开场消息重放不重复1494、成绩、737邮件或账号额度");
+                "终点死亡与开场消息重放不重复1494、成绩、737奖励或账号额度");
         }
         finally { foreach (var peer in peers) peer.Dispose(); }
         using (var winner = Open(fixture, Account(0), gamePort: entry.Port, channelNumber: entry.Number))
@@ -224,7 +224,7 @@ internal static class Strongway2019MatchingTcpTests
                 strongwayHistory: winnerHistory, strongwayAccountRewards: winnerAccount);
             Drain(winner);
             Bytes(winner.StrongwayAccountRewards, winnerAccount, "胜者新连接从真实账号账本恢复1753匹配周次数");
-            Strongway2019TcpTests.ClaimAndOpenReward(fixture, winner, resources.ItemResources, 490012737, [(490012699, 4)]);
+            Strongway2019TcpTests.OpenReward(fixture, winner, resources.ItemResources, 490012737, [(490012699, 4)]);
         }
         using (var loser = Open(fixture, Account(4), gamePort: entry.Port, channelNumber: entry.Number))
         {
@@ -420,9 +420,9 @@ internal static class Strongway2019MatchingTcpTests
                         fixture.Query("SELECT dungeon_id,bucket FROM account_strongway2019_rewards WHERE character_id=$p0", peer.Id)
                             is [[5363L, 0L]] &&
                         fixture.Query("SELECT json_extract(i.item_core,'$.ItemId'),json_extract(i.item_core,'$.Value') " +
-                            "FROM mailbox_messages m JOIN mailbox_attachments a USING(mail_id) JOIN character_inventory_items i USING(item_uid) " +
-                            "WHERE m.recipient_id=$p0 AND a.claimed=0", peer.Id) is [[490012736L, 1L]],
-                        "英雄四个真实终点各记录模式2及原Run一秒耗时、Challenge额度和唯一736邮件");
+                            "FROM character_inventory_slots s JOIN character_inventory_items i USING(item_uid) " +
+                            "WHERE s.character_id=$p0 AND s.list_type=0 AND json_extract(i.item_core,'$.ItemId') IN(490012735,490012736,490012737)", peer.Id) is [[490012736L, 1L]],
+                        "英雄四个真实终点各记录模式2及原Run一秒耗时、Challenge额度和唯一736入包礼盒");
                     Bytes(transcripts[peer].Last(packet => packet is { Kind: 0, Opcode: 1753 }).Body, heroAccount,
                         "败方账号英雄通关只增加普通周次数，匹配仍为0");
                 }
@@ -452,7 +452,7 @@ internal static class Strongway2019MatchingTcpTests
             using var restored = Open(fixture, Account(5), gamePort: entry.Port, channelNumber: entry.Number);
             restored.Select(roles[5].Slot, prepared: true, resumeTown: true, room: false,
                 strongwayHistory: heroHistory!, strongwayAccountRewards: heroAccount); Drain(restored);
-            Strongway2019TcpTests.ClaimAndOpenReward(fixture, restored, resources.ItemResources, 490012736,
+            Strongway2019TcpTests.OpenReward(fixture, restored, resources.ItemResources, 490012736,
                 [(490012698, 50), (490012699, 8)]);
             restartHeroHistory = heroHistory!;
 
@@ -499,9 +499,9 @@ internal static class Strongway2019MatchingTcpTests
                     "重启前已领取736不再投影为可领取邮件");
                 peer.Barrier();
             }
-            var matchingMail = CaptureMail(1, 490012737, winnerHistory);
-            var heroMail = CaptureMail(4, 490012736, restartHeroHistory);
-            long matchingUid = AttachmentUid(matchingMail.MailId), heroUid = AttachmentUid(heroMail.MailId);
+            var matchingItem = CaptureInventory(1, 490012737, winnerHistory);
+            var heroItem = CaptureInventory(4, 490012736, restartHeroHistory);
+            long matchingUid = matchingItem.Uid, heroUid = heroItem.Uid;
             using var oldReady = JsonDocument.Parse(File.ReadAllText(Path.Combine(fixture.Options.LogDirectory, "ready.json")));
             int oldPid = oldReady.RootElement.GetProperty("Pid").GetInt32();
             DateTimeOffset preparedAt = clock.GetUtcNow();
@@ -514,7 +514,7 @@ internal static class Strongway2019MatchingTcpTests
             using var newReady = JsonDocument.Parse(File.ReadAllText(Path.Combine(fixture.Options.LogDirectory, "ready.json")));
             int childPid = newReady.RootElement.GetProperty("Pid").GetInt32();
             That(childPid != oldPid && childPid != Environment.ProcessId && RestartState() == committed,
-                "独立子进程ready使用新PID，原邮件、额度、完整物品、皮肤、限购和活动行在登录前全部恢复");
+                "独立子进程ready使用新PID，原背包奖励、额度、完整物品、皮肤、限购和活动行在登录前全部恢复");
             That(new ServerEventRepository(fixture.Database).Read(312).OverrideActive == true,
                 "进程重开直接恢复312活动开关，不重新Override补状态");
 
@@ -543,8 +543,8 @@ internal static class Strongway2019MatchingTcpTests
                     That(RestartState() == beforeRejected, "同一真实商店周重启仍拒018第二次购买，不重置周限购");
                 }
             }
-            RestoreMail(1, matchingMail, matchingUid, winnerHistory);
-            RestoreMail(4, heroMail, heroUid, restartHeroHistory);
+            RestoreInventory(1, 490012737, matchingItem, winnerHistory);
+            RestoreInventory(4, 490012736, heroItem, restartHeroHistory);
             That(RestartState() == committed && SkinState(roles[5].Id).Same(characterSkin) && SharedSkin().Same(accountSkin),
                 "重启后的选角、邮箱和限购查询不重发奖励、不改变已提交皮肤或业务账本");
             await fixture.StopAsync();
@@ -552,34 +552,34 @@ internal static class Strongway2019MatchingTcpTests
                 "强者真进程恢复后数据库完整且无外键残缺");
             Console.WriteLine(JsonSerializer.Serialize(new { kind = "strongway2019-process-restart", isolatedProcess = true,
                 oldPid, childPid, preparedAt, reopenedAt, matchingUid, heroUid, fullCoreRestored = true,
-                mailRestored = true, quotaRestored = true, characterFrameRestored = true,
+                inventoryRestored = true, quotaRestored = true, characterFrameRestored = true,
                 accountIllustrationRestored = true, purchaseCountsRestored = true }));
 
-            MailboxTcpTests.Summary CaptureMail(int index, int box, byte[] history)
+            (long Uid, string State) CaptureInventory(int index, int box, byte[] history)
             {
                 using var peer = Open(fixture, Account(index), gamePort: entry.Port, channelNumber: entry.Number);
                 peer.Select(roles[index].Slot, prepared: true, resumeTown: true, room: false,
                     strongwayHistory: history, strongwayAccountRewards: RewardProfile(index, clock.GetUtcNow()));
-                peer.Send(96); peer.Expect(1, 96, [1, 0, 0]);
-                var mail = MailboxTcpTests.ReadList(peer.Expect(0, 97).Body).Summaries.Single(row => row.ItemId == box);
                 peer.Barrier();
-                That(ItemCount(peer.Id, box) == 0 && AttachmentUid(mail.MailId) > 0,
-                    "重启正控保留自然通关未领邮件，Main未预放同一奖励盒：" + box);
-                return mail;
+                var row = fixture.Query("SELECT i.item_uid FROM character_inventory_slots s JOIN character_inventory_items i USING(item_uid) " +
+                    "WHERE s.character_id=$p0 AND s.list_type=0 AND json_extract(i.item_core,'$.ItemId')=$p1", peer.Id, box).Single();
+                long uid = Convert.ToInt64(row[0]);
+                That(ItemCount(peer.Id, box) == 1 && uid > 0, "重启正控保留自然通关入包的原奖励盒：" + box);
+                return (uid, InventoryState(peer.Id, uid));
             }
-            void RestoreMail(int index, MailboxTcpTests.Summary expected, long uid, byte[] history)
+            void RestoreInventory(int index, int box, (long Uid, string State) expected, byte[] history)
             {
                 using var peer = Open(fixture, Account(index), gamePort: entry.Port, channelNumber: entry.Number);
                 peer.Select(roles[index].Slot, prepared: true, resumeTown: true, room: false,
                     strongwayHistory: history, strongwayAccountRewards: RewardProfile(index, DateTimeOffset.UtcNow));
-                peer.Send(96); peer.Expect(1, 96, [1, 0, 0]);
-                var actual = MailboxTcpTests.ReadList(peer.Expect(0, 97).Body).Summaries.Single(row => row.MailId == expected.MailId);
-                That(actual.ClaimId == expected.ClaimId && actual.ItemId == expected.ItemId && actual.Gold == expected.Gold &&
-                    AttachmentUid(actual.MailId) == uid && ItemCount(peer.Id, actual.ItemId) == 0,
-                    "真实重启后同一未领邮件ID、ClaimId、原UID与归属保持，不复制到Main");
-                Bytes(actual.Core, expected.Core, "真实重启保留未领邮件完整123B核心");
+                That(ItemCount(peer.Id, box) == 1 && InventoryState(peer.Id, expected.Uid) == expected.State &&
+                    fixture.Query("SELECT count(*) FROM mailbox_messages WHERE recipient_id=$p0 AND delivery_key LIKE 'strongway2019:%'", peer.Id) is [[0L]],
+                    "真实重启保留原UID、完整核心、槽位和角色归属，不额外发信");
                 peer.Barrier();
             }
+            string InventoryState(ushort character, long uid) => fixture.Snapshot(
+                "SELECT i.*,s.list_type,s.slot_index FROM character_inventory_items i JOIN character_inventory_slots s USING(item_uid) " +
+                "WHERE i.character_id=$p0 AND i.item_uid=$p1", character, uid);
         }
 
         byte[] RewardProfile(int index, DateTimeOffset now)
@@ -667,8 +667,6 @@ internal static class Strongway2019MatchingTcpTests
         short ItemSlot(ushort id, int item) => Convert.ToInt16(fixture.Query(
             "SELECT s.slot_index FROM character_inventory_items i JOIN character_inventory_slots s USING(item_uid) " +
             "WHERE i.character_id=$p0 AND s.list_type=0 AND json_extract(i.item_core,'$.ItemId')=$p1", id, item).Single()[0]);
-        long AttachmentUid(uint mail) => Convert.ToInt64(fixture.Query(
-            "SELECT item_uid FROM mailbox_attachments WHERE mail_id=$p0 AND claimed=0", mail).Single()[0]);
         SkinStorageState SkinState(ushort id) => JsonSerializer.Deserialize<SkinStorageState>((string)fixture.Query(
             "SELECT weapon_skin_state FROM characters WHERE id=$p0", id)[0][0])!;
         SkinStorageState SharedSkin() => JsonSerializer.Deserialize<SkinStorageState>((string)fixture.Query(

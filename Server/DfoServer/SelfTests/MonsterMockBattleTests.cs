@@ -214,6 +214,7 @@ internal static class MonsterMockBattleTests
             using (var db = Open())
             {
                 using var command = db.CreateCommand();
+                DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(command.Connection!);
                 command.CommandText = "DROP TABLE account_monster_mock_battle_runs; DROP TABLE account_monster_mock_battle; PRAGMA user_version=197";
                 command.ExecuteNonQuery();
             }
@@ -291,8 +292,8 @@ internal static class MonsterMockBattleTests
             new(saved.Character.Inventory, saved.Character.Inventory, "mock-victory-plan-fixture"), schedule, clock.GetUtcNow()));
         var victory = service.PrepareVictory(owner, saved.Character, new(saved.Character.Id, 0, 1, Guid.NewGuid(), 1), admission);
         That(victory.After.Coins == 327 && victory.Inventory.After.AccountWallet.Material(coin.Id).Balance == 327 &&
-            victory.Mail is { Items: [{ Core.ItemId: 50001, Core.Count: 2 }] },
-            "通关120及Items内7币合并直入钱包，邮件仅保留两份非硬币道具");
+            victory.Mail is null && victory.Inventory.After.Items is [{ Core.ItemId: 50001, Core.Count: 2 }],
+            "通关120及Items内7币合并直入钱包，两份非硬币道具完整入包且不发邮件");
         items.PrefillTemplates([new(coin.Id, coin with { AccountMaterial = new(200) })]);
         clock.Advance(TimeSpan.FromDays(1));
         Reject<MockBattleRejectedException>(() => service.PrepareRefresh(owner, saved.Character));

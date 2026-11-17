@@ -6,6 +6,7 @@ internal readonly record struct AntonSymbolDisplayKey(Guid Instance, int Phase, 
 internal sealed class AntonSymbolDisplay
 {
     internal AntonSymbolDisplayKey? Key { get; private set; }
+    internal AntonSymbolDisplayKey? SymbolsKey { get; private set; }
     internal int? Infection { get; private set; }
     readonly Dictionary<int, int> values = [];
 
@@ -16,6 +17,7 @@ internal sealed class AntonSymbolDisplay
     {
         if (Key == key) return;
         Key = key;
+        SymbolsKey = null;
         values.Clear();
         Infection = null;
     }
@@ -23,6 +25,7 @@ internal sealed class AntonSymbolDisplay
     internal void Record(AntonSymbolDisplayKey key, IEnumerable<(int Id, int Value)> rows)
     {
         Reset(key);
+        SymbolsKey = key;
         foreach (var row in rows) values[row.Id] = row.Value;
     }
 

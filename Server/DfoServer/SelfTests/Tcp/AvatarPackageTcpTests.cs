@@ -361,6 +361,7 @@ internal static class AvatarPackageTcpTests
                 "金秋光环与特殊皮肤完整详情持久化两个多色空孔，其余孔及期限保持零");
         }
         await RunOrdinaryWeaponLifecycleAsync(source, root, resources);
+        await RunHolyRelicAtPriestWeaponAsync(source, root, resources);
         ItemCore Core(int id) => InventoryRewardGrantService.Create(items.Get(id), shopExpiration: true);
         string State() => Snapshot(fixture) + JsonSerializer.Serialize(fixture.Query("SELECT item_uid,detail FROM inventory_creature_details ORDER BY item_uid"));
     }
@@ -631,6 +632,179 @@ internal static class AvatarPackageTcpTests
                 U32(row, 87) == 4 && U32(row, 95) == 8 && U32(row, 108) == 5 && U32(row, 117) == 1 && U32(row, 122) == 4 &&
                 U32(body, 257) == 0, "普通武器五个尾RAW严格闭合130B，未挤占后继克隆称号字段");
             return row;
+        }
+    }
+
+    // #1262：+15荒古遗尘武器装扮礼盒(490700958)女圣职者选男圣职者8/0分类108600040时，TCP发放415600009并完整穿戴/持久化/重登恢复。
+    static async Task RunHolyRelicAtPriestWeaponAsync(ServerOptions source, string root, TcpTestResources resources)
+    {
+        const int boxId = 490700958, maleId = 108600040, femaleId = 415600009;
+        var items = resources.ItemResources.Items;
+        var fillerTemplate = items.Get(femaleId);
+        var filled = Enumerable.Range(0, ItemSlotBoundService.AvatarCapacity).Select(slot =>
+            InventoryRewardGrantService.CreateItem(fillerTemplate, new(InventoryListType.Avatar, (short)slot),
+                InventoryRewardGrantService.Create(fillerTemplate, shopExpiration: true))).ToImmutableArray();
+        await using var fixture = new TcpTestFixture(source, Path.Combine(root, "holy-relic-atpriest-weapon"), gm: true, resources: resources);
+        var repository = new CharacterRepository(fixture.Database);
+        using (var owner = new AccountOwners().Acquire(fixture.Options.DevelopmentAccount, () => { }))
+        {
+            repository.Create(owner, new("AtPriest1262", resources.Towns.Room, resources.Towns.InitialReturn)
+            {
+                Job = 14, AcceptedStoryLevel = 1, Skills = resources.Characters.Get(14).Skills,
+                Inventory = new([new(0, Bag(68), InventoryRewardGrantService.Create(items.Get(boxId), shopExpiration: true))])
+            });
+            repository.Create(owner, new("Priest1262", resources.Towns.Room, resources.Towns.InitialReturn)
+            {
+                Job = 4, AcceptedStoryLevel = 1, Skills = resources.Characters.Get(4).Skills,
+                Inventory = new([new(0, Bag(68), InventoryRewardGrantService.Create(items.Get(boxId), shopExpiration: true))])
+            });
+            repository.Create(owner, new("AtPriestFull", resources.Towns.Room, resources.Towns.InitialReturn)
+            {
+                Job = 14, AcceptedStoryLevel = 1, Skills = resources.Characters.Get(14).Skills,
+                Inventory = new([new(0, Bag(68), InventoryRewardGrantService.Create(items.Get(boxId), shopExpiration: true)), .. filled])
+            });
+        }
+        await fixture.StartAsync();
+        BoosterTcpTests.SetExpirationDebug(fixture, true);
+
+        byte[] SelectWeapon(byte category, int id) => Build(writer =>
+        {
+            writer.Write((short)68); writer.Write(1); writer.Write(category); writer.Write((byte)0);
+            writer.Write(id); writer.Write((byte)0); writer.Write((byte)0);
+        });
+
+        using (var peer = Open(fixture))
+        {
+            peer.Select(0); peer.Barrier();
+            string beforeInvalid = Snapshot(fixture);
+            peer.Send(160, SelectWeapon(9, femaleId));
+            peer.Expect(1, 160, [0, 19, 0]);
+            peer.Barrier();
+            That(beforeInvalid == Snapshot(fixture), "#1262 女圣职者直接请求未登记9/0分类时TCP拒绝19且快照不变");
+
+            fixture.Sql("CREATE TRIGGER fail_1262_avatar_open BEFORE INSERT ON inventory_avatar_details BEGIN SELECT RAISE(ABORT,'1262 rollback'); END");
+            peer.Send(160, SelectWeapon(8, maleId));
+            peer.Closed();
+            That(beforeInvalid == Snapshot(fixture), "#1262 晚期SQL失败整笔回滚，不扣礼盒490700958也不写装扮或UID");
+            fixture.Sql("DROP TRIGGER fail_1262_avatar_open");
+        }
+
+        long openedBefore;
+        byte[] avatarDelta;
+        using (var peer = Open(fixture))
+        {
+            peer.Select(0); peer.Barrier();
+            openedBefore = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            peer.Send(160, SelectWeapon(8, maleId));
+            BoosterTcpTests.ExpectAck(peer, boxId, 68, [(femaleId, 1)]);
+            BoosterTcpTests.Entry(peer.Expect(0, 14).Body, 68, -1, 0);
+            avatarDelta = peer.Expect(0, 14).Body;
+            peer.Barrier();
+        }
+        long openedAfter = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+        InventoryItem weapon;
+        using (var owner = new AccountOwners().Acquire(fixture.Options.DevelopmentAccount, () => { }))
+        {
+            var atPriest = repository.List(owner).Single(c => c.Name == "AtPriest1262");
+            weapon = atPriest.Inventory.Items.Single(item => item.Core.ItemId == femaleId);
+            That(weapon.Uid > 0 && weapon.Position.List == InventoryListType.Avatar &&
+                weapon.Core.ExpireTime == 0 &&
+                weapon.ExpireTime >= openedBefore + 15L * 86400 &&
+                weapon.ExpireTime <= openedAfter + 15L * 86400 &&
+                weapon.Avatar is not null && weapon.Avatar.ExpireTime == weapon.ExpireTime &&
+                atPriest.Inventory.Find(Bag(68)) is null,
+                "#1262 TCP开盒490700958实际发放415600009、保留15天期限并扣除源礼盒");
+        }
+        CheckAvatarRows(avatarDelta, [new(femaleId, 0)], expectedExpiry: weapon.ExpireTime, earliestUtcSeconds: openedBefore);
+
+        var worn = new InventorySlot(InventoryListType.Equipment, 10);
+        using (var peer = Open(fixture))
+        {
+            peer.Select(0); peer.Barrier();
+            Equip(peer, weapon.Position, worn);
+            peer.Barrier();
+        }
+        using (var peer = Open(fixture))
+        {
+            var entry = peer.Select(0); peer.Barrier();
+            VerifyPlayer(entry[3].Body, true);
+        }
+        await fixture.StopAsync();
+        await fixture.StartAsync("holy-relic-atpriest-rebuilt");
+        using (var peer = Open(fixture))
+        {
+            var entry = peer.Select(0); peer.Barrier();
+            VerifyPlayer(entry[3].Body, true);
+            Equip(peer, worn, weapon.Position);
+            peer.Barrier();
+        }
+        using (var owner = new AccountOwners().Acquire(fixture.Options.DevelopmentAccount, () => { }))
+        {
+            var atPriest = repository.List(owner).Single(c => c.Name == "AtPriest1262");
+            That(atPriest.Inventory.Items.Single(item => item.Uid == weapon.Uid).Position == weapon.Position,
+                "#1262 服务端重建并重登后武器装扮415600009仍完整恢复并可卸回装扮栏");
+        }
+
+        // 对照：男圣职者(Job=4)仍领取男版108600040；女圣职者210格满页拒绝4且快照不变。
+        using (var peer = Open(fixture))
+        {
+            peer.Select(1); peer.Barrier();
+            long priestBefore = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            peer.Send(160, SelectWeapon(8, maleId));
+            BoosterTcpTests.ExpectAck(peer, boxId, 68, [(maleId, 1)]);
+            BoosterTcpTests.Entry(peer.Expect(0, 14).Body, 68, -1, 0);
+            var priestDelta = peer.Expect(0, 14).Body;
+            peer.Barrier();
+            using var owner = new AccountOwners().Acquire(fixture.Options.DevelopmentAccount, () => { });
+            var priest = repository.List(owner).Single(c => c.Name == "Priest1262");
+            var priestWeapon = priest.Inventory.Items.Single(item => item.Core.ItemId == maleId);
+            That(priestWeapon.Core.ExpireTime == 0 && priestWeapon.ExpireTime >= priestBefore + 15L * 86400 &&
+                priestWeapon.Avatar?.ExpireTime == priestWeapon.ExpireTime, "#1262 男圣职者对照仍获得108600040与15天期限");
+            CheckAvatarRows(priestDelta, [new(maleId, 0)], expectedExpiry: priestWeapon.ExpireTime, earliestUtcSeconds: priestBefore);
+        }
+        using (var peer = Open(fixture))
+        {
+            peer.Select(2); peer.Barrier();
+            string beforeFull = Snapshot(fixture);
+            peer.Send(160, SelectWeapon(8, maleId));
+            peer.Expect(1, 160, [0, 4, 0]);
+            peer.Barrier();
+            That(beforeFull == Snapshot(fixture), "#1262 装扮栏满页拒绝4并完整保留源礼盒和既有装扮");
+        }
+
+        void Equip(TcpPeer peer, InventorySlot from, InventorySlot to)
+        {
+            peer.Send(19, Build(writer =>
+            {
+                writer.Write((byte)from.List); writer.Write(from.Index); writer.Write(femaleId); writer.Write(1);
+                writer.Write((byte)to.List); writer.Write(to.Index); writer.Write(0); writer.Write(0); writer.Write(-1); writer.Write((ushort)0);
+            }));
+            peer.Expect(1, 19, Build(writer =>
+            {
+                writer.Write((byte)1); writer.Write((byte)from.List); writer.Write(from.Index); writer.Write(1);
+                writer.Write((byte)to.List); writer.Write(to.Index);
+            }));
+            short bagSlot = from.List == InventoryListType.Avatar ? from.Index : to.Index;
+            InventoryDeltaTestChecks.Read(peer, 1, bagSlot, to.List == InventoryListType.Avatar ? femaleId : 0);
+            That(peer.Expect(0, 0x063F).Body[0] == 0, "#1262 武器装扮穿卸同步1号橱窗");
+            var actor = peer.Expect(0, 2).Body;
+            int actorAt = 134 + NameWidth("AtPriest1262");
+            That(actor[actorAt - 1] == (to == worn ? 1 : 0) &&
+                (to != worn || actor[actorAt] == 10 && U32(actor, actorAt + 1) == femaleId && U32(actor, actorAt + 16) == 0),
+                "#1262 Actor投影真实槽10女圣职者武器装扮415600009");
+            VerifyPlayer(peer.Expect(0, 2).Body, to == worn);
+        }
+
+        void VerifyPlayer(byte[] body, bool equipped)
+        {
+            That(body[126] == (equipped ? 1 : 0), "#1262 Player穿戴槽数量一致");
+            if (!equipped) { That(U32(body, 127) == 0, "#1262 卸下后无幽灵穿戴槽"); return; }
+            var row = body.AsSpan(127, 130).ToArray();
+            uint remaining = U32(row, 5);
+            That(row[0] == 10 && U32(row, 1) == femaleId && remaining > 0 && remaining <= 15 * 86400 &&
+                U32(row, 26) == 30 && U32(row, 60) == 4 && U32(body, 257) == 0,
+                "#1262 Player槽10保留415600009、15天内倒计时及完整130B行宽");
         }
     }
 

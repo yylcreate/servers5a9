@@ -54,7 +54,11 @@ internal static partial class AntonTcpProbe
         var state = keyLeases.GetOrCreateValue(peer);
         if (body[4] == (byte)FiendwarKeyLeaseKind.Cancel)
         {
-            // 失败用例仍可检查原通知；不替生产端吞掉取消或伪造新的ready。
+            // 原客户端仅退休准确的最后批次；仍把原通知交给故障断言观察，不自动回复或伪造ready。
+            if (state.Header.Length == 80 && state.Header.AsSpan(8, 72).SequenceEqual(body.AsSpan(8, 72)))
+            {
+                state.Header = []; state.Available.Clear(); state.Granted.Clear(); state.Candidates.Clear();
+            }
             return false;
         }
         if (body[4] == (byte)FiendwarKeyLeaseKind.Offer)

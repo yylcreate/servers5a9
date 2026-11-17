@@ -30,22 +30,25 @@ internal static class InventoryPackets
         var items = inventory.Items.Where(item => item.Creature is not null).OrderBy(item => item.Uid).ToArray();
         writer.Write(checked((byte)items.Length));
         foreach (var item in items)
-        {
-            var detail = item.Creature!;
-            writer.Write(checked((int)item.Uid));
-            writer.Write(detail.Satiety);
-            writer.Write(detail.Mode);
-            writer.Write(detail.Experience);
-            if (detail.Mode == 1)
-            {
-                writer.Write(detail.Mode1Field0);
-                writer.Write(detail.Mode1Field1);
-            }
-            writer.Write(detail.Level);
-            PacketEncoding.WriteString(writer, detail.Name);
-            writer.Write(detail.TailFlag);
-        }
+            WriteCreature(writer, item);
         return stream.ToArray();
+    }
+
+    internal static void WriteCreature(BinaryWriter writer, InventoryItem item)
+    {
+        var detail = item.Creature ?? throw new InvalidDataException("宠物编码缺少真实详情");
+        writer.Write(checked((int)item.Uid));
+        writer.Write(detail.Satiety);
+        writer.Write(detail.Mode);
+        writer.Write(detail.Experience);
+        if (detail.Mode == 1)
+        {
+            writer.Write(detail.Mode1Field0);
+            writer.Write(detail.Mode1Field1);
+        }
+        writer.Write(detail.Level);
+        PacketEncoding.WriteString(writer, detail.Name);
+        writer.Write(detail.TailFlag);
     }
     public static byte[] Full(InventorySnapshot inventory, long? utcSeconds = null)
     {

@@ -103,6 +103,7 @@ internal sealed partial class GameSession
                 var session = notice.Recipient.Actor.Session;
                 if (notice.Selection is not { } receipt || session.formalDungeon is not null ||
                     session.CurrentDungeonSelection?.Id != receipt.SelectionId || session.SelectionEpoch != receipt.SelectionEpoch) return false;
+                session.CancelFiendwarAreaPending();
                 session.CurrentDungeonSelection = session.CurrentDungeonSelection with { Raid = null };
                 session.raidDungeonAdmission = null;
                 return true;
@@ -111,6 +112,7 @@ internal sealed partial class GameSession
     internal void ClearLukeRaidSelection(bool preserveScene = false) => owner.Execute(() =>
     {
         if (CurrentDungeonSelection?.Raid is null || formalDungeon is not null) return false;
+        CancelFiendwarAreaPending();
         // 入图拒绝或重选只撤销目标，客户端仍在scene2；132才负责关闭场景并发布回城。
         if (preserveScene && Phase == SessionPhase.MapSelect)
         {

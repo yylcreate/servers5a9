@@ -20,12 +20,14 @@ internal sealed class InventoryEnhancementService(ItemCatalog items, Enhancement
         (enhancements.Get(source.Core.ItemId) is { Available: true } || amplification?.IsEffectSource(source.Core.ItemId) == true);
 
     public InventoryResult Plan(Character character, EnhancementRequest request, out EnhancementReceipt? receipt, int guildSuccessPercent = 0,
-        Func<int, bool>? canUseSource = null)
+        Func<int, bool>? canUseSource = null, InventoryEventPrecondition? requiredEvent = null)
     {
         receipt = null;
         var source = character.Inventory.Find(new(InventoryListType.Main, request.MaterialSlot));
         var target = character.Inventory.Find(request.Target);
         if (target is null) return InventoryResult.Reject(Rejection);
+        if (source?.Core.ItemId == DfoServer.Game.Events.PumpkinballAmplifierPolicy.MaterialId)
+            return amplification?.Plan(character, request, out receipt, guildSuccessPercent, canUseSource, requiredEvent) ?? InventoryResult.Reject(Rejection);
         if (source is null)
         {
             // 账号晶块虚拟槽（354–365）没有实体；普通NPC强化把无色小晶块发在358。勋章仍要求实体硬币。

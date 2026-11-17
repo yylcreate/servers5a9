@@ -23,6 +23,7 @@ internal static class GuildDungeonSchemaTests
                 That(Number("SELECT count(*) FROM guild_dungeon_progress") == 0 &&
                     Number("SELECT count(*) FROM guild_dungeon_clear_receipts") == 0,
                     "新库创建空公会净化与实例回执，不补历史清图");
+                DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(path);
                 Sql("DROP TABLE guild_dungeon_effective_progress; DROP TABLE guild_dungeon_reward_receipts; DROP TABLE guild_ranking_months; DROP TABLE guild_ranking_party_clears; DROP TABLE guild_hongbao_claims; DROP TABLE guild_hongbao_records; DROP TABLE guild_dungeon_clear_receipts; DROP TABLE guild_dungeon_progress; PRAGMA user_version=135");
                 if (collision)
                 {

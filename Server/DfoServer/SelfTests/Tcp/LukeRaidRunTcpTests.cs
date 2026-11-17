@@ -46,9 +46,11 @@ internal static partial class LukeRaidRunTcpTests
         foreach(int dungeon in new[]{5054,5055,5056})
         {
             int symbol=raw.Symbols[raw.Phases[0].Dungeons.Single(row=>row.Id==dungeon).HpSymbol];
+            List<WirePacket>[]? retried = null;
             for(int step=0;step<3;step++)
             {
-                var entry=Enter([peer],peer,dungeon);
+                var entry=retried ?? Enter([peer],peer,dungeon);
+                retried = null;
                 That(entry[0].Single(packet=>packet.Opcode==28).Body[7]==step,"显式组0每个Run冻结对应SourceOrdinal而非始终maze0");
                 Load([peer]);
                 if(step==1)
@@ -58,7 +60,22 @@ internal static partial class LukeRaidRunTcpTests
                     That(entry[0].Single(packet=>packet.Opcode==28).Body[7]==step,"中途退出真实42不跳ordinal，重进仍同step");
                     Load([peer]);
                 }
-                Clear(fixture,[peer],[],peer,entry[0],catalog,expectedHp:(symbol,2-step));
+                List<WirePacket> clearFrames = [];
+                Clear(fixture,[peer],[],peer,entry[0],catalog,expectedHp:(symbol,2-step),observe:frames=>clearFrames.AddRange(frames));
+                if(dungeon==5054)
+                {
+                    int enabled = clearFrames.FindIndex(packet => packet is { Kind: 0, Opcode: 31 });
+                    byte expectedEligibility = step < 2 ? (byte)9 : (byte)0;
+                    int retryFrame = clearFrames.FindIndex(packet => packet is { Kind: 0, Opcode: 261 } &&
+                        packet.Body.SequenceEqual(new[] { expectedEligibility }));
+                    That(enabled >= 0 && retryFrame > enabled,
+                        "卢克一阶段清图启用结算(31)后向本队发布真实261再次挑战资格");
+                    if(step < 2)
+                    {
+                        retried = Retry([peer],peer,dungeon);
+                        continue;
+                    }
+                }
                 Return([peer],peer);
             }
             Select(peer,dungeon);
@@ -256,17 +273,14 @@ internal static partial class LukeRaidRunTcpTests
                 U32(lastSymbols,1+index*8)==signal&&U32(lastSymbols,5+index*8)==1),"真实物件提交后583发布原值能源信号1");
         }
         if(expectedHp is { } hp)
-        {
-            int maximum=catalog.Script.Phases[phase].Dungeons.First(row=>catalog.Script.Symbols[row.HpSymbol]==hp.Symbol).HpRaw;
             That(lastSymbols is not null && Enumerable.Range(0,lastSymbols[0]).Any(index=>
-                U32(lastSymbols,1+index*8)==hp.Symbol && U32(lastSymbols,5+index*8)==maximum-hp.Value),
-                "真实死亡提交后领域剩余次数减一，原生完整/简易血条完成次数加一");
-        }
+                U32(lastSymbols,1+index*8)==hp.Symbol && U32(lastSymbols,5+index*8)==hp.Value),
+                "真实死亡提交后583同步领域剩余次数递减");
         ObserveOthers();
         var hpDefinition=catalog.Script.Phases[phase].Dungeons.Single(row=>row.Id==U32(information));
         int hpSymbol=catalog.Script.Symbols[hpDefinition.HpSymbol];
         bool stillOpen=phase==0&&lastSymbols is not null&&Enumerable.Range(0,lastSymbols[0]).Any(index=>
-            U32(lastSymbols,1+8*index)==hpSymbol&&U32(lastSymbols,5+8*index)<hpDefinition.HpRaw);
+            U32(lastSymbols,1+8*index)==hpSymbol&&U32(lastSymbols,5+8*index) is > 0 and < uint.MaxValue);
         for(int index=0;index<others.Length;index++)
         {
             if(expectedStates is not null)

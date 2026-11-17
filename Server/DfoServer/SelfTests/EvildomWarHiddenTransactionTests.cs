@@ -27,7 +27,7 @@ internal static class EvildomWarHiddenTransactionTests
         foreach (int count in mode == 2 ? new[] { 1 } : new[] { 1, 4 })
         {
             string path = Path.Combine(root, $"war-hidden-{mode}-{count}.db");
-            var repository = new CharacterRepository(path, resources.Quests);
+            var repository = new CharacterRepository(path, resources.Quests, rewardItems: resources.ItemResources.Items);
             var owners = new AccountOwners();
             var leases = new List<AccountOwners.Lease>();
             var all = new List<GameSession>();
@@ -141,8 +141,8 @@ internal static class EvildomWarHiddenTransactionTests
                 Reject<InvalidOperationException>(() => repository.CommitEvildomWarHiddenReward(leases[^1], sessions[0].Selected!.Id,
                     hiddenSnapshot with { Completion = hiddenSnapshot.Completion with { BattleId = Guid.NewGuid() } }),
                     "隐藏奖励拒绝其他账号或伪造战役");
-                var reopened = new CharacterRepository(path, resources.Quests);
-                Sql("CREATE TRIGGER reject_hidden_mail BEFORE INSERT ON mailbox_messages BEGIN SELECT RAISE(ABORT,'hidden mail rollback'); END");
+                var reopened = new CharacterRepository(path, resources.Quests, rewardItems: resources.ItemResources.Items);
+                Sql("CREATE TRIGGER reject_hidden_mail BEFORE INSERT ON character_inventory_slots BEGIN SELECT RAISE(ABORT,'hidden mail rollback'); END");
                 Reject<SqliteException>(() => sessions[0].CommitEvildomWarHiddenReward(policy, reopened), "隐藏邮件故障可重试");
                 That(Scalar("SELECT count(*) FROM character_evildom_war_hidden_rewards") == 0 &&
                     Scalar("SELECT count(*) FROM mailbox_messages") == 0 && battle.HiddenCompletion is not null,
@@ -153,15 +153,15 @@ internal static class EvildomWarHiddenTransactionTests
                 That(Scalar("SELECT count(*) FROM mailbox_messages") == 0, "独立回执失败不能遗留邮件资产");
                 Sql("DROP TRIGGER reject_hidden_receipt");
                 var firstReward = sessions[0].CommitEvildomWarHiddenReward(policy, reopened)!;
-                That(firstReward.Commit.MailIds.Length == 1 && sessions[0].CanPublishEvildomWarHiddenReward(firstReward) &&
+                That(firstReward.Commit is { MailIds.IsEmpty: true, Delivery.Inventory.Changed: true } && sessions[0].CanPublishEvildomWarHiddenReward(firstReward) &&
                     sessions[0].CommitEvildomWarHiddenReward(policy, reopened)!.Commit.MailIds.SequenceEqual(firstReward.Commit.MailIds) &&
                     reopened.CommitEvildomWarHiddenReward(leases[count], sessions[0].Selected!.Id, hiddenSnapshot).Duplicate,
                     "真实物件失败重试后只发一封永久邮件，重建仓储仍幂等");
                 foreach (var session in sessions.Skip(1).Take(Math.Max(0, count - 2)))
-                    That(session.RecoverEvildomWarRewards(reopened, policy).Length == 1 &&
-                        session.RecoverEvildomWarRewards(reopened, policy).IsEmpty, "Ready恢复每位成员独立隐藏奖励且只补一次");
+                    That(session.RecoverEvildomWarRewards(reopened, policy) is { Inventory.Changed: true, MailIds.IsEmpty: true } &&
+                        session.RecoverEvildomWarRewards(reopened, policy) is null, "Ready恢复每位成员独立隐藏奖励且只补一次");
                 That(Scalar("SELECT count(*) FROM character_evildom_war_hidden_rewards") == (count == 4 ? 3 : 1) &&
-                    Scalar("SELECT count(*) FROM mailbox_messages WHERE expires_at IS NULL") == (count == 4 ? 3 : 1),
+                    Scalar("SELECT count(*) FROM mailbox_messages WHERE expires_at IS NULL") == 0,
                     "隐藏奖励逐成员永久投递，未领取成员保留独立资格");
                 foreach (var session in sessions)
                 {
@@ -198,8 +198,8 @@ internal static class EvildomWarHiddenTransactionTests
                     var nextOwner = owners.Acquire(previous.Account, () => { }); leases.Add(nextOwner);
                     var reconnected = Session(nextOwner);
                     That(reconnected.RefundEvildomWar(reopened) == 1 &&
-                        reconnected.RecoverEvildomWarRewards(reopened, policy).Length == 1 &&
-                        reconnected.RecoverEvildomWarRewards(reopened, policy).IsEmpty &&
+                        reconnected.RecoverEvildomWarRewards(reopened, policy) is { Inventory.Changed: true, MailIds.IsEmpty: true } &&
+                        reconnected.RecoverEvildomWarRewards(reopened, policy) is null &&
                         reopened.LoadUnrewardedEvildomWarHiddenCompletions(nextOwner, id).IsEmpty,
                         "跨副本后重开会话且战役超时退款，已完成隐藏奖励仍独立补发一次");
                     Reject<InvalidOperationException>(() => reopened.CommitEvildomWarHiddenReward(previous, id, hiddenSnapshot),

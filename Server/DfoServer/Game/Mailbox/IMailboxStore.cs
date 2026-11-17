@@ -11,6 +11,7 @@ internal interface IMailboxStore
     MailboxPage LoadMailbox(AccountOwners.Lease owner, ushort characterId, long now);
     ImmutableArray<MailboxClaim> LoadMailClaims(AccountOwners.Lease owner, ushort characterId, ImmutableArray<uint> ids, long now);
     void ExpireMailbox(AccountOwners.Lease owner, ushort characterId, long now);
+    void RebalanceAuctionGoldMails(AccountOwners.Lease owner, Character expected, int chunkLimit, long now);
     MailboxResult SendMail(AccountOwners.Lease owner, Character expected, MailboxSendPlan plan);
     MailboxResult ClaimMail(AccountOwners.Lease owner, Character expected, MailboxClaimPlan plan);
     MailboxResult ChangeMailState(AccountOwners.Lease owner, ushort characterId, ImmutableArray<uint> ids, ushort state, long now, bool force = false);

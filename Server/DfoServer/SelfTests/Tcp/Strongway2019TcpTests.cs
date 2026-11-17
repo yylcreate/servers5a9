@@ -178,20 +178,35 @@ internal static partial class Strongway2019TcpTests
             That(fixture.Query("SELECT dungeon_id,mode FROM character_strongway2019_statistics WHERE character_id=$p0", peer.Id) is [[5359L, 0L]] &&
                 fixture.Query("SELECT dungeon_id,bucket FROM account_strongway2019_rewards WHERE character_id=$p0", peer.Id) is [[5359L, 0L]] &&
                 fixture.Query("SELECT json_extract(i.item_core,'$.ItemId'),json_extract(i.item_core,'$.Value') " +
-                    "FROM mailbox_messages m JOIN mailbox_attachments a USING(mail_id) JOIN character_inventory_items i USING(item_uid) " +
-                    "WHERE m.recipient_id=$p0 AND a.claimed=0", peer.Id) is [[490012735L, 1L]],
-                "真实通关只记录一次角色成绩，并将735完整礼盒邮件与账号额度共同提交");
+                    "FROM character_inventory_slots s JOIN character_inventory_items i USING(item_uid) " +
+                    "WHERE s.character_id=$p0 AND s.list_type=0 AND json_extract(i.item_core,'$.ItemId') IN(490012735,490012736,490012737)", peer.Id) is [[490012735L, 1L]],
+                "真实通关只记录一次角色成绩，并将735完整礼盒入包与账号额度共同提交");
             string completed = Completed();
             peer.Send(39, finalDeath!);
             Drain(peer);
-            That(Completed() == completed, "同一真实终点死亡重放不重复成绩、礼盒邮件或额度");
+            That(Completed() == completed, "同一真实终点死亡重放不重复成绩、礼盒或额度");
             peer.Send(42);
             var returned = Drain(peer);
             That(returned.Any(packet => packet is { Kind: 1, Opcode: 42, Body: [1] }) &&
                 returned.Any(packet => packet is { Kind: 0, Opcode: 1491 } && packet.Body.SequenceEqual(history)) &&
                 fixture.Query("SELECT town,area FROM characters WHERE id=$p0", peer.Id) is [[65L, 1L]],
                 "通关后经正式返城恢复65/1与同一角色历史");
-            ClaimAndOpenReward(fixture, peer, resources.ItemResources, 490012735, [(490012698, 20), (490012699, 5)]);
+            peer.Send(688, [0x38, 0x01, 0, 0]);
+            byte[] eventAck = new byte[45]; eventAck[0] = 1;
+            BinaryPrimitives.WriteUInt32LittleEndian(eventAck.AsSpan(1), 312);
+            BinaryPrimitives.WriteUInt32LittleEndian(eventAck.AsSpan(5), 490012735);
+            BinaryPrimitives.WriteUInt32LittleEndian(eventAck.AsSpan(9), 1);
+            peer.Expect(1, 688, eventAck);
+            var eventState = peer.Expect(0, 1304).Body;
+            That(eventState is { Length: 21 } && eventState[0] == 5 && eventState[2] == 1 && U16(eventState, 3) == 1,
+                "真实通关后的原生688领取首档，1304立即标记已领");
+            peer.Expect(0, 99, [1, 0]);
+            That(fixture.Query("SELECT spec_id FROM account_strongway2019_event_claims WHERE character_id=$p0", peer.Id) is [[0L]],
+                "活动领奖账号回执与真实礼盒邮件已提交");
+            peer.Send(688, [0x38, 0x01, 0, 0]);
+            peer.Expect(1, 688, [0, 0x13, 0, 0x38, 1, 0, 0]);
+            peer.Expect(0, 1304, eventState);
+            OpenReward(fixture, peer, resources.ItemResources, 490012735, [(490012698, 20), (490012699, 5)]);
             VerifyRewardShop(peer);
             peer.Send(3, [1]); peer.Expect(1, 3, [1]); peer.Closed();
         }
@@ -201,6 +216,8 @@ internal static partial class Strongway2019TcpTests
                 strongwayAccountRewards: accountRewards);
             Bytes(peer.StrongwayHistory, history, "重连由持久化真实成绩恢复1491，不使用连接局部缓存");
             Bytes(peer.StrongwayAccountRewards, accountRewards, "重连由账号奖励账本恢复1753周次数");
+            That(peer.StrongwayEventState.Length == 21 && peer.StrongwayEventState[2] == 1,
+                "重连首次入城恢复活动已领，不依赖客户端旧缓存");
             foreach (var (id, quantity) in new[] { (490012698, 15), (490012699, 5), (10305786, 200) })
                 BoosterTcpTests.Entry(restored[4].Body, MainItemSlot(fixture, peer, id), id, quantity, full: true);
             That(MainItemCount(fixture, peer, 490012735) == 0 && MainItemCount(fixture, peer, 490013018) == 0,
@@ -479,8 +496,8 @@ internal static partial class Strongway2019TcpTests
             fixture.Snapshot("SELECT * FROM mailbox_attachments ORDER BY attachment_id");
     }
 
-    // 复用两组已真实通关的邮件；不注入奖励或创建另一套TCP fixture。
-    internal static void ClaimAndOpenReward(TcpTestFixture fixture, TcpPeer peer, ItemResources resources,
+    // 复用两组已真实通关的背包礼盒；不注入奖励或创建另一套TCP fixture。
+    internal static void OpenReward(TcpTestFixture fixture, TcpPeer peer, ItemResources resources,
         int boxId, (int Id, int Count)[] rewards)
     {
         var definition = resources.Boosters.Get(boxId);
@@ -488,27 +505,14 @@ internal static partial class Strongway2019TcpTests
             definition.Pools.Select((pool, index) => pool.Draws == 1 && pool.Rewards is [{ } row] &&
                 row.ItemId == rewards[index].Id && row.Count == rewards[index].Count && row.Weight == 1000).All(value => value),
             "真实奖励礼盒完整固定池与独立数量合同一致：" + boxId);
-        That(MainItemCount(fixture, peer, boxId) == 0 && rewards.All(row => MainItemCount(fixture, peer, row.Id) == 0),
-            "奖励链开始时盒仍在邮件，Main没有预种材料或礼盒");
+        That(MainItemCount(fixture, peer, boxId) == 1 && rewards.All(row => MainItemCount(fixture, peer, row.Id) == 0),
+            "奖励链开始时真实通关礼盒已入包，没有预种材料");
         string quota = fixture.Snapshot("SELECT * FROM account_strongway2019_rewards WHERE character_id=$p0 ORDER BY instance_id", peer.Id);
-        peer.Send(96); peer.Expect(1, 96, [1, 0, 0]);
-        var mail = MailboxTcpTests.ReadList(peer.Expect(0, 97).Body).Summaries.Single(row => row.ItemId == boxId);
-        peer.Barrier();
-        long uid = Convert.ToInt64(fixture.Query("SELECT item_uid FROM mailbox_attachments WHERE mail_id=$p0 AND claimed=0", mail.MailId).Single()[0]);
-        byte[] claim = Build(writer => { writer.Write(1); writer.Write(mail.ClaimId); });
-        peer.Send(95, claim);
-        peer.Expect(1, 95, Build(writer =>
-        { writer.Write((byte)1); writer.Write(1); writer.Write(mail.MailId); writer.Write(mail.ClaimId); writer.Write(0); }));
-        var claimed = peer.Expect(0, 14).Body;
         short slot = MainItemSlot(fixture, peer, boxId);
-        BoosterTcpTests.Entry(claimed, slot, boxId, 1); peer.Barrier();
         That(fixture.Query("SELECT item_uid FROM character_inventory_slots WHERE character_id=$p0 AND list_type=0 AND slot_index=$p1", peer.Id, slot)
-                is [[long stored]] && stored == uid &&
-            fixture.Query("SELECT claimed,item_uid FROM mailbox_attachments WHERE mail_id=$p0", mail.MailId) is [[1L, DBNull]],
-            "CMD95一次转移原邮件UID并原子清掉附件资格：" + boxId);
-        string claimedState = State();
-        peer.Send(95, claim); peer.Expect(1, 95, [0, 21, 0]); peer.Barrier();
-        That(State() == claimedState, "同一附件领取重放不改变库存、UID、revision或审计");
+                is [[long uid]] && uid > 0 &&
+            fixture.Query("SELECT count(*) FROM mailbox_messages WHERE recipient_id=$p0 AND delivery_key LIKE 'strongway2019:%'", peer.Id) is [[0L]],
+            "通关奖励保存真实UID和背包归属，不要求领取邮件：" + boxId);
         byte[] open = Build(writer => { writer.Write(slot); writer.Write(1); });
         peer.Send(160, open); BoosterTcpTests.ExpectAck(peer, boxId, slot, rewards);
         var opened = peer.Expect(0, 14).Body;
@@ -529,7 +533,7 @@ internal static partial class Strongway2019TcpTests
         string State() => fixture.Snapshot("SELECT id,revision,gold FROM characters WHERE id=$p0", peer.Id) +
             fixture.Snapshot("SELECT i.item_uid,i.item_core,s.list_type,s.slot_index FROM character_inventory_items i " +
                 "LEFT JOIN character_inventory_slots s USING(item_uid) WHERE i.character_id=$p0 ORDER BY i.item_uid", peer.Id) +
-            fixture.Snapshot("SELECT * FROM mailbox_attachments WHERE mail_id=$p0", mail.MailId) +
+            fixture.Snapshot("SELECT * FROM mailbox_messages WHERE recipient_id=$p0", peer.Id) +
             fixture.Snapshot("SELECT count(*) FROM inventory_audit_log WHERE character_id=$p0", peer.Id);
     }
 

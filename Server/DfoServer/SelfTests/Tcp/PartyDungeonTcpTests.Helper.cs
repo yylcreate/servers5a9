@@ -15,6 +15,9 @@ internal static partial class PartyDungeonTcpTests
         await using var fixture = new TcpTestFixture(source, Path.Combine(root, "helper-hell"), resources: resources, gm: true);
         await fixture.StartAsync();
         That(DevelopmentGmClient.TryExecute(fixture.Options.GmPort, "infinite-fatigue off", out _), "轮换TCP使用正常疲劳");
+        That(DevelopmentGmClient.TryExecute(fixture.Options.GmPort,
+            "support-profile wangfugui,guangbing,nen-emperor entry entry entry", out string supportReply) &&
+            supportReply.StartsWith("OK ", StringComparison.Ordinal), "真实GM启用一奶、光兵及念皇三人名单");
         const uint initial = 291100308;
         var area = resources.Towns.Areas.Values.First(row => row.DungeonWorldMap is { } world &&
             resources.Towns.DungeonMaps[world].Options.Any(option => option.DungeonId == initial));
@@ -39,7 +42,14 @@ internal static partial class PartyDungeonTcpTests
         group.Open(); peer.Send(16, Coop.Selection(initial, 0, 4, true));
         var initialPackets = group.All();
         That(!initialPackets[0].Any(p => p.Opcode == 0x7FF0 && p.Body.Length == 96), "首次普通深渊入场不下发柱旁落点");
-        group.ReadEntry(initialPackets); group.Load();
+        group.ReadEntry(initialPackets);
+        var companions = CompanionRows(group.Map);
+        That(companions.Length == 3 && companions.Any(id => id is >= 36901 and <= 36925) &&
+            companions.Any(id => id is >= 9600 and <= 9628) && companions.Any(id => id is >= 20903 and <= 20905),
+            "真实首个29冻结三个专用模板，念皇采用完整稀有套装变体");
+        That(DevelopmentGmClient.TryExecute(fixture.Options.GmPort, "support-companions off", out _),
+            "首轮已发布后修改GM名单，轮换仍应保留原三人快照");
+        group.Load();
         That(Tickets() == 60, "首次正常入场只扣一份30张门票");
         string cargoNonce = new('e', 32);
         long ticketsBeforeCargo = Tickets();
@@ -89,6 +99,7 @@ internal static partial class PartyDungeonTcpTests
                 U32(packets[landing].Body, 80) == 1 && U32(packets[landing].Body, 92) == 0,
                 "轮换MAI4在28后29前，严格绑定同一地下城/地图/seed并指定地面落点");
             group.ReadEntry(rows);
+            That(CompanionRows(group.Map).Length == 0, "连续轮换29不重复投放原三名专用支援兵");
             uint nextDungeon = U32(group.Information);
             var nextMaze = catalog.Get((int)nextDungeon).Mazes.Single(row => row.SourceOrdinal == group.Information[7]);
             var landingRoom = SelfTestCatalogs.Rooms(resources.Archive).Get(new("map",
@@ -124,6 +135,9 @@ internal static partial class PartyDungeonTcpTests
         That(!ordinary.Any(p => p.Opcode == 0x7FF0 && p.Body.Length == 96), "同一轮换实例后续普通过门不重放首房落点");
 
         long Tickets() => Convert.ToInt64(fixture.Query("SELECT coalesce(sum(json_extract(item_core,'$.Value')),0) FROM character_inventory_items WHERE character_id=$p0 AND json_extract(item_core,'$.ItemId')=3330", peer.Id)[0][0]);
+        static uint[] CompanionRows(byte[] map) => Enumerable.Range(0, map[18]).Select(i => 19 + i * 22)
+            .Where(at => map[at + 21] == 1).Select(at => U32(map, at + 8))
+            .Where(id => id is >= 9600 and <= 9628 or >= 20903 and <= 20905 or >= 36901 and <= 36925).ToArray();
         long Fatigue() => Convert.ToInt64(fixture.Query("SELECT remaining FROM character_fatigue WHERE character_id=$p0", peer.Id)[0][0]);
         void Set(bool enabled, char nonceCharacter)
         {

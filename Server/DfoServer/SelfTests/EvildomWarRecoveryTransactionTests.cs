@@ -22,7 +22,7 @@ internal static class EvildomWarRecoveryTransactionTests
         foreach (string scenario in new[] { "resume", "takeover", "cleanup-failure", "refund", "cross-day", "completed", "legacy-completed" })
         {
             string path = Path.Combine(root, "war-recovery-" + scenario + ".db");
-            var repository = new CharacterRepository(path, resources.Quests);
+            var repository = new CharacterRepository(path, resources.Quests, rewardItems: resources.ItemResources.Items);
             var owners = new AccountOwners();
             var leases = new List<AccountOwners.Lease>();
             var sessions = new List<GameSession>();
@@ -121,8 +121,8 @@ internal static class EvildomWarRecoveryTransactionTests
                     That(Scalar("SELECT reward_json FROM character_evildom_war_rewards") as string == frozen &&
                         repository.LoadUnrewardedEvildomWarCompletions(owner, session.Selected.Id).IsEmpty,
                         "恢复奖励冻结一次后不覆盖首次产物，重复规划不改变存档");
-                    var delivered = repository.RecoverEvildomWarRewards(owner, session.Selected.Id);
-                    That(!delivered.IsEmpty && repository.RecoverEvildomWarRewards(owner, session.Selected.Id).IsEmpty,
+                    var delivered = repository.RecoverEvildomWarDeliveries(owner, session.Selected.Id);
+                    That(!delivered.IsEmpty && repository.RecoverEvildomWarDeliveries(owner, session.Selected.Id).IsEmpty,
                         "持久完成事实恢复出的全部奖励通过原邮件事务交付一次");
                     continue;
                 }
@@ -186,7 +186,7 @@ internal static class EvildomWarRecoveryTransactionTests
                         next.Selected.Fatigue!.Used == 30 && Scalar("SELECT used FROM character_weekly_dungeon") is 1L &&
                         Scalar("SELECT daily_used FROM character_dungeon_incount") is 1L, "重连后的下一图沿用原费用，整场次数及周统计不重复");
                     next.DisconnectEvildomWar(); newParties.Detach(next); next.End();
-                    repository = new CharacterRepository(path, resources.Quests);
+                    repository = new CharacterRepository(path, resources.Quests, rewardItems: resources.ItemResources.Items);
                     var finalOwner = owners.Acquire(owner.Account, () => { }); leases.Add(finalOwner);
                     var finalParties = new PartyService(repository, clock);
                     var finalSession = NewSession(finalOwner, finalParties);

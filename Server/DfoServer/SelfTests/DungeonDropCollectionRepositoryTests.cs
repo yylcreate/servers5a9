@@ -192,6 +192,7 @@ internal static class DungeonDropCollectionRepositoryTests
                     DatabaseSchemaTests.RewindAccountQuestSource(db);
                 }
                 DatabaseSchemaTests.RewindRaidLifecycle(path);
+                DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(path);
                 Sql($"DROP TABLE IF EXISTS character_dungeon_card_options; DROP TABLE IF EXISTS character_gold_card_uses; DROP TABLE IF EXISTS account_card_memberships; DROP TABLE character_dungeon_card_rewards; PRAGMA user_version={sourceVersion}");
                 var upgraded = new CharacterRepository(path).LoadCharacter(owner, current.Slot);
                 That(Query("PRAGMA user_version") == SqliteMigrations.CurrentVersion && Query("SELECT count(*) FROM character_dungeon_drop_objects") == 5 &&
@@ -474,6 +475,7 @@ internal static class DungeonDropCollectionRepositoryTests
             }
             foreach (string column in batchColumns) Sql("ALTER TABLE character_dungeon_drop_batches DROP COLUMN " + column);
             foreach (string column in pickupColumns) Sql("ALTER TABLE character_dungeon_drop_pickups DROP COLUMN " + column);
+            DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(path);
             Sql($$"""
                 INSERT INTO character_dungeon_growth_receipts(character_id,account,event_id,instance_id,quest_id,task_attempt,epoch,
                   map_id,monster_key,combat_sequence,generation,amount,rule_id,resource_source,monster_id,monster_level,

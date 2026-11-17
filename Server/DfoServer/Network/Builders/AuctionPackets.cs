@@ -580,19 +580,19 @@ internal static class AuctionPackets
     public const byte RegisterFailureFlag = 0x00;
     public const byte RegisterModeNormal = 0x00;
 
-    public static byte[] RegisterSuccess() => [RegisterSuccessFlag, RegisterModeNormal];
+    public static byte[] RegisterSuccess(byte mode = RegisterModeNormal) => [RegisterSuccessFlag, mode];
 
-    public static byte[] RegisterFailure(byte errorCode)
+    public static byte[] RegisterFailure(byte errorCode, byte mode = RegisterModeNormal)
     {
         if (!AuctionRegisterErrors.Whitelist.Contains(errorCode))
             throw new InvalidDataException($"上架失败码0x{errorCode:X2}不在旧领域兼容白名单内");
-        return ClientFailurePackets.Create((ClientAuctionRegisterError)errorCode, RegisterModeNormal).Body;
+        return ClientFailurePackets.Create((ClientAuctionRegisterError)errorCode, mode).Body;
     }
 
-    public static byte[] CancelSuccess() => RegisterSuccess();
-    public static byte[] CancelFailure(byte errorCode) => RegisterFailure(errorCode);
-    public static byte[] BuySuccess() => RegisterSuccess();
-    public static byte[] BuyFailure(byte errorCode) => RegisterFailure(errorCode);
+    public static byte[] CancelSuccess(byte mode = RegisterModeNormal) => RegisterSuccess(mode);
+    public static byte[] CancelFailure(byte errorCode, byte mode = RegisterModeNormal) => RegisterFailure(errorCode, mode);
+    public static byte[] BuySuccess(byte mode = RegisterModeNormal) => RegisterSuccess(mode);
+    public static byte[] BuyFailure(byte errorCode, byte mode = RegisterModeNormal) => RegisterFailure(errorCode, mode);
     // CMD 334 AUCTION_BUY_ITEM_APIECE：ARAD.exe 0x0235A590 在成功（flag != 0）时不读 mode:u8，直接传 1 给 0x037295D0。
     public static byte[] BuyApieceSuccess() => [RegisterSuccessFlag];
     public static byte[] BuyApieceFailure(byte errorCode) => BuyFailure(errorCode);

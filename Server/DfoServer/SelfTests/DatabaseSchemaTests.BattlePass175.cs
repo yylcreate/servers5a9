@@ -95,6 +95,7 @@ internal static partial class DatabaseSchemaTests
                     else
                         Execute(db, "UPDATE character_teleport_cooldowns SET privilege_until=5000");
                     if (sourceVersion < 180) RewindQuestTargetTypes(db);
+                    RemoveEmptyAuctionGoldFixtureSchema(db);
                     Execute(db, $"PRAGMA user_version={sourceVersion}");
                     Check(Query(db, "SELECT sql FROM sqlite_schema WHERE name='marriage_records'") is string marriageSql &&
                         SqliteMigrations.NormalizeTable(marriageSql, "marriage_records") ==
@@ -275,6 +276,7 @@ internal static partial class DatabaseSchemaTests
                     if (shape == "partial-table") Execute(db, RaidQuotaSchema.EpochTable);
                     if (shape == "partial-index") Execute(db, "CREATE INDEX character_raid_entry_clear ON character_raid_runs(account)");
                 }
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, "PRAGMA user_version=192");
                 original = TableNames(db).ToDictionary(table => table, table =>
                 {
@@ -344,6 +346,7 @@ internal static partial class DatabaseSchemaTests
             {
                 DropEmptyWeeklyAttendanceTables(db);
                 RewindRaidQuotaTo191(db);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, """
                     INSERT INTO account_battle_pass_seasons VALUES('deluxe-preview','deluxe-season',20000,1,2);
                     INSERT INTO account_battle_pass_deluxe_orders VALUES('deluxe-preview','deluxe-season',
@@ -467,6 +470,7 @@ internal static partial class DatabaseSchemaTests
                             "CHECK(kind BETWEEN 1 AND 7)", "CHECK(kind BETWEEN 1 AND 6)");
                         tx.Commit();
                     }
+                    RemoveEmptyAuctionGoldFixtureSchema(db);
                     Execute(db, """
                         DROP TABLE character_guild_npc_craft_weeks;
                         DROP TABLE guild_dungeon_scroll_receipts;
@@ -491,6 +495,7 @@ internal static partial class DatabaseSchemaTests
                 }
                 else if (sourceVersion == 194)
                 {
+                    RemoveEmptyAuctionGoldFixtureSchema(db);
                     Execute(db, """
                         INSERT INTO account_battle_pass_deluxe_orders VALUES('deluxe-merge','deluxe-season',
                           '44444444444444444444444444444444',105658,490705044,15600,1,0,2,0,7800,20000,'{}',1500);
@@ -543,6 +548,7 @@ internal static partial class DatabaseSchemaTests
                         command.Parameters.AddWithValue("$state", state.Serialize());
                         command.ExecuteNonQuery();
                     }
+                    RemoveEmptyAuctionGoldFixtureSchema(db);
                     Execute(db, $"PRAGMA user_version={sourceVersion}");
                 }
                 original = TableNames(db).ToDictionary(table => table, table =>
@@ -562,9 +568,12 @@ internal static partial class DatabaseSchemaTests
             using (var db = Open(path))
             {
                 Check(Query(db, "PRAGMA user_version") is long version && version == SqliteMigrations.CurrentVersion &&
-                    original.All(row => ColumnNames(db, row.Key).SequenceEqual(row.Value.Columns) &&
-                        Rows(db, row.Key, row.Value.Columns) == row.Value.Rows),
-                    $"{sourceVersion}升级保留全部既有表的字段、rowid和非空账号/资产/世代事实");
+                    original.All(row => ColumnNames(db, row.Key).SequenceEqual(row.Key == "auction_listings"
+                            ? [.. row.Value.Columns, "\"custody_source\"", "\"price_currency\""] : row.Value.Columns) &&
+                        Rows(db, row.Key, row.Value.Columns) == row.Value.Rows) &&
+                    Query(db, "SELECT (SELECT count(*) FROM auction_gold_deliveries)+" +
+                        "(SELECT count(*) FROM auction_listings WHERE custody_source<>0 OR price_currency<>0)") is 0L,
+                    $"{sourceVersion}升级仅追加v213金币托管空结构，保留全部既有字段、rowid和非空账号/资产/世代事实");
                 Check(Query(db, "SELECT sql FROM sqlite_schema WHERE name='character_guild_npc_item_crafts'") is string craft &&
                     craft.Contains("CHECK(npc_id IN(400001065,400001061))", StringComparison.Ordinal) &&
                     craft.Contains("CHECK(benefit_id>0)", StringComparison.Ordinal) &&

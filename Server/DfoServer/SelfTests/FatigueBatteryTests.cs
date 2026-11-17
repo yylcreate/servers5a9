@@ -66,6 +66,7 @@ internal static class FatigueBatteryTests
             using var db = new SqliteConnection("Data Source=" + path); db.Open();
             void Sql(string text) { using var command = db.CreateCommand(); command.CommandText = text; command.ExecuteNonQuery(); }
             // 已发布207升级不得把原剩余疲劳解释为旧电量。
+            DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(path);
             Sql("DROP TABLE character_fatigue_battery; PRAGMA user_version=207");
             repository = new CharacterRepository(path, growthCatalog: resources.Growth);
             character = repository.LoadCharacter(owner, character.Slot);

@@ -1,8 +1,38 @@
-using System.Text;
+﻿using System.Text;
 using System.Text.Json;
 using PvfLib;
 
 Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+if(args is ["prepare-account-support",var accountPvf,var accountOutput])
+{
+    using var source=PvfArchive.Open(accountPvf);
+    AccountSupportDelta.Write(source,accountOutput);
+    return;
+}
+if (args is ["prepare-nen-emperor-utilities", var nenUtilityPvf, var nenUtilityOutput])
+{
+    using var source = PvfArchive.Open(nenUtilityPvf);
+    NenEmperorUtilityDelta.Write(source, nenUtilityOutput);
+    return;
+}
+if (args is ["prepare-nen-emperor-damage", var nenDamagePvf, var nenDamageOutput])
+{
+    using var source = PvfArchive.Open(nenDamagePvf);
+    NenEmperorDelta.WriteRepair(source, nenDamageOutput, boostDamage: true);
+    return;
+}
+if (args is ["prepare-nen-emperor-cooldowns", var cooldownPvf, var cooldownOutput])
+{
+    using var source = PvfArchive.Open(cooldownPvf);
+    NenEmperorDelta.WriteRepair(source, cooldownOutput);
+    return;
+}
+if (args is ["prepare-nen-emperor", var nenPvf, var nenOutfits, var nenEligibility, var nenOutput])
+{
+    using var source = PvfArchive.Open(nenPvf);
+    NenEmperorDelta.Write(source, nenPvf, nenOutfits, nenEligibility, nenOutput);
+    return;
+}
 if (args is ["prepare-support-buff-boost", var buffPvf, var buffOutput])
 {
     using var source = PvfArchive.Open(buffPvf);

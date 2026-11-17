@@ -12,12 +12,46 @@ internal static partial class GmWebServerTests
 {
     sealed class FakeData(string audit) : IGmWebData
     {
+        internal readonly Infrastructure.MonsterAiConfiguration MonsterAi = new(Path.GetDirectoryName(audit)!);
+        internal readonly Infrastructure.DungeonDropConfiguration DropControl = new(Path.GetDirectoryName(audit)!);
+        internal Infrastructure.RaidStartConfiguration? RaidStart;
+        public object ReadRuntimeConfiguration(string name) => name == "raid-start" ? RaidStart!.Read() : name == "monster-ai" ? MonsterAi.Read() : DropControl.Read();
+        public object SaveRuntimeConfiguration(string name, long revision, JsonElement configuration) => name == "raid-start" ? RaidStart!.Save(revision, configuration) : name == "monster-ai"
+            ? MonsterAi.Save(revision, configuration) : DropControl.Save(revision, configuration);
+        internal Infrastructure.GmAccountManagement? AccountManagement;
+        internal readonly List<(string Account, string Name, string Operation, int CharacterId, long Revision, long? PvpRevision, int Level, int? Rating, int? PowerTitle)> ProgressWrites = [];
+        internal bool RejectProgress;
+        internal readonly List<Infrastructure.GmAppearanceChange> AppearanceWrites = [];
+        internal bool RejectAppearance;
+        public object ReadCharacterAppearance(string account, string name) => new { account, name, characterId = 7, revision = 4, job = 0, ownedWeapons = new[] { 100 } };
+        public object ManageCharacterAppearance(Infrastructure.GmAppearanceChange change)
+        {
+            if (RejectAppearance) throw new InvalidOperationException("角色版本已变化");
+            AppearanceWrites.Add(change);return new { change.Name, change.CharacterId, revision = change.Revision + 1, changed = true };
+        }
+        internal readonly List<Infrastructure.GmSocialChange> SocialWrites = [];
+        public object ReadCharacterSocial(string account, string name) => new { account, name, characterId = 7, revision = 4, guild = new { id = 12, revision = 8 } };
+        public object ManageCharacterSocial(Infrastructure.GmSocialChange change)
+        {
+            SocialWrites.Add(change);
+            return new { change.Account, change.Name, change.CharacterId, change.Revision };
+        }
+        public object ReadCharacterProgress(string account, string name) => new { account, name, characterId = 7, revision = 4, pvp = new { revision = 8 } };
+        public object ManageCharacterProgress(string account, string name, string operation, int characterId, long revision, long? pvpRevision, int level, int? rating, int? powerTitle)
+        {
+            if (RejectProgress) throw new InvalidOperationException("角色版本已变化");
+            ProgressWrites.Add((account, name, operation, characterId, revision, pvpRevision, level, rating, powerTitle));
+            return new { account, name, characterId, revision = revision + 1 };
+        }
+        public object ManageAccount(string operation, string account, string? password, long revision, bool? disabled) =>
+            AccountManagement!.Write(operation, account, password, revision, disabled);
         public List<string> Commands { get; } = [];
         public List<string> Gold { get; } = [];
         public List<string> Notified { get; } = [];
         public List<string> Returned { get; } = [];
         public bool InGame = true;
         public bool RejectProfession;
+        public bool RejectAccountSupport;
         public string Companion = "off";
         public List<string> Disconnected { get; } = [];
         public bool Disconnect(string account) { Disconnected.Add(account); return account == "acct"; }
@@ -29,6 +63,8 @@ internal static partial class GmWebServerTests
         public string Command(string line)
         {
             Commands.Add(line);
+            if (line.StartsWith("account acct account-support", StringComparison.Ordinal))
+                return RejectAccountSupport ? "ERR 账号支援配置已变化" : "OK {\"account\":\"acct\",\"revision\":9,\"characterIds\":[]}";
             if (line is "event initialize-default 312" or "event initialize-default 2520")
                 return "OK " + JsonSerializer.Serialize(new { eventId = int.Parse(line.Split(' ')[2]), active = false, mode = "off", Revision = 3,
                     StartsAt = (long?)null, EndsAt = (long?)null, initialized = false });
@@ -48,7 +84,7 @@ internal static partial class GmWebServerTests
             if (line.Contains(" npc-favor-max ")) return InGame ? "ERR 角色正在游戏中" : "OK {\"name\":\"Hero\",\"characterId\":7,\"total\":36}";
             if (InGame && line.Contains(" title-complete ")) return "ERR 角色正在游戏中，客户端背包或邮箱不会即时刷新；请先回到选角再执行";
             if (line.StartsWith("item-search")) return "OK {\"total\":1,\"offset\":0,\"items\":[{\"id\":100,\"name\":\"剑\",\"tag\":\"x\",\"minLevel\":1,\"rarity\":2,\"set\":0}]}";
-            if (line.Contains(" show ")) return "OK Hero id=7 level=" + (Commands.Count(c => c.Contains(" level ")) == 0 ? 50 : 60);
+            if (line.Contains(" show ")) return "OK Hero id=7 level=" + (Commands.Count(c => c.StartsWith("account acct level Hero ", StringComparison.Ordinal)) == 0 ? 50 : 60);
             if (line.Contains(" gold ") && line.Contains("999")) return "ERR 金币失败";
             if (InGame && (line.Contains(" item-delete ") || line.Contains(" item-clear ") || line.Contains(" mail-delete ") || line.EndsWith(" direct"))) return "ERR 角色正在游戏中，客户端背包或邮箱不会即时刷新；请先回到选角再执行";
             if (InGame && line.Contains(" equip-slots ") && line.Split(' ').Length == 5) return "ERR 角色正在游戏中，客户端背包或邮箱不会即时刷新；请先回到选角再执行";
@@ -64,17 +100,6 @@ internal static partial class GmWebServerTests
         public string Raid = """{"luke":[],"hyperspace":[],"prey":[]}""";
         public string ReadRaidWindows() => Raid;
         public void WriteRaidWindows(string json) => Raid = json;
-        public byte[]? ItemIcon(int id) => id == 7 ? [137, 80, 78, 71] : null;
-        public object? ItemPreview(int id) => id == 7 ? new { id, name = "测试", stats = new[] { "力量 +3" } } : null;
-        public List<string> Portraits { get; } = [];
-        public GmAvatarResult AvatarPortrait(string account, string name, IReadOnlyList<int> tryOn)
-        {
-            Portraits.Add(account + "/" + name + "/" + string.Join(",", tryOn));
-            if (name != "Hero") return new(null, "ERR 角色不存在");
-            var layers = new[] { new DfoServer.Network.Management.Avatar.AvatarLayer(8, 1, "default", "body", 1000, "a/sm_body0000.img", 90, true, ""),
-                new DfoServer.Network.Management.Avatar.AvatarLayer(0, 2, "worn", "cap_a", 2500, "a/sm_cap0100a.img", 90, false, "ImagePacks2 中没有该 IMG 或该帧") };
-            return new(new(tryOn.Contains(404) ? null : [137, 80, 78, 71], 3, 4, 90, "[swordman]", layers, ["说明"]), null);
-        }
         public string DeliverGoldMail(string account, string name, uint gold, string text) { Gold.Add($"{account}/{name}/{gold}/{text}"); return "OK {\"gold\":" + gold + "}"; }
     }
 
@@ -108,6 +133,11 @@ internal static partial class GmWebServerTests
         TestCheck.That(page.StatusCode == HttpStatusCode.NotFound, "GM接口不提供旧网页");
         TestCheck.That(page.Headers.CacheControl?.NoStore == true, "GM响应禁止缓存");
         TestCheck.That(page.Headers.Contains("Content-Security-Policy"), "GM接口保留内容安全策略");
+        await VerifyConfigurationsAsync(http, data, directory);
+        await VerifyAccountManagementAsync(http, data, directory);
+        await VerifyAccountSupportAsync(http, data);
+        await VerifyInventoryTransportAsync(http, data);
+        await VerifyCharacterOperationsAsync(http, data);
         using (var request = new HttpRequestMessage(HttpMethod.Post, "/api/debug")
         {
             Content = JsonContent.Create(new { key = "support-companion", value = "enchantress", confirm = true })
@@ -118,6 +148,19 @@ internal static partial class GmWebServerTests
             TestCheck.That(response.IsSuccessStatusCode && data.Companion == "enchantress", "管理端单次请求提交枚举选择");
         }
         int beforeCompanionRead = data.Commands.Count;
+        using (var request = new HttpRequestMessage(HttpMethod.Post, "/api/support-companions")
+        {
+            Content = JsonContent.Create(new { companions = new[] { "wangfugui", "guangbing", "nen-emperor" },
+                tiers = new Dictionary<string, string> { ["wangfugui"] = "huge", ["female-crusader"] = "entry", ["enchantress"] = "graduate" }, confirm = true })
+        })
+        {
+            request.Headers.Add("X-GM-Request", "1");
+            using var response = await http.SendAsync(request);
+            TestCheck.That(response.IsSuccessStatusCode && data.Commands.Skip(beforeCompanionRead).SequenceEqual(new[] {
+                "support-profile", "support-profile wangfugui,guangbing,nen-emperor huge entry graduate", "support-profile" }),
+                "支援兵HTTP原子透传三人名单，旧三键tiers无需新增念皇字段");
+        }
+        beforeCompanionRead = data.Commands.Count;
         var debug = (await http.GetFromJsonAsync<JsonElement>("/api/debug")).GetProperty("data");
         TestCheck.That(debug.GetProperty("supportCompanion").GetString() == "enchantress" &&
             debug.GetProperty("summonEnchantress").GetBoolean() && !debug.GetProperty("summonWangFugui").GetBoolean() &&
@@ -258,15 +301,10 @@ internal static partial class GmWebServerTests
         TestCheck.That(summary.GetProperty("text").GetString()!.StartsWith("Hero id=7"), "文本结果以 text 返回");
         TestCheck.That((await http.GetAsync("/api/characters/acct/Hero/secret")).StatusCode == HttpStatusCode.NotFound, "未知分区 404");
         TestCheck.That((await http.GetAsync("/api/characters/acct/bad%20name/inventory")).StatusCode == HttpStatusCode.BadRequest, "含空白的角色名被拒绝（防命令注入）");
-        var search = await http.GetFromJsonAsync<JsonElement>("/api/items/search?offset=50&min=1&max=40&rarity=2&tag=x&q=%E5%89%91");
-        TestCheck.That(search.GetProperty("data").GetProperty("total").GetInt32() == 1 && data.Commands.Contains("item-search 50/50 1 40 2 x 剑"), "物品库搜索转成 item-search");
-        await http.GetAsync("/api/items/search?page=3&pageSize=20&q=x");
-        TestCheck.That(data.Commands.Contains("item-search 40/20 0 0 * * x"), "items page/pageSize -> offset/size token: ");
-        await http.GetAsync("/api/items/search?page=2&pageSize=9999&q=x");
-        TestCheck.That(data.Commands.Contains("item-search 200/200 0 0 * * x"), "pageSize clamped to 200");
-        TestCheck.That((await http.GetAsync("/api/items/search?q=a%0Ab")).StatusCode == HttpStatusCode.BadRequest, "含控制字符的关键字被拒绝");
-        await http.GetAsync("/api/items/categories");
-        TestCheck.That(data.Commands.Contains("item-categories"), "分类接口走 item-categories");
+        int beforeDisplay = data.Commands.Count;
+        foreach (string path in new[] { "/api/items/search?q=剑", "/api/items/categories", "/api/items/filter?stat=physical_attack", "/api/items/stat-keys", "/api/index-status" })
+            TestCheck.That((await http.GetAsync(path)).StatusCode == HttpStatusCode.Gone, "展示能力已迁独立GM：" + path);
+        TestCheck.That(data.Commands.Count == beforeDisplay, "旧展示HTTP不调用业务执行器、不建立GM全表索引");
 
         // 写接口：防跨站、必须二次确认、参数校验。
         async Task<HttpResponseMessage> Post(string path, object body, bool header = true, string? origin = null)
@@ -288,8 +326,8 @@ internal static partial class GmWebServerTests
             && data.Commands.Count == commands, "非法物品参数、含空白名称、非法增幅都不执行");
         var sent = await Post("/api/mail/item", item, origin: $"http://127.0.0.1:{port}");
         TestCheck.That(sent.IsSuccessStatusCode && data.Commands.Contains("account acct grant Hero 100 2 3 4 mail"), "邮件发放物品转成 grant ... mail");
-        var set = await Post("/api/mail/set", new { account = "acct", name = "Hero", setIndex = 5, upgrade = 0, refine = 0, confirm = true });
-        TestCheck.That(set.IsSuccessStatusCode && data.Commands.Contains("account acct set-grant Hero 5 0 0 mail"), "邮件发放套装转成 set-grant ... mail");
+        var set = await Post("/api/mail/set", new { account = "acct", name = "Hero", setIndex = 5, upgrade = 0, refine = 0, members = new[] { 100, 101 }, confirm = true });
+        TestCheck.That(set.IsSuccessStatusCode && data.Commands.Contains("account acct set-grant Hero 5 0 0 mail members:100,101"), "邮件发放套装转成 set-grant ... mail");
         var gold = await Post("/api/mail/gold", new { account = "acct", name = "Hero", gold = 5000, text = "补偿", confirm = true });
         TestCheck.That(gold.IsSuccessStatusCode && data.Gold.SequenceEqual(["acct/Hero/5000/补偿"]), "金币邮件走 DeliverGoldMail");
         TestCheck.That((await Post("/api/mail/gold", new { account = "acct", name = "Hero", gold = 0, confirm = true })).StatusCode == HttpStatusCode.BadRequest
@@ -445,12 +483,6 @@ internal static partial class GmWebServerTests
             && (await Post("/api/vault-gold", new { account = "acct", name = "Hero", op = "mul", amount = 1, confirm = true })).StatusCode == HttpStatusCode.BadRequest
             && (await Post("/api/vault-gold", new { account = "acct", name = "Hero", op = "set", amount = 2147483648L, confirm = true })).StatusCode == HttpStatusCode.BadRequest
             && (await Post("/api/vault-gold", new { account = "acct", name = "Hero", op = "set", amount = 1 })).StatusCode == HttpStatusCode.BadRequest, "金库金币写入与校验");
-        TestCheck.That((await http.GetAsync("/api/items/filter?stat=physical_attack&period=abs&skillJob=swordman&q=sword")).IsSuccessStatusCode
-            && data.Commands.Contains("item-filter 0/50 0 0 * * physical_attack abs swordman sword")
-            && (await http.GetAsync("/api/items/filter?stat=a;b")).StatusCode == HttpStatusCode.BadRequest
-            && (await http.GetAsync("/api/items/filter?period=sometimes")).StatusCode == HttpStatusCode.BadRequest
-            && (await http.GetAsync("/api/items/stat-keys")).IsSuccessStatusCode, "高级筛选接口转成命令并校验参数");
-
         // 邮件发放成功后提醒在线角色；失败不提醒。
         TestCheck.That(data.Notified.Count >= 3 && data.Notified.All(n => n == "acct/Hero"), "邮件发放成功后触发新邮件提醒");
         int notified = data.Notified.Count;
@@ -521,11 +553,15 @@ internal static partial class GmWebServerTests
             && (await http.GetFromJsonAsync<JsonElement>("/api/quick-items")).GetProperty("data")[0].GetProperty("Id").GetInt32() == 7
             && (await Post("/api/quick-items", new { items = new[] { new { id = 0, label = "x", count = 1, upgrade = 0, refine = 0 } }, confirm = true })).StatusCode == HttpStatusCode.BadRequest
             && (await Post("/api/quick-items", new { items = new[] { new { id = 1, label = "x", count = 1, upgrade = 0, refine = 0 } } })).StatusCode == HttpStatusCode.BadRequest, "快捷物品读写与校验");
-        var icon = await http.GetAsync("/api/items/7/icon");
-        TestCheck.That(icon.StatusCode == HttpStatusCode.OK && icon.Content.Headers.ContentType?.MediaType == "image/png" && (await icon.Content.ReadAsByteArrayAsync()).Length == 4
-            && (await http.GetAsync("/api/items/8/icon")).StatusCode == HttpStatusCode.NoContent, "图标接口：有图返回 PNG，无图 204 由前端显示占位");
-        TestCheck.That((await http.GetFromJsonAsync<JsonElement>("/api/items/7/preview")).GetProperty("data").GetProperty("stats")[0].GetString() == "力量 +3"
-            && (await http.GetAsync("/api/items/8/preview")).StatusCode == HttpStatusCode.NotFound, "预览接口");
+        int displayCommands = data.Commands.Count;
+        foreach (string endpoint in new[] { "/api/items/7/icon", "/api/items/8/icon", "/api/items/7/preview", "/api/items/8/preview" })
+        {
+            using var retired = await http.GetAsync(endpoint);
+            var reason = await retired.Content.ReadFromJsonAsync<JsonElement>();
+            TestCheck.That(retired.StatusCode == HttpStatusCode.Gone && reason.GetProperty("code").GetString() == "local_gm_resource",
+                "展示资源明确迁至独立GM：" + endpoint);
+        }
+        TestCheck.That(data.Commands.Count == displayCommands, "展示资源不调用服务端解析或执行命令");
 
         // 第三轮接口：技能列表、经验表、按经验设等级、在线称号、断线、审计筛选与导出。
         TestCheck.That((await http.GetAsync("/api/characters/acct/Hero/skill-list")).IsSuccessStatusCode && data.Commands.Contains("account acct skill-list Hero")
@@ -602,25 +638,14 @@ internal static partial class GmWebServerTests
         TestCheck.That(saved.IsSuccessStatusCode && savedText.Contains("\"weekday\":2") && data.Raid.Contains("18:00"),
             "GM 整表替换只写入已确认的每周时段");
 
-        // 纸娃娃：只读 GET，PNG 与逐层诊断；试穿编号严格校验，不写审计。
         int audited = data.Audit.Query(5000, null, null, null, null, null).Length;
-        var portrait = await http.GetAsync("/api/characters/acct/Hero/portrait?tryOn=15,17");
-        TestCheck.That(portrait.IsSuccessStatusCode && portrait.Content.Headers.ContentType?.MediaType == "image/png" &&
-            (await portrait.Content.ReadAsByteArrayAsync()).Length == 4 && portrait.Headers.GetValues("X-Avatar-Layers").Single() == "1/2" &&
-            data.Portraits.Contains("acct/Hero/15,17"), "纸娃娃 PNG 接口把试穿编号原样交给合成，并在响应头给出画出/总层数");
-        var layersJson = await http.GetFromJsonAsync<JsonElement>("/api/characters/acct/Hero/portrait/layers");
-        TestCheck.That(layersJson.GetProperty("ok").GetBoolean() && layersJson.GetProperty("data").GetProperty("frame").GetInt32() == 90 &&
-            layersJson.GetProperty("data").GetProperty("layers")[1].GetProperty("note").GetString()!.Contains("ImagePacks2") &&
-            layersJson.GetProperty("data").GetProperty("layers")[0].GetProperty("palette").GetInt32() == 0 &&
-            layersJson.GetProperty("data").GetProperty("notes")[0].GetString() == "说明" && data.Portraits.Contains("acct/Hero/"), "纸娃娃诊断接口列出逐层来源与缺失原因");
-        TestCheck.That((await http.GetAsync("/api/characters/acct/Hero/portrait?tryOn=404")).StatusCode == HttpStatusCode.NoContent, "没有可画图层时返回 204");
-        TestCheck.That((await http.GetAsync("/api/characters/acct/Ghost/portrait")).StatusCode == HttpStatusCode.BadRequest, "角色不存在时返回错误 JSON");
-        int asked = data.Portraits.Count;
-        foreach (string bad in new[] { "tryOn=a", "tryOn=1,,2", "tryOn=-1", "tryOn=0", "tryOn=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17", "tryOn=99999999999" })
-            TestCheck.That((await http.GetAsync("/api/characters/acct/Hero/portrait?" + bad)).StatusCode == HttpStatusCode.BadRequest, "试穿参数严格拒绝: " + bad);
-        TestCheck.That((await http.GetAsync("/api/characters/acct/bad%20name/portrait")).StatusCode == HttpStatusCode.BadRequest && data.Portraits.Count == asked,
-            "非法参数不进入合成");
-        TestCheck.That(data.Audit.Query(5000, null, null, null, null, null).Length == audited, "纸娃娃只读，不写审计");
+        int beforePortraits = data.Commands.Count;
+        foreach (string endpoint in new[] { "/api/characters/acct/Hero/portrait?tryOn=15,17", "/api/characters/acct/Hero/portrait/layers", "/api/characters/acct/Ghost/portrait", "/api/characters/acct/Hero/portrait?tryOn=-1" })
+            TestCheck.That((await http.GetAsync(endpoint)).StatusCode == HttpStatusCode.Gone, "旧人物合成入口明确迁出：" + endpoint);
+        TestCheck.That(data.Commands.Count == beforePortraits && data.Audit.Query(5000, null, null, null, null, null).Length == audited,
+            "已迁出的合成不读角色、不启动图片工作、不写审计");
+        TestCheck.That((await http.GetAsync("/api/characters/acct/Hero/appearance")).IsSuccessStatusCode &&
+            data.Commands.Contains("account acct appearance Hero"), "独立GM仍可经owner安全接口读取真实穿戴");
 
         var slowReaders = new List<TcpClient>();
         try

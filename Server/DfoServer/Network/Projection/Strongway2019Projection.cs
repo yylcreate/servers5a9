@@ -241,6 +241,18 @@ internal sealed class Strongway2019Projection(Strongway2019RewardProjection? rew
         }
     }
 
+    internal async Task ClearedAsync(IEnumerable<PartyDungeonNotice> notices)
+    {
+        // 全队退场投影完成后才提交终局奖励；任一成员入包更新快照都不能拦掉队友的原死亡回执。
+        foreach (var group in OriginalNotices(notices, PartyDungeonNoticeKind.Death)
+            .Where(row => row.Notice.Death?.ClearFact is not null).GroupBy(row => row.Match))
+        {
+            foreach (var row in group)
+                row.Match.Competition.ObserveClear(row.Member.Run, row.Member.Run.Scene.Identity, row.Notice.Death!.ClearFact!);
+            await TerminalAsync(group.Key);
+        }
+    }
+
     readonly record struct OriginalNotice(PartyDungeonNotice Notice, Strongway2019Match Match, Strongway2019Participant Member);
 
     static IEnumerable<OriginalNotice> OriginalNotices(IEnumerable<PartyDungeonNotice> notices, PartyDungeonNoticeKind kind)

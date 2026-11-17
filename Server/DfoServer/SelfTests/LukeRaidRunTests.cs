@@ -320,8 +320,8 @@ internal static class LukeRaidRunTests
                         new("[check dungeon state]", 0, 10, null, RaidDungeonState.Clear, null, [])], [Set("[clears]", 1, true)])]
             }) };
             var state = Battle(program);
-            That(state.SymbolSnapshot(state.View).Single(row => row.Id == program.Symbols["[hp]"]).Value == 0,
-                "卢克初始血条投影零次完成，领域剩余HP仍为三");
+            That(state.SymbolSnapshot(state.View).Single(row => row.Id == program.Symbols["[hp]"]).Value == 3,
+                "卢克初始血条投影直接按领域剩余HP显示为满格3");
             for (int pass = 1; pass <= 3; pass++)
             {
                 var rows = Bindings(0);
@@ -345,8 +345,8 @@ internal static class LukeRaidRunTests
                     pass == 3 ? row.Identity with { Epoch = row.Identity.Epoch + 1 } : row.Identity,
                     10, [Guid.NewGuid()]) { ClearMap = map })).ToArray();
                 state.CompleteLukeDungeon(facts);
-                That(state.SymbolSnapshot(state.View).Single(row => row.Id == program.Symbols["[hp]"]).Value == pass,
-                    "原生血条按已完成次数递增，清一次只损失一格而非将剩余两次画成只剩一格");
+                That(state.SymbolSnapshot(state.View).Single(row => row.Id == program.Symbols["[hp]"]).Value == 3 - pass,
+                    "原生血条按剩余次数递减显示，清一次剩余2格而非显示已完成1次");
                 That(state.View.Symbols["[hp]"] == 3 - pass && state.View.Symbols["[clears]"] == (pass == 3 ? 1 : 0) &&
                     state.View.Dungeons[10] == (pass == 3 ? RaidDungeonState.Clear : RaidDungeonState.Open),
                     "HP3按不同共享Run扣1，四份角色事实不扣4，第三次才触发Clear");
@@ -362,8 +362,8 @@ internal static class LukeRaidRunTests
             }
             Control(2);
             That(state.View.Symbols["[hp]"] == 3 && state.View.DungeonGenerations[10] == 2, "Clear重新Open恢复资源HP且推进目标代");
-            That(state.SymbolSnapshot(state.View).Single(row => row.Id == program.Symbols["[hp]"]).Value == 0,
-                "目标重新开放时原生血条恢复满格，不残留上代完成次数");
+            That(state.SymbolSnapshot(state.View).Single(row => row.Id == program.Symbols["[hp]"]).Value == 3,
+                "目标重新开放时原生血条恢复满格剩余HP 3");
             var old = Bindings(0);
             using (var reservation = state.ReserveDungeon(new(state.Instance, 0, 1, RaidKind.Luke), 10, old)!) reservation.Install();
             Control(1);

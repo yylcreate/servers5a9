@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Currency;
+using DfoServer.Game.Events;
 using DfoServer.Game.Inventory.Models;
 using DfoServer.GameWorld.Items;
 using DfoServer.GameWorld.Towns;
@@ -16,12 +17,15 @@ internal sealed class InventoryAmplifyUpgradeService(ItemCatalog items, AmplifyU
         { PendingRule: null, Kind: AmplifyUseKind.Portable or AmplifyUseKind.Lucky };
 
     public InventoryResult Plan(Character character, EnhancementRequest request, out EnhancementReceipt? receipt, int guildSuccessPercent = 0,
-        Func<int, bool>? canUseSource = null)
+        Func<int, bool>? canUseSource = null, InventoryEventPrecondition? requiredEvent = null)
     {
         receipt = null;
         var before = character.Inventory;
         var sourcePosition = new InventorySlot(InventoryListType.Main, request.MaterialSlot);
         var source = before.Find(sourcePosition);
+        bool special = source?.Core.ItemId == PumpkinballAmplifierPolicy.MaterialId;
+        if (special && (request.Mode != EnhancementMode.Amplify || !PumpkinballAmplifierPolicy.Matches(requiredEvent)))
+            return InventoryResult.Reject(RejectCode);
         var target = before.Find(request.Target);
         var utcNow = (clock ?? TimeProvider.System).GetUtcNow();
         long now = utcNow.ToUnixTimeSeconds();
@@ -56,7 +60,9 @@ internal sealed class InventoryAmplifyUpgradeService(ItemCatalog items, AmplifyU
             return InventoryResult.Reject(request.Mode == EnhancementMode.Amplify && use is null && !InvalidPhysicalSource()
                 ? (ushort)13 : RejectCode);
         // 便携强化读取普通normal表；幸运强化仍只使用自己的三段权重。
-        var rules = reinforce && !lucky ? upgrades.ReinforceRules : upgrades.Rules;
+        var rules = special ? upgrades.NewAmplifyRules : reinforce && !lucky ? upgrades.ReinforceRules : upgrades.Rules;
+        if (special && (template.MinimumLevel < rules.MinimumItemLevel || template.MinimumLevel > rules.MaximumItemLevel ||
+            !rules.EquipmentSlots.Contains(template.EquipmentSlot))) return InventoryResult.Reject(RejectCode);
         if (old >= rules.Steps.Length || rules.MaximumLevels.TryGetValue(template.Rarity, out int maximum) && old >= maximum)
             return InventoryResult.Reject(RejectCode);
         var step = rules.Steps[old];
@@ -85,9 +91,9 @@ internal sealed class InventoryAmplifyUpgradeService(ItemCatalog items, AmplifyU
         else if (InvalidPhysicalSource() || source!.Core.ItemId != step.MaterialId)
             return InventoryResult.Reject(RejectCode);
         int failureWeight = AdjustedFailureWeight(step.FailureWeight, portable ? use!.SuccessBonusWeight : 0,
-            lucky ? 0 : guildSuccessPercent);
+            lucky || special ? 0 : guildSuccessPercent);
         EnhancementSuccessBonus successBonus = default;
-        if (!lucky && consumables is not null)
+        if (!lucky && !special && consumables is not null)
         {
             successBonus = EnhancementPotionPolicy.ActiveBonus(before.ConsumableStates, consumables.EnhancementPotions,
                 reinforce ? EnhancementPotionMode.Reinforce : EnhancementPotionMode.Amplify, utcNow.ToUnixTimeMilliseconds());
@@ -96,7 +102,7 @@ internal sealed class InventoryAmplifyUpgradeService(ItemCatalog items, AmplifyU
             failureWeight = 100000 - EnhancementPotionPolicy.AdjustedSuccessWeight(100000 - failureWeight,
                 successBonus.Weight);
         }
-        var equipmentBonus = lucky ? default : EquipmentUpgradeBonusPolicy.Capture(character, items,
+        var equipmentBonus = lucky || special ? default : EquipmentUpgradeBonusPolicy.Capture(character, items,
             reinforce ? EquipmentUpgradeKind.Reinforcement : EquipmentUpgradeKind.Amplification, now, includeCost: !portable);
         if (!lucky) failureWeight = 100000 - equipmentBonus.SuccessWeight(100000 - failureWeight, 100000);
         int count = portable || lucky ? 1 : step.MaterialCount;
@@ -177,7 +183,7 @@ internal sealed class InventoryAmplifyUpgradeService(ItemCatalog items, AmplifyU
         int remaining = wallet ? checked((int)CurrencyWallet.Get(paid, walletKind!.Value)) : source!.Core.Count - count;
         string reason = reinforce
             ? lucky ? "equipment_reinforcement_lucky" : portable ? "equipment_reinforcement_portable" : "equipment_reinforcement_npc"
-            : lucky ? "equipment_amplification_lucky" : portable ? "equipment_amplification_portable" : "equipment_amplification_npc";
+            : special ? "equipment_amplification_pumpkinball" : lucky ? "equipment_amplification_lucky" : portable ? "equipment_amplification_portable" : "equipment_amplification_npc";
         receipt = new(reinforce ? EnhancementMode.Reinforce : EnhancementMode.Amplify,
             request.Target, request.MaterialSlot, remaining, old, outcome.Level, outcome.Code == 0)
         { OutcomeCode = outcome.Code, Path = lucky ? (byte)4 : (byte)0, GoldCost = gold, InPlace = true, UsesLevelProbability = !lucky,
@@ -187,7 +193,8 @@ internal sealed class InventoryAmplifyUpgradeService(ItemCatalog items, AmplifyU
         return new(true, 0, new(before, after, reason, new(character, deadline, clock,
                 qualificationExpiresAtMilliseconds: successBonus.QualificationExpiresAtMilliseconds))
         {
-            EquipmentEnhancement = lucky ? null : new(Guid.NewGuid(), DateTimeOffset.FromUnixTimeSeconds(now),
+            RequiredEvent = special ? requiredEvent : null,
+            EquipmentEnhancement = lucky || special ? null : new(Guid.NewGuid(), DateTimeOffset.FromUnixTimeSeconds(now),
                 clock ?? TimeProvider.System, portable ? OrdinaryEnhancementSource.Portable : OrdinaryEnhancementSource.Material,
                 wallet ? null : source, count, target, receipt) { WalletMaterial = walletKind }
         });

@@ -179,19 +179,17 @@ internal static class AvatarPresetTcpTests
                 U16(avatarDelta, 164) == 11 && U16(avatarDelta, 166) == 13,
                 "满包选择预设只差量互换装扮原槽，保留换下实例和染色，不制造额外空格");
             var equipmentPackets = selection.Where(packet => packet.Opcode is 14 or 1681 && packet.Body[0] == 3).ToArray();
-            That(equipmentPackets.Length == 2 && equipmentPackets.All(packet => packet.Opcode == 1681),
-                "已有穿戴实例先静默清槽再静默回填，不能走普通NOTI14");
-            That(equipmentPackets[0].Body.Length == 3 + 123 && U16(equipmentPackets[0].Body, 1) == 1 &&
-                U16(equipmentPackets[0].Body, 3) == 3 && U32(equipmentPackets[0].Body, 5) == uint.MaxValue,
-                "静默回填前先清掉被替换的穿戴部位，清空条目没有装扮RAW尾部");
-            var equipmentDelta = equipmentPackets.Single(packet => U32(packet.Body, 5) == (uint)legs.Id).Body;
-            That(equipmentDelta[0] == 3 && U16(equipmentDelta, 1) == 1 && U16(equipmentDelta, 3) == 3 &&
-                U32(equipmentDelta, 5) == (uint)legs.Id && equipmentDelta.Length == 3 + 165 &&
-                U16(equipmentDelta, 164) == 3 && U16(equipmentDelta, 166) == 7,
-                "装备栏完整差量把预设引用的原实例及染色穿回部位3");
+            That(equipmentPackets.Length == 0,
+                "非空预设穿戴由完整Player安装，不先清槽造成逐件卸装及重复重建");
             var appearance = selection.Where(packet => packet.Opcode == 2).ToArray();
             That(appearance.Length == 2 && appearance[0].Body[0] == 0 && appearance[1].Body[0] == 1,
                 "选择预设后按Actor再Player刷新外观");
+            var player = appearance[1].Body;
+            // 当前夹具仅有一件穿戴：固定头126B，普通装扮条目前26B，RAW30后紧接RAW4染色。
+            That(player[126] == 1 && player[127] == 3 && U32(player, 128) == (uint)legs.Id &&
+                U32(player, 153) == 30 && U32(player, 187) == 4 &&
+                U16(player, 191) == 3 && U16(player, 193) == 7,
+                "完整Player保留本次原实例模板、五孔与染色，同模板不同UID切换不能沿用旧装扮详情");
             // 首字段同步已应用槽与浏览槽，预览按当前穿戴显示，不得越界回槽0。
             var applied = Parse(selection[^1].Body);
             That(applied is { Capacity: 2, ActiveSlot: 1 } && applied.Rows.Single(row => row.Slot == 0).Name == "第二格" &&

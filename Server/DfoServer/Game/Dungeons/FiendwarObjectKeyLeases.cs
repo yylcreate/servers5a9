@@ -36,6 +36,15 @@ internal sealed class FiendwarObjectKeyLeases(Guid run)
     readonly HashSet<ushort> consumed = [];
     ulong nextLease;
     internal Guid Run { get; } = run;
+    internal ushort[] ReservedSnapshot() { lock (gate) return reserved.ToArray(); }
+    internal void ExcludePreviousKeys(IEnumerable<ushort> keys)
+    {
+        lock (gate)
+        {
+            if (members.Count != 0) throw new InvalidOperationException("旧键排除必须在新租约发布前冻结");
+            reserved.UnionWith(keys.Where(key => key is > 0 and < ushort.MaxValue));
+        }
+    }
     internal bool RecoveryRequired { get; private set; }
     internal Guid RecoveryHandshake { get; private set; }
     internal FiendwarKeyLeaseScene RecoveryScene { get; private set; }

@@ -43,7 +43,9 @@ internal sealed partial class GameSession
             var prepared = dungeon.PendingInventoryDiscard;
             if (prepared is null)
             {
-                uint key = dungeon.Ground.NextFreeInventoryObjectKey(dungeon.NextObjectKey, expected.Id);
+                var allocation = dungeon.Ground.RequiresInventoryKeyAllocation ? dungeon.Ground.AllocateInventoryObjectKey(expected) : null;
+                if (dungeon.Ground.RequiresInventoryKeyAllocation && allocation is null) return new DungeonInventoryDiscardResult(19);
+                uint key = allocation?.Key ?? dungeon.Ground.NextFreeInventoryObjectKey(dungeon.NextObjectKey, expected.Id);
                 if (key is 0 or > ushort.MaxValue) return new DungeonInventoryDiscardResult(19);
                 var ground = new DungeonGroundObject(Guid.NewGuid(), identity,
                     new(expected.Id, key, dungeon.Run.Snapshot.CurrentMap, request.X, request.Y, 0), plan.GroundCore)
@@ -52,7 +54,7 @@ internal sealed partial class GameSession
                     InventoryOrigin = new(plan.Source, request.Count, expected.Revision)
                 };
                 if (!dungeon.Ground.PrepareInventoryDrop(ground)) return new DungeonInventoryDiscardResult(19);
-                prepared = new(expected, plan, ground);
+                prepared = new(expected, plan, ground) { Allocation = allocation };
                 dungeon.PendingInventoryDiscard = prepared;
             }
             Selected = repository.CommitDungeonDiscard(owner, prepared);

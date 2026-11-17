@@ -19,10 +19,10 @@ internal sealed record AvatarAbilityChangeDefinition(int Grade, bool IncludesLow
                 [{ IsBlock: false, Children.Length: 0, Values: [{ Type: 6 } job, { Type: 6 } part,
                     { Type: 0 } grade, { Type: 0 } mode] }] ||
             resolve(job.Value) != "[all]" || resolve(part.Value) != "[all]") return null;
-        // 已核对稀有专用3/0、高级及普通2/1；职业、部位和其它模式尚不借名称推断。
+        // 神器4/0来自115原版490706391；与稀有3/0分别校验，不降低目标品质。
         AvatarAbilityChangeDefinition? rule = (grade.Value, mode.Value) switch
         {
-            (3, 0) => new(3, false), (2, 1) => new(2, true), _ => null
+            (4, 0) => new(4, false), (3, 0) => new(3, false), (2, 1) => new(2, true), _ => null
         };
         if (rule is null || sections.Any(section => section.Name is not ("name" or "explain" or "flavor text" or
             "grade" or "rarity" or "usable job" or "attach type" or "minimum level" or "maximum level" or

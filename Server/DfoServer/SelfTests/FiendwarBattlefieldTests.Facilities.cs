@@ -37,6 +37,7 @@ internal static partial class FiendwarBattlefieldTests
             That(catalog.Areas[area].Mazes.Select(row => row.Kind).SequenceEqual(new[] { 12, 11, 10 }), "兵营真实序为光暗重力，不按ordinal加10");
         That(catalog.Areas[15].Mazes is [{ Kind: 5 }] && catalog.Areas[17].Mazes is [{ Kind: 6 }] &&
             catalog.Areas[30].Mazes is [{ Kind: 13 }] && catalog.Areas[31].Mazes is [{ Kind: 13 }], "雷达炮台与双本体取各自真实Boss头像");
+        VerifyFacilityAllocations(script, catalog);
         var random = new FacilityDraw();
         var battle = new AntonRaidBattle(script.Script, kind: RaidKind.Fiendwar, fiendwar: script,
             fiendwarFacilities: catalog, fiendwarMazeRandom: random);
@@ -58,6 +59,27 @@ internal static partial class FiendwarBattlefieldTests
         }
         That(random.Draws == 8, "重复选择及身份校验不重新抽取迷宫");
         var now = initial.Fiendwar!.Started;
+        foreach (int area in new[] { 19, 21, 23 })
+        {
+            var facility = initial.FiendwarFacilities[area];
+            var failed = engine.FailArea(initial.Fiendwar!, facility.Target, now,
+                new Dictionary<int, FiendwarFieldEncounter> { [area] = new(Guid.NewGuid(), facility.Target) }).State;
+            var uninstalled = (AntonRaidBattleView)typeof(AntonRaidBattle).GetMethod("ProjectFiendwar", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(battle, [initial, failed])!;
+            That(uninstalled.FiendwarFacilities[area] == facility,
+                "三前哨均拒绝没有原已安装Run的失败输入，不能只凭area或Expired升级");
+            foreach (int grade in new[] { 1, 2, 3 })
+            {
+                var graded = initial with { FiendwarFacilities = initial.FiendwarFacilities.SetItem(area,
+                    facility with { Target = facility.Target with { Grade = grade } }) };
+                var masked = RaidCombatProjection.FiendwarUnitSnapshot(graded, true, false)[area];
+                var revealed = RaidCombatProjection.FiendwarUnitSnapshot(graded with
+                    { Symbols = graded.Symbols.SetItem("[radar state]", 1) }, true, false)[area];
+                That(masked == new FiendwarUnit(facility.Target.SelectedSerial, 0, grade) &&
+                    revealed == new FiendwarUnit(facility.Target.SelectedSerial, facility.Kind, grade),
+                    "三前哨沿原Boss/serial投影真实Grade，问号遮罩不丢级且不制造新身份");
+            }
+        }
         var radarTarget = initial.FiendwarFacilities[15].Target;
         Install(engine.CompleteArea(battle.View.Fiendwar!, 15, now).State);
         That(!battle.View.FiendwarFacilities.ContainsKey(15) && !battle.AllowsFiendwarEntry(radarTarget.Dungeon) &&
@@ -90,8 +112,9 @@ internal static partial class FiendwarBattlefieldTests
             }
             var restored = battle.View.FiendwarFacilities[area];
             That(restored.Target.Generation == previous.Target.Generation + 1 && restored.Target.FacilitySerial > previous.Target.FacilitySerial &&
-                random.Draws == draws + 1 && battle.View.Fiendwar!.Dungeons[resource.Dungeon] == "open" && battle.AllowsFiendwarEntry(resource.Dungeon),
-                "已证恢复在同次提交重开DGN增代分配serial并均匀重抽一次");
+                restored.Target.Grade == 1 && random.Draws == draws + 1 &&
+                battle.View.Fiendwar!.Dungeons[resource.Dungeon] == "open" && battle.AllowsFiendwarEntry(resource.Dungeon),
+                "已证恢复在同次提交重开DGN增代分配serial并从同组未占用池重抽一次");
             That(!battle.IsFiendwarTargetCurrent(previous.Target, resource.Dungeon, previous.Target.MazeOrdinal) &&
                 battle.IsFiendwarTargetCurrent(restored.Target, resource.Dungeon, restored.Target.MazeOrdinal), "旧代target不能冒充新恢复遭遇");
             using var stale = battle.ReserveDungeon(new(battle.Instance, 0, 1, RaidKind.Fiendwar)

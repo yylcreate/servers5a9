@@ -132,6 +132,9 @@ internal static class GuildExperienceGiftTests
             var towns = new TownCatalog([], location, location, new(0, [], []), [], new Dictionary<uint, uint[]>());
             var session = new GameSession(repository, towns, owner); session.Select(character.Slot); session.MarkReady();
             var actor = session.CaptureGuildManagement()!; var parameters = GuildParameterTests.Synthetic();
+            Sql("UPDATE guilds SET level=50 WHERE guild_id=1");
+            That(repository.RepairGuildLevels(parameters) is [{ PreviousLevel: 50, Level: 1, Tier: 0 }],
+                "旧越界等级先按原档位及累计经验修复，经验书随后可写入合法before_level回执");
             const long now = 1700000000;
             string Key(int value) => value.ToString("x64");
             GuildExperienceGiftPlan Prepare()

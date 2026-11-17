@@ -189,11 +189,11 @@ internal sealed partial class CharacterHandler(CharacterCatalog characters, Town
         if (warRewards is not null)
         {
             var recovered = context.Session.RecoverEvildomWarRewards(warRewards, warPolicy, recoverHidden: false);
-            if (!recovered.IsEmpty)
+            if (recovered is not null)
             {
-                await context.Notify(NotiPacketType.MAILBOX_ALARM, MailboxPackets.Alarm(), "evildom_war_reward_recovered",
-                    () => context.Owner.Execute(() => context.Session.Ready && ReferenceEquals(context.Session.Selected, c)));
-                log.Write("evildom_war_reward_recovered", new { Connection = context.Id, Character = c.Id, MailIds = recovered });
+                await ClearRewardProjection.PublishAsync(context, recovered,
+                    () => context.Session.IsReadyCharacter(recovered.Character.Id));
+                log.Write("evildom_war_reward_recovered", new { Connection = context.Id, Character = c.Id, MailIds = recovered.MailIds });
             }
         }
         if (arena is not null)
@@ -219,8 +219,10 @@ internal sealed partial class CharacterHandler(CharacterCatalog characters, Town
             log.Write("pvp_total_team_initialize", new { Connection = context.Id, Team = totalTeam.Team.Id,
                 totalTeam.Team.Revision });
         }
+        projectedCharacter = projectedCharacter with { Character = context.Session.Selected! };
         if (tagEvildom is not null && !await tagEvildom.InitializeAsync(context, projectedCharacter)) return CommandResult.Handled;
         if (imperialArena is not null && !await imperialArena.InitializeAsync(context, projectedCharacter)) return CommandResult.Handled;
+        projectedCharacter = projectedCharacter with { Character = context.Session.Selected! };
         // 预设容量与列表必须早于窗口打开；与每周配置同属就绪后、任务核对前的固定包序。
         if (avatarPresets is not null) await avatarPresets.DeliverAsync(context);
         await context.Notify(NotiPacketType.NPC_FAVOR_POINT_INFO,

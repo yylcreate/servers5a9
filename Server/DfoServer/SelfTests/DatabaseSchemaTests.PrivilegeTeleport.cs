@@ -18,13 +18,16 @@ internal static partial class DatabaseSchemaTests
         using var owner = new AccountOwners().Acquire("privilege-teleport", () => { });
         var role = repository.Create(owner, new NewCharacter("PrivilegeTP", new(38, 1, 450, 234), null));
         using (var db = Open(path))
-            Execute(db, """
+            {
+                RemoveEmptyAuctionGoldFixtureSchema(db);
+                Execute(db, """
                 ALTER TABLE character_teleport_cooldowns DROP COLUMN privilege_until;
                 INSERT INTO character_teleport_cooldowns(character_id,account,potion_until,aura_until,upgrade_aura_until,party_aura_until)
                   VALUES(1,'privilege-teleport',1000,2000,3000,4000);
                 CREATE INDEX privilege_teleport_history ON character_teleport_cooldowns(account);
                 PRAGMA user_version=178;
                 """);
+            }
         foreach (string scenario in new[] { "wrong-type", "missing-check", "late-failure" })
         {
             string damaged = Path.Combine(root, scenario + ".db");

@@ -319,7 +319,8 @@ internal static partial class AntonTcpProbe
     }
 
     internal static void Enter(TcpPeer peer, RaidDungeonCatalog catalog, int dungeon, AntonProbeReport report, bool clear,
-        bool leave = true, bool requireClearNotice = true, bool allowPhaseReward = false, Action<byte[]>? beforeRoomClear = null)
+        bool leave = true, bool requireClearNotice = true, bool allowPhaseReward = false, Action<byte[]>? beforeRoomClear = null,
+        bool fiendwarTakeover = false)
     {
         bool fiendwar = IsFiendwarDungeon(dungeon);
         if (!fiendwar) peer.Send(15, DungeonId(dungeon));
@@ -331,7 +332,7 @@ internal static partial class AntonTcpProbe
         if (!fiendwar) peer.Send(16, request);
         // 自然36的收包屏障已完成FWL1；不能补15/16把缺失入口伪装成通过。
         var entered = fiendwar ? TakeFiendwarEntry(peer, dungeon) : Flush(peer, "16 进图 " + dungeon);
-        if (fiendwar && !entered.Any(p => p is { Kind: 1, Opcode: 15, Body: [1] }))
+        if (fiendwar && !fiendwarTakeover && !entered.Any(p => p is { Kind: 1, Opcode: 15, Body: [1] }))
             throw new InvalidOperationException(dungeon + " 的握手后15未被接受");
         Note(report, entered);
         var info = entered.LastOrDefault(p => p is { Kind: 0, Opcode: 28 } && p.Body.Length >= 10 && TcpPeer.U32(p.Body) == (uint)dungeon);

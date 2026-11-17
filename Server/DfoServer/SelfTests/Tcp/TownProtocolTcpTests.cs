@@ -473,6 +473,16 @@ internal static partial class TownProtocolTcpTests
 
             if (respawn.District == 60 && respawn.Routes.Length != 0)
             {
+                // 黑色墓地没有共享房间的反向地区标记；无坐标入房仍应使用资源门口。
+                peer.Send(36, Area(38, 1, 0, 0, 60, 1));
+                peer.SendBarrier();
+                peer.Expect(0, 23, [(byte)id, (byte)(id >> 8), 38, 1, 177, 1, 55, 1, 0, 3]);
+                peer.Expect(0, 24, [38, 1, 1, 0, (byte)id, (byte)(id >> 8), 177, 1, 55, 1, 0, 3, 1]);
+                peer.Expect(0, 1379, [60, 0, 0, 0]);
+                peer.Expect(1, 1347, [1]);
+                That(fixture.Snapshot("SELECT town,area,x,y,return_town,return_area,return_x,return_y FROM characters WHERE id=$p0", id) ==
+                    "[[38,1,433,311,60,1,1241,139]]", "无坐标入房的23/24门口与存档一致，1379和Return保留黑色墓地");
+                peer.Travel(60, 1, 1241, 139, 38, 1, bottom: true);
                 peer.Send(35, Move(1110, 257));
                 peer.Barrier();
             }

@@ -162,6 +162,7 @@ internal static class PcRoomTimePointStoreTests
             DatabaseSchemaTests.DropEmptyWeeklyAttendanceTables(db);
             DatabaseSchemaTests.RewindRaidQuotaTo191(db);
         }
+        DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(f.Path);
         f.Sql("INSERT INTO account_skin_storage(account,state_json) VALUES('online-owner','{\"Owned\":[]}'); DROP TABLE account_battle_pass_deluxe_orders; DROP TABLE account_endless_adventure_days; DROP TABLE account_daily_attendance_claims; DROP TABLE account_daily_attendance_days; DROP TABLE account_pcroom_timepoint_claims; DROP TABLE account_pcroom_timepoint_segments; DROP TABLE account_pcroom_timepoint_days; PRAGMA user_version=190");
         string before = f.Snapshot();
         var upgraded = new CharacterRepository(f.Path);
@@ -179,6 +180,7 @@ internal static class PcRoomTimePointStoreTests
             DatabaseSchemaTests.DropEmptyWeeklyAttendanceTables(db);
             DatabaseSchemaTests.RewindRaidQuotaTo191(db);
         }
+        DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(f.Path);
         f.Sql("DROP TABLE account_battle_pass_deluxe_orders; PRAGMA user_version=191");
         before = f.Snapshot();
         upgraded = new CharacterRepository(f.Path);
@@ -196,6 +198,7 @@ internal static class PcRoomTimePointStoreTests
             DatabaseSchemaTests.DropEmptyWeeklyAttendanceTables(db);
             DatabaseSchemaTests.RewindRaidQuotaTo191(db);
         }
+        DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(f.Path);
         f.Sql("PRAGMA user_version=186");
         before = f.Snapshot();
         upgraded = new CharacterRepository(f.Path);

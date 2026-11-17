@@ -19,6 +19,7 @@ internal static class AntonSymbolProjectionTests
         {
             Symbols = ImmutableDictionary<string, int>.Empty.Add("[hp]", 50)
                 .Add("[is exist infection dungeon]", 7).Add("[infection dungeon index]", 8).Add("[movie smoke in]", 121)
+                .Add("[221 hatchery fail]", 3).Add("[221 hatchery named create]", 9)
                 .Add("[kill all character]", 102)
         };
         var battle = new AntonRaidBattle(script);
@@ -103,10 +104,40 @@ internal static class AntonSymbolProjectionTests
         await Post(); await Post();
         That(battle.View.AntonKillAllEvent > previousEvent && Kills(frames.Select(row => (row.Opcode, row.Body))) == 1,
             "再次炸团即使仍SET1也执行新事件一次");
+        frames.Clear();
+        battle.SetMechanism(battle.Instance, battle.View.Revision, "[221 hatchery fail]", 1);
+        battle.SetMechanism(battle.Instance, battle.View.Revision, "[221 hatchery named create]", 1);
+        await Post(); await Post();
+        That(Hatcheries(frames, 3) == 1 && Hatcheries(frames, 9) == 1,
+            "同场景孵化倒计时到期事件只投递一次");
+        frames.Clear();
+        await Post(restore: true);
+        await sender.ClearScene(); await Post();
+        RaidCombatProjection.PostAntonSceneSymbols(context, battle, battle.View, () => true);
+        await sender.DrainAsync();
+        That(Hatcheries(frames, 3) == 0 && Hatcheries(frames, 9) == 0 &&
+            battle.SymbolSnapshot(battle.View).Any(row => row.Id == 3 && row.Value == 1) &&
+            battle.SymbolSnapshot(battle.View).Any(row => row.Id == 9 && row.Value == 1),
+            "过图、选图恢复与30后场景符号恢复不重播孵化召唤，避免黑火山每图刷蛋");
+        frames2.Clear();
+        await sender2.ClearScene();
+        RaidCombatProjection.PostAntonSnapshot(context2, battle, battle.View, () => true);
+        await sender2.DrainAsync();
+        That(Hatcheries(frames2.Select(body => ((ushort)583, body)), 3) == 0 &&
+            Hatcheries(frames2.Select(body => ((ushort)583, body)), 9) == 0,
+            "新进图或重连接收者只同步基线，不补发历史孵化召唤事件");
+        frames.Clear();
+        long previousHatchery = battle.View.AntonHatcheryEvents[3];
+        battle.SetMechanism(battle.Instance, battle.View.Revision, "[221 hatchery fail]", 1);
+        await Post(); await Post();
+        That(battle.View.AntonHatcheryEvents[3] > previousHatchery && Hatcheries(frames, 3) == 1 && Hatcheries(frames, 9) == 0,
+            "孵化计时新一轮到期即使值仍为1也按新事件代投递一次");
         Console.WriteLine($"PASS 安徒恩符号增量投影：{Count - before}项断言");
 
-        static int Kills(IEnumerable<(ushort Opcode, byte[] Body)> packets) => packets.Count(row =>
+        static int Kills(IEnumerable<(ushort Opcode, byte[] Body)> packets) => Hatcheries(packets, 102);
+
+        static int Hatcheries(IEnumerable<(ushort Opcode, byte[] Body)> packets, int symbolId) => packets.Count(row =>
             row.Opcode == 583 && Enumerable.Range(0, row.Body[0]).Any(index =>
-                System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(row.Body.AsSpan(1 + index * 8)) == 102));
+                System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(row.Body.AsSpan(1 + index * 8)) == symbolId));
     }
 }

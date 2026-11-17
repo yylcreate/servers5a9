@@ -169,6 +169,16 @@ internal sealed partial class ItemCatalog
 
     public bool ContainsEquipment(int id) => equipment.ContainsKey(id);
 
+    // 有界管理批次只读取所选装备的分支声明，不枚举其余物品。
+    public bool AllowsEquipmentGrowType(int id, byte branch)
+    {
+        if (branch > 5 || !equipment.TryGetValue(id, out var path)) return false;
+        string section = EquipmentFile.ReadScript(pvf.ReadText, "equipment/" + path).Section("usable first growtype");
+        if (string.IsNullOrWhiteSpace(section)) return true;
+        var branches = Integers(section);
+        return branches.Length > 0 && branches.All(value => value is >= 0 and <= 5) && branches.Contains((int)branch);
+    }
+
     public bool Contains(int id) => equipment.ContainsKey(id) || stackable.ContainsKey(id);
 
     public bool IsSkillTreeExpansion(int id) => id == 821 && stackable.TryGetValue(id, out var path) &&

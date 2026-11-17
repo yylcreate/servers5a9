@@ -22,6 +22,7 @@ internal static partial class ClientSettingsStoreTests
                     $"INSERT INTO character_fatigue_battery VALUES({f.First.Id},17,31)");
             else
                 f.Execute("DROP TABLE character_fatigue_battery");
+            DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(f.Path);
             f.Execute("PRAGMA user_version=208");
             string assets = f.Assets();
             var migrated = new ClientSettingsRepository(f.Path);
@@ -40,6 +41,7 @@ internal static partial class ClientSettingsStoreTests
             f.Integrity();
         }
         using var broken = new Fixture();
+        DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(broken.Path);
         broken.Execute("DROP TABLE character_hotkey_settings; DROP TABLE character_fatigue_battery; " +
             "CREATE TABLE character_fatigue_battery(collision INTEGER); PRAGMA user_version=208");
         Reject<InvalidDataException>(() => new ClientSettingsRepository(broken.Path), "209拒绝未知电池结构");
@@ -76,6 +78,7 @@ internal static partial class ClientSettingsStoreTests
         f.Execute($"INSERT INTO account_hotkey_settings VALUES('settings-a',0,X'{Convert.ToHexString(common.AsSpan())}'),('settings-a',1,X'{Convert.ToHexString(creatorKeys.AsSpan())}')");
         string original = Legacy(), assets = f.Assets();
         string freshSchema = (string)f.Query("SELECT sql FROM sqlite_schema WHERE name='character_hotkey_settings'")!;
+        DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(f.Path);
         f.Execute("DROP TABLE character_hotkey_settings; PRAGMA user_version=207");
         var migrated = new ClientSettingsRepository(f.Path);
         Check(f.Query("PRAGMA user_version") is long version && version == SqliteMigrations.CurrentVersion &&
@@ -89,6 +92,7 @@ internal static partial class ClientSettingsStoreTests
             "迁移仅按已有角色的真实职业复制匹配profile，不伪造其他账号或另一profile历史");
         Check(migrated.SaveHotkeys(f.Owner, f.First.Id, 0, creatorKeys) && Same(migrated.Load(f.Owner, f.Second.Id).Hotkeys, common) && Legacy() == original,
             "迁移后普通角色独立修改，其他角色及历史账号配置不被覆盖");
+        DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(f.Path);
         f.Execute("PRAGMA user_version=207");
         migrated = new ClientSettingsRepository(f.Path);
         Check(Same(migrated.Load(f.Owner, f.First.Id).Hotkeys, creatorKeys) && Same(migrated.Load(f.Owner, f.Second.Id).Hotkeys, common),
@@ -98,6 +102,7 @@ internal static partial class ClientSettingsStoreTests
             f.Query($"SELECT count(*) FROM character_hotkey_settings WHERE character_id={created.Id}") is 0L,
             "迁移后新角色重开仍缺省，不从保全的旧账号表回退");
 
+        DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(f.Path);
         f.Execute("DELETE FROM character_hotkey_settings; PRAGMA user_version=207");
         // 至少一行已插入后再故障，验证回填和版本更新共同回滚。
         f.Execute("CREATE TRIGGER fail_hotkey_migration BEFORE INSERT ON character_hotkey_settings WHEN (SELECT count(*) FROM character_hotkey_settings)>0 BEGIN SELECT RAISE(ABORT,'late character hotkey migration'); END");
@@ -111,10 +116,18 @@ internal static partial class ClientSettingsStoreTests
             "去除明确故障后可重试升级，按本次升级时已有角色恢复原始字节");
         f.Integrity();
 
+        DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(f.Path);
         f.Execute("DROP TABLE character_hotkey_settings; CREATE TABLE character_hotkey_settings(collision INTEGER); PRAGMA user_version=207");
         Reject<InvalidDataException>(() => new ClientSettingsRepository(f.Path), "v208拒绝未知同名角色键位表");
         Check(f.Query("PRAGMA user_version") is 207L && f.Query("SELECT count(*) FROM pragma_table_info('character_hotkey_settings') WHERE name='collision'") is 1L &&
             Legacy() == original && f.Assets() == assets, "结构碰撞不破坏未知原表、旧账号配置或其他资产");
+        // 当前版本负例只保留损坏的角色键位表，先恢复旧库夹具撤回的无关v213空结构。
+        using (var db = Open(f.Path))
+        {
+            using var tx = db.BeginTransaction();
+            AuctionGoldSchema.Upgrade(db, tx);
+            tx.Commit();
+        }
         f.Execute($"PRAGMA user_version={SqliteMigrations.CurrentVersion}");
         Reject<SqliteException>(() => new ClientSettingsRepository(f.Path), "当前版本同样拒绝损坏角色键位结构，不只检查迁移版本号");
 

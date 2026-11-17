@@ -69,6 +69,14 @@ internal static partial class PrivilegeServiceTests
         var renewed = PrivilegeServicePolicy.Purchase(state, product, catalog, DateTimeOffset.FromUnixTimeSeconds(state.ExpiresAt));
         That(renewed.LoginDays == 1 && renewed.ClaimedMilestones == 0 && renewed.DailyClaimDay == 0,
             "到期重新购买建立新一期领取资格");
+        var actor = new DfoServer.Game.Characters.Character(1, 0, "PrivilegeActor", 0, new(38, 1, 0, 0, 0), null);
+        foreach (long at in new[] { state.StartedAt - 1, state.StartedAt, state.ExpiresAt - 1, state.ExpiresAt })
+        {
+            byte[] body = TownPackets.Actor(actor with { Inventory = actor.Inventory with { PrivilegeService = state } },
+                default, utcSeconds: at);
+            That(body[93] == (at >= state.StartedAt && at < state.ExpiresAt ? 1 : 0),
+                "Actor头部+58h仅投影真实有效资格，重登恢复且到期清除");
+        }
         byte[] info = PrivilegeServicePackets.Information(state with { LoginDays = 5, ClaimedMilestones = 1 }, now);
         That(info.Length == 21 && BinaryPrimitives.ReadInt32LittleEndian(info) == 0 &&
             BinaryPrimitives.ReadUInt32LittleEndian(info.AsSpan(4)) == state.ExpiresAt &&

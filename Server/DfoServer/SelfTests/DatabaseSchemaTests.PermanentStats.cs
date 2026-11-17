@@ -21,6 +21,7 @@ internal static partial class DatabaseSchemaTests
             using (var db = Open(path))
             {
                 RemoveSkillTreeExpansionSchema(db);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, "DROP TABLE character_permanent_stats; PRAGMA user_version=67");
             }
             string previous = Snapshot(path);
@@ -69,6 +70,7 @@ internal static partial class DatabaseSchemaTests
                 RemoveEmptyPromotionFixtureSchema(db);
                 RemoveExperienceBonusSchema(db);
                 RewindRaidLifecycle(db);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, "DROP TABLE character_permanent_stats; PRAGMA user_version=66");
             }
             var migrated = new CharacterRepository(path).LoadCharacter(owner, legacy.Slot);

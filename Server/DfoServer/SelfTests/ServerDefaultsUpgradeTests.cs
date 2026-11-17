@@ -1,4 +1,4 @@
-using DfoServer.Game.Events;
+﻿using DfoServer.Game.Events;
 using DfoServer.Game.Raids;
 using DfoServer.Game.Settings;
 using DfoServer.Infrastructure;
@@ -108,6 +108,12 @@ internal static class ServerDefaultsUpgradeTests
         var store = new SupportCompanionStore(directory);
         var settings = new GameDebugSettings(store.Read(), store.Write);
         var chosen = new SupportCompanionConfiguration(3, "huge", "graduate", "entry");
+        That(GameDebugSettings.ParseSupportCompanions("wangfugui,guangbing,nen-emperor") == 19 &&
+            GameDebugSettings.ParseSupportCompanions("nen-emperor,nen-emperor") == -1 &&
+            GameDebugSettings.ParseSupportCompanions("wangfugui,enchantress,nen-emperor") == -1 &&
+            GameDebugSettings.SupportCompanionNames(19).SequenceEqual(["wangfugui", "guangbing", "nen-emperor"]) &&
+            chosen.TierFor(SupportCompanionKind.NenEmperor) == "entry",
+            "念皇独立身份与固定输出档支持一奶双战斗支援，重复及多奶仍拒绝");
         settings.SupportConfiguration = chosen;
         That(new GameDebugSettings(store.Read(), store.Write).SupportConfiguration == chosen,
             "名单和三个档次作为同一快照落盘并恢复");
@@ -126,20 +132,20 @@ internal static class ServerDefaultsUpgradeTests
             VerifySupportReplacementRecovery(Path.Combine(directory, "replacement-faults"));
         }
         string path = Path.Combine(directory, "support-companions.json");
-        foreach (int oldMask in new[] { 1, 3, 4, 6, 8, 10 })
+        foreach (int oldMask in new[] { 1, 3, 4, 6, 8, 10, 16, 18, 19, 22, 26 })
         {
             var old = chosen with { SelectionMask = oldMask };
             store.Write(old);
             File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(old));
             var normalized = old;
             That(store.Read() == normalized && System.Text.Json.JsonSerializer.Deserialize<SupportCompanionConfiguration>(
-                File.ReadAllText(path)) == normalized, "四类合法选择与光兵组合及三个档次完整保留");
+                File.ReadAllText(path)) == normalized, "新旧合法选择、双战斗支援与辅助组合及三个档次完整保留");
             var stamp = new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc);
             File.SetLastWriteTimeUtc(path, stamp);
             That(new GameDebugSettings(store.Read(), store.Write).SupportConfiguration == normalized && File.GetLastWriteTimeUtc(path) == stamp,
                 "同配置重启不再重写或反复清零");
         }
-        foreach (int invalid in new[] { -1, 5, 12, 16 })
+        foreach (int invalid in new[] { -1, 5, 12, 21, 32 })
         {
             string raw = System.Text.Json.JsonSerializer.Serialize(chosen with { SelectionMask = invalid });
             File.WriteAllText(path, raw);

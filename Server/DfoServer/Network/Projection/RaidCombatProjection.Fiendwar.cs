@@ -67,7 +67,7 @@ internal static partial class RaidCombatProjection
             () => FiendwarPackets.Users(context.FiendwarUsers.Where(row => view.FiendwarPositions.GetValueOrDefault(row.Key, -1) != row.Value)
                 .Select(row => new FiendwarUserRow(2, checked((byte)row.Value), row.Key, 0))
                 .Concat(view.FiendwarPositions.OrderBy(row => row.Key)
-                    .Select(row => new FiendwarUserRow(1, checked((byte)row.Value), row.Key, 0))).ToArray()),
+                    .Select(row => new FiendwarUserRow(1, checked((byte)row.Value), row.Key, view.FiendwarRecoveryEnds.GetValueOrDefault(row.Key)))).ToArray()),
             "fiendwar_users", Guard, allowShorter: true, written: () => context.FiendwarUsers = view.FiendwarPositions);
         KeyValuePair<int, long>[] warnings = [];
         context.Sender.PostPrepared(0, (ushort)NotiPacketType.FIEND_WAR_BOARD_WARNING, 1 + field.Areas.Count * 2,
@@ -88,17 +88,29 @@ internal static partial class RaidCombatProjection
         {
             // 与同次1530使用同一已提交符号快照；缓存记录实际写出的问号或真实头像。
             var units = FiendwarUnitSnapshot(view, enemy, battle.FiendwarDefinition!.Guide);
+            FiendwarUnitRow[] removed = [];
             context.Sender.PostPrepared(0, (ushort)(enemy ? NotiPacketType.FIEND_WAR_BOARD_ENEMY_INFO : NotiPacketType.FIEND_WAR_BOARD_MONSTER_INFO),
                 1 + 60 * (enemy ? 14 : 10), () =>
                 {
                     var old = enemy ? context.FiendwarEnemies : context.FiendwarMonsters;
-                    var rows = old.Where(row => !units.TryGetValue(row.Key, out var unit) || unit != row.Value)
-                        .Select(row => new FiendwarUnitRow(checked((byte)row.Key), checked((uint)row.Value.Serial), checked((byte)row.Value.Kind), 2))
+                    removed = old.Where(row => !units.TryGetValue(row.Key, out var unit) ||
+                            unit.Serial != row.Value.Serial || unit.Kind != row.Value.Kind)
+                        .Select(row => new FiendwarUnitRow(checked((byte)row.Key), checked((uint)row.Value.Serial), checked((byte)row.Value.Kind), 2)).ToArray();
+                    var rows = removed
                         .Concat(units.OrderBy(row => row.Key).Select(row =>
-                            new FiendwarUnitRow(checked((byte)row.Key), checked((uint)row.Value.Serial), checked((byte)row.Value.Kind), 1))).ToArray();
+                            new FiendwarUnitRow(checked((byte)row.Key), checked((uint)row.Value.Serial), checked((byte)row.Value.Kind), 1,
+                                checked((uint)(row.Value.Grade + 1))))).ToArray();
                     return enemy ? FiendwarPackets.Enemies(rows) : FiendwarPackets.Monsters(rows);
                 }, enemy ? "fiendwar_enemies" : "fiendwar_monsters", Guard, allowShorter: true, written: () =>
-                { if (enemy) context.FiendwarEnemies = units; else context.FiendwarMonsters = units; });
+                {
+                    if (enemy)
+                    {
+                        context.FiendwarEnemies = units;
+                        // 1527删除也清原生area的推进槽；实际写成后由后续1528按原期限恢复。
+                        context.FiendwarTimers = context.FiendwarTimers.RemoveRange(removed.Select(row => (row.Area, (byte)0)));
+                    }
+                    else context.FiendwarMonsters = units;
+                });
         }
         var timers = FiendwarTimerSnapshot(view);
         context.Sender.PostPrepared(0, (ushort)NotiPacketType.FIEND_WAR_BOARD_TIMER_INFO, 1 + byte.MaxValue * 10,
@@ -115,6 +127,9 @@ internal static partial class RaidCombatProjection
                 var snapshot = battle.SymbolSnapshot(view);
                 // 状态保留零值；121–125仅按真实事件代发布，off事件的0同样必须送达。
                 symbols = snapshot.Where(row => row.Id is < 121 or > 125)
+                    // 81–88每行都会调用原生设施消息；只按FIFO实际写出的状态发送真实变化。
+                    .Where(row => row.Id is < 81 or > 88 || context.FiendwarFacilityDisplayInstance != field.Instance ||
+                        !context.FiendwarFacilityDisplays.TryGetValue(row.Id, out int old) || old != row.Value)
                     .Concat(snapshot.Where(row => row.Id is >= 121 and <= 125 &&
                         field.MovieEvents.TryGetValue(row.Id, out long sequence) &&
                         (context.FiendwarEventDisplayInstance != field.Instance ||
@@ -126,7 +141,18 @@ internal static partial class RaidCombatProjection
             {
                 RecordEventInstance();
                 foreach (var row in symbols)
+                {
+                    if (row.Id is >= 81 and <= 88)
+                    {
+                        if (context.FiendwarFacilityDisplayInstance != field.Instance)
+                        {
+                            context.ResetFiendwarFacilityDisplay();
+                            context.FiendwarFacilityDisplayInstance = field.Instance;
+                        }
+                        context.FiendwarFacilityDisplays[row.Id] = row.Value;
+                    }
                     if (field.MovieEvents.TryGetValue(row.Id, out long sequence)) context.FiendwarMovieDisplays[row.Id] = sequence;
+                }
             });
         if (view.FiendwarSupport is { } support)
         {
@@ -154,11 +180,12 @@ internal static partial class RaidCombatProjection
             .ToImmutableDictionary(row => row.Key, row =>
             {
                 var unit = (enemy ? row.Value.Enemy : row.Value.Monster)!.Value;
-                return reveal ? unit : unit with { Kind = 0 };
+                // 已匹配原生RawFlags 2/3/4与NavigationFrame 36/37/38的LV.1/2/3文字。
+                return unit with { Kind = reveal ? unit.Kind : 0 };
             });
         if (enemy)
             foreach (var row in view.FiendwarFacilities)
-                units = units.Add(row.Key, new(row.Value.Target.EnemySerial, reveal ? row.Value.Kind : 0));
+                units = units.Add(row.Key, new(row.Value.Target.EnemySerial, reveal ? row.Value.Kind : 0, row.Value.Target.Grade));
         return units;
     }
 
@@ -168,6 +195,8 @@ internal static partial class RaidCombatProjection
         if (view.Fiendwar is not { Failed: false, Cleared: false } field) return rows.ToImmutable();
         foreach (var row in field.Timers.OrderBy(row => row.Key.Kind, StringComparer.Ordinal))
         {
+            // 暂停的兵线kind0和生产kind2不发绝对截止；离开快照后由既有零行差量隐藏，解除后再发完整行。
+            if (row.Value.FrozenRemaining is not null) continue;
             // 00D2D160：0写入兵线槽；2–9共用设施槽。预警另由1524发布，不覆盖推进倒计时。
             byte? kind = row.Key.Kind switch
             {

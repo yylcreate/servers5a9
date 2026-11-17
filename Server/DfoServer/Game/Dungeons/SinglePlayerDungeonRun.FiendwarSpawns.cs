@@ -9,6 +9,9 @@ internal readonly record struct FiendwarDynamicSpawn(ushort ParentKey, int Monst
 internal sealed partial class SinglePlayerDungeonRun
 {
     internal FiendwarObjectKeyLeases? FiendwarObjectKeys { get; private set; }
+    internal ushort[] FiendwarPreviousKeys() => allRooms.SelectMany(room => room.Plan.Monsters.Select(row => row.ObjectKey)
+        .Concat(room.Plan.SpecialObjects.Select(row => row.ObjectKey)).Concat(room.Plan.HellWaves.Select(row => row.ObjectKey)))
+        .Concat(fiendwarDynamicActors.Keys).Concat(FiendwarObjectKeys?.ReservedSnapshot() ?? []).Append(entry.CharacterId).Distinct().ToArray();
     internal void BindFiendwarObjectKeys(FiendwarObjectKeyLeases keys)
     {
         if (!(entry.RaidEntry?.Kind == RaidKind.Fiendwar || IsEvildomWarChallengeDynamic) || Phase != SinglePlayerDungeonPhase.Loading ||

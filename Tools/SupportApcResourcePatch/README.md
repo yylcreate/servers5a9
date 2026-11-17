@@ -6,6 +6,26 @@
 
 ## 命令
 
+`prepare-nen-emperor-utilities current.pvf new-output`补齐固定念皇36900至36925的念气罩42及前置8。
+保留原输出和普攻KEY序号，在末尾追加罩子KEY，开场自身BUFF之后、输出觉醒之前检查罩子；
+有敌情且技能原生可用、当前未开启时施放。冷却、持续时间和效果继续由共享原生技能处理。
+命令重复执行生成零差量；不改其他支援兵或共享SKL。测试入口为
+`--nen-utilities before.pvf after.pvf report.json`，覆盖落盘AI回放、冷却分支和旧输出序号保留。
+
+`prepare-nen-emperor-damage current.pvf new-output`只将固定念皇36900至36925的
+`[attack damage rate]`由2.5调整至25，即原伤害的十倍。输入必须已恢复原生冷却，
+只接受原倍率2.5或目标倍率25；重复执行不再叠乘。首次生成念皇也直接使用25。
+不修改其他支援兵、真人技能、装备、外观或AI；实际总输出占比仍需游戏验证。
+测试入口`--nen-damage before.pvf after.pvf report.json`核对26模板的单项修改及其他支援保持，
+再用`audit-profile-delta`检查候选的非目标raw完整保留。
+
+`prepare-nen-emperor-cooldowns current.pvf new-output`修复固定念皇36900至36925从NPC供体继承的
+`[no cooltime]`及旧名称`[key cooltime]`覆盖，只删除这两段。生成器首次建立念皇时也执行同一清理。
+技能学习等级、装备、外观、输出系数、AI和KEY保持，真人共享SKL保持；二觉月华万象沿原技能180秒冷却。
+输出逐资源before守卫及其他固定支援的无冷却审计，不重新发现或扫描副本地图。
+测试入口`--nen-cooldowns before.pvf after.pvf report.json`检查26模板、其他固定支援和供体/技能/AI/KEY保持；
+再以`audit-profile-delta`核对最终写包及非目标raw。此修复无需新DLL，正在运行的客户端须重新加载更新后的PVF才生效。
+
 `prepare-support-buff-boost current.pvf new-output`在当前168个基础/变体模板上增加15%有效BUFF。
 三奶只调整主BUFF五列和一觉两列；光兵仅调整烈日气息抗性/防御/双速及念气罩HP，光之兵刃完全保持原值。
 已有百分比归一按`(100 + 当前百分比) * 1.15 - 100`替换，负归一同样适用；缺少补正的列从零起算。
@@ -148,6 +168,8 @@ SupportApcResourcePatch prepare-support-damage current.pvf new-damage-output
 
 ## 尚未闭合的施工合同
 
+账号中性载体由 `prepare-account-support` 独立生成，五个职业使用各自的原有技能KEY和完整职业主动技能清单。重建KEY流时按实际写入顺序重新分配序号，不沿用原模板中被普攻占用的空位。全部自动辅助技能先于快捷栏输出及觉醒，防止长输出循环饿死通用BUFF；包括男圣骑已学习的圣灵之槌。技能冷却、学习、当前快捷栏及敌人是否可受伤由配套客户端检查；账号载体不继承固定支援的额外倍率。`SupportApcResourcePatch.Tests --account-support-ai <delta.json> <report.json>` 按实际KEY流核对每个技能条件的返回序号、资源引用、分支闭合、全部主动技能可达性及辅助优先级，不遍历其它PVF内容。`--behavior-decisions <report.json>` 单独验证四类固定模板的原有决策合同，不执行已不适用于累计资源的历史KEY迁移；完整 `--behavior` 入口保留。
+
 `prepare-templates` 输出 `release_ready=false`。四模板包含实际动作优先链及 KEY，分支使用原生 `[import ai]` 共享后续节点；每模板最多 64 条规则，每规则最多 256 token，不做递归文本展开。真人选择器仅在选择成功后查询血量、原生可用性与增益；复活另选死亡真人。烈日气息按原生开启态查询，不能按 5 秒冷却反复切换。来源未核证的辅助状态仍列为待闭合，不能将查询无效当增益缺失，也不能仅按冷却使用净化。
 
 成长与觉醒字段已分别核证：成长值保留对应职业，觉醒阶段设为 2，成长外观布尔保留来源；奶萝成长为 5。生成学习表、觉醒阶段和 KEY 不代表已实机自然施放通过。
@@ -162,4 +184,8 @@ SupportApcResourcePatch prepare-support-damage current.pvf new-damage-output
 ```
 
 构建参数指定本地现有库，不固化机器路径；`GOTOOLCHAIN=local`、`GOPROXY=off`、`GOSUMDB=off` 禁止下载工具链和依赖。2026-11-02 启动器窗口回读确认：当前旧/新职业显示共用一份 169,189,153 字节累计 PVF，显示模式不切 PVF。最终差量基于这份公共累计输入的任务内快照；历史两模型产物只作隔离对照，不能覆盖现场累计资源。完整客户端补丁能力及服务端/客户端资源配套由交付预检确认，不假设存在远程 PVF 版本握手。
+
+# 账号支援的聊天觉醒
+
+小号三奶的一觉支持在无敌人的房间按本人聊天指令提前释放，继续由配套客户端检查本局身份、已学等级、指令期限、冷却及职业资源。其他攻击型觉醒保留敌人和可受伤目标检查。该变更只作用于五职业中性账号支援规则，固定支援不变。
 

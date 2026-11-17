@@ -30,6 +30,7 @@ internal static class GuildNpcItemCraftTests
         using var db = new SqliteConnection("Data Source=" + path + ";Pooling=False"); db.Open();
         void Sql(string sql) { using var cmd = db.CreateCommand(); cmd.CommandText = sql; cmd.ExecuteNonQuery(); }
         long Number(string sql) { using var cmd = db.CreateCommand(); cmd.CommandText = sql; return Convert.ToInt64(cmd.ExecuteScalar()); }
+        DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(path);
         Sql("DROP TABLE character_guild_npc_item_crafts; PRAGMA user_version=146; CREATE TABLE character_guild_npc_item_crafts(craft_id TEXT)");
         Reject<SqliteException>(() => new CharacterRepository(path), "146升级遇同名损坏生产表拒绝覆盖");
         That(Number("PRAGMA user_version") == 146, "炼金迁移失败不推进版本");

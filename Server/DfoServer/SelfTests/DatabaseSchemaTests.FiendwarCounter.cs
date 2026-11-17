@@ -13,6 +13,7 @@ internal static partial class DatabaseSchemaTests
             _ = new CharacterRepository(path);
             using (var db = Open(path))
             {
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, """
                     INSERT INTO characters(account,slot,name,revision,town,area,x,y,direction,gold)
                       VALUES('old-fw-counter',0,'OldFwCounter',7,38,1,450,234,0,123);

@@ -201,7 +201,7 @@ internal static class CreatureStackableAvatarPackageTests
             That(aura is { Position.List: InventoryListType.Avatar, Core.Kind: ItemKind.Avatar, Core.Durability: 0, Core.Count: 1,
                 Avatar: { Socket0: { Type: 239, EmblemId: -1 }, Socket1: { Type: 239, EmblemId: -1 }, Socket2.Type: 0, Socket3.Type: 0, Socket4.Type: 0 } } &&
                 pet is { Position.List: InventoryListType.Pet, Core.Kind: ItemKind.Creature, Core.Count: 1, Core.ExpireTime: 0,
-                    Creature: { Level: 1, Experience: 0, Satiety: 100, Mode: 0, ExpireTime: 0 } } && pet.Creature.Name == expectedPetName &&
+                    Creature: { Name: "", Level: 1, Experience: 0, Satiety: 100, Mode: 0, ExpireTime: 0 } } &&
                 title.Core == InventoryRewardGrantService.Create(resources.Items.Get(ids[1]), utcNow: now) &&
                 title.Core.Kind == ItemKind.Equipment && ItemSlotBoundService.Allows(before, title.Position, ItemKind.Equipment),
                 "#981光环永久双M/type4/default0、宠物完整初始详情与称号核心/对应容器俱全，不手造50级宠物");
@@ -506,8 +506,7 @@ internal static class CreatureStackableAvatarPackageTests
                 "#981隔离库正常Repository种源与哨兵，先取得真实UID");
             int[] ids = Ids(category);
             string idSet = string.Join(",", ids);
-            string expectedPetName = resources.Items.Get(ids[2]).CreatureName ??
-                throw new InvalidDataException("typed PVF creature has no name");
+            const string expectedPetName = "";
             var request = DomainRequest(category);
             var service = new InventoryAvatarPackageService(resources.Items, packages, resources.GoldLimits, resources.EpicPieces);
             var planned = service.Open(saved, request, out var plannedReceipt, now);
@@ -581,7 +580,7 @@ internal static class CreatureStackableAvatarPackageTests
             That(actual.Items.Single(item => item.Core.ItemId == ids[2]) is
                 { Core.ExpireTime: 0, Creature: { Name: not null, Level: 1, Experience: 0, Satiety: 100, Mode: 0, ExpireTime: 0 } } pet &&
                 pet.Creature.Name == expectedPetName,
-                "#981两种species各自真实初始名字/详情完整，不用空Pet或重建50级替代");
+                "#981两种species均保持未改名及完整初始详情，不用缺详情或重建50级替代");
 
             string persisted = State(owner);
             Reject<InvalidOperationException>(() => repository.CommitInventory(owner, saved, frozenPlan),

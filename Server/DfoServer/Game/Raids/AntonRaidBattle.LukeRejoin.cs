@@ -70,6 +70,7 @@ internal sealed partial class AntonRaidBattle
             if (Kind == RaidKind.Fiendwar && current.Fiendwar is { } field)
             {
                 int area = reservation.FiendwarArea ?? FiendwarBaseArea;
+                if (FiendwarImprisonedLocked(replacement.Character)) area = FiendwarBaseArea;
                 if (area != FiendwarBaseArea && (current.FiendwarPositions.Values.Count(value => value == area) >= 4 ||
                     fiendwarEncounters.Values.Any(encounter => encounter.Area == area))) area = FiendwarBaseArea;
                 current = ProjectFiendwar(current with { FiendwarPositions = current.FiendwarPositions.SetItem(replacement.Character, area) },

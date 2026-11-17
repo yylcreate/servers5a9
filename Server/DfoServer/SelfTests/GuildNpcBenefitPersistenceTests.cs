@@ -46,6 +46,7 @@ internal static class GuildNpcBenefitPersistenceTests
             Number("SELECT count(*) FROM character_guild_npc_benefits") == 0 &&
             Number("SELECT count(*) FROM guild_npc_training_receipts") == 0,
             "新库创建空福利与训练回执，不补造历史购买");
+        DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(path);
         Sql("DROP TABLE character_guild_npc_item_crafts; DROP TABLE guild_npc_training_receipts; DROP TABLE character_guild_npc_benefits; DROP TABLE guild_npc_common_benefits; PRAGMA user_version=145");
         Sql("CREATE TABLE guild_npc_training_receipts(request_id TEXT PRIMARY KEY, selection TEXT NOT NULL)");
         Reject<InvalidDataException>(() => new CharacterRepository(path), "福利升级拒绝覆盖同名损坏表");

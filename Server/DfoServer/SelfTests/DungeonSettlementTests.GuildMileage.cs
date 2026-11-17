@@ -137,16 +137,20 @@ internal static partial class DungeonSettlementTests
                 Number($"SELECT count(*) FROM character_dungeon_settlement_receipts WHERE character_id={rollbackRole.Id}") == 0,
                 "个人贡献末段失败时原经验、公共资金、贡献及结算回执全部回滚");
             Sql("DROP TRIGGER contribution_clear_fail");
-            foreach (var (name, funds, credited) in new (string, int, int)[]
+            foreach (var (name, funds, credited, contribution) in new (string, int, int, int)[]
             {
-                ("CapLow", 100, 10),
-                ("CapExact", int.MaxValue - 10, 10),
-                ("CapPartial", int.MaxValue - 1, 1),
-                ("CapFull", int.MaxValue, 0)
+                ("CapLow", 100, 10, 0),
+                ("CapExact", int.MaxValue - 10, 10, 0),
+                ("CapPartial", int.MaxValue - 1, 1, 0),
+                ("CapFull", int.MaxValue, 0, 0),
+                ("CntLow", 100, 10, 100),
+                ("CntExact", 100, 10, int.MaxValue - 10),
+                ("CntPartial", 100, 10, int.MaxValue - 1),
+                ("CntFull", 100, 10, int.MaxValue)
             })
             {
                 var role = repository.Create(owner, Fixture(name));
-                Sql($"INSERT INTO guild_members(guild_id,character_id,grade,joined_at_unix) VALUES(1,{role.Id},4,1000)");
+                Sql($"INSERT INTO guild_members(guild_id,character_id,grade,joined_at_unix,contribution) VALUES(1,{role.Id},4,1000,{contribution})");
                 Sql($"UPDATE guilds SET public_funds={funds} WHERE guild_id=1");
                 var capped = Prepare(role);
                 long revision = Number("SELECT COALESCE((SELECT revision FROM guild_settings WHERE guild_id=1),0)");
@@ -158,7 +162,7 @@ internal static partial class DungeonSettlementTests
                     Number("SELECT revision FROM guild_settings WHERE guild_id=1") == revision &&
                     Number($"SELECT count(*) FROM guild_economy_events WHERE character_id={role.Id}") == 0 &&
                     Number($"SELECT count(*) FROM guild_mileage_history WHERE character_id={role.Id}") == 0 &&
-                    Number($"SELECT contribution FROM guild_members WHERE character_id={role.Id}") == 0 &&
+                    Number($"SELECT contribution FROM guild_members WHERE character_id={role.Id}") == contribution &&
                     Number($"SELECT count(*) FROM character_dungeon_settlement_receipts WHERE character_id={role.Id}") == 0,
                     "容量边界失败同事务回滚经验、实际积分、历史、贡献和回执: " + name);
                 Sql("DROP TRIGGER capped_clear_fail");
@@ -166,7 +170,8 @@ internal static partial class DungeonSettlementTests
                 That(committed.GuildMileageGuildId == 1 && committed.Character.Revision == role.Revision + 1 &&
                     committed.Character.Learning.Experience > role.Learning.Experience &&
                     committed.GuildContribution is { GuildId: 1, Points: 10 } &&
-                    Number($"SELECT contribution FROM guild_members WHERE character_id={role.Id}") == 10 &&
+                    Number($"SELECT contribution FROM guild_members WHERE character_id={role.Id}") == Math.Min((long)contribution + 10, int.MaxValue) &&
+                    Number($"SELECT count(*) FROM guild_contribution_events WHERE character_id={role.Id} AND points=10") == 1 &&
                     Number($"SELECT count(*) FROM character_dungeon_settlement_receipts WHERE character_id={role.Id}") == 1 &&
                     Number("SELECT public_funds FROM guilds WHERE guild_id=1") == (long)funds + credited,
                     "积分容量不阻断通关成长和独立个人贡献: " + name);
@@ -186,7 +191,8 @@ internal static partial class DungeonSettlementTests
                     Number("SELECT revision FROM guild_settings WHERE guild_id=1") == replayRevision &&
                     Number($"SELECT count(*) FROM guild_economy_events WHERE character_id={role.Id} AND amount={credited}") == 1 &&
                     Number($"SELECT COALESCE(SUM(amount),0) FROM guild_mileage_history WHERE character_id={role.Id}") == credited &&
-                    Number($"SELECT contribution FROM guild_members WHERE character_id={role.Id}") == 10,
+                    Number($"SELECT contribution FROM guild_members WHERE character_id={role.Id}") == Math.Min((long)contribution + 10, int.MaxValue) &&
+                    Number($"SELECT count(*) FROM guild_contribution_events WHERE character_id={role.Id} AND points=10") == 1,
                     "重开仓储后腾出容量仍只回放原结算，不补发旧积分或贡献: " + name);
             }
             foreach (long invalidFunds in new[] { -1L, (long)int.MaxValue + 1 })

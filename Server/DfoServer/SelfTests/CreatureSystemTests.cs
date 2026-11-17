@@ -199,12 +199,14 @@ internal static class CreatureSystemTests
             { CreatureName = catalog.Get(7001)!.Name };
         var granted = InventoryRewardGrantService.CreateItem(template, new(InventoryListType.Pet, 0),
             InventoryRewardGrantService.Create(template));
-        That(granted.Creature is { Name: "初始宠物", Level: 1, Satiety: 100 }, "统一授予使用CRE实体默认名，不用空串或装备物品名");
-        That(CreatureRules.DefaultName(new string('中', 16)) == new string('中', 15), "默认名按30字节完整汉字截取");
+        That(granted.Creature is { Name: "", Level: 1, Satiety: 100 }, "统一授予保持未改名，CRE和装备名称不写入实例名");
+        That(InventoryRewardGrantService.CreateItem(template with { CreatureName = null },
+            new(InventoryListType.Pet, 0), InventoryRewardGrantService.Create(template)).Creature!.Name == "",
+            "缺少CRE名称时也不把装备名称当作玩家自定义名");
         That(CreatureCatalog.Read(1, 1, new PvfLib.PvfDocument("[name]\n`物品默认名`"),
-            new PvfLib.CreatureFile()).Name == "物品默认名", "CRE未声明名称时保留EQU兜底");
+            new PvfLib.CreatureFile()).Name == "物品默认名", "CRE未声明名称时保留EQU元数据兜底");
         That(CreatureCatalog.Read(1, 1, new PvfLib.PvfDocument("[name]\n`物品默认名`"),
-            new PvfLib.CreatureFile { Name = "" }).Name == "", "CRE显式空名称不得变成持久化的自定义显示名");
+            new PvfLib.CreatureFile { Name = "" }).Name == "", "CRE显式空名称不回退成EQU资源名");
         var unnamedCatalog = new CreatureCatalog(path => path.StartsWith("stackable/", StringComparison.Ordinal) ? "[stackable type]\n`[creature]` 1" : "[equipment type]\n`[creature]` 0\n[creature species]\n10\n[name]\n`物品默认名`",
             _ => new PvfLib.CreatureFile { Name = "", MaximumLevel = 4 },
             new Dictionary<int, string> { [7001] = "pet.equ" },
@@ -221,7 +223,7 @@ internal static class CreatureSystemTests
         var service = new CreatureService(catalog);
         var normalized = service.Normalize(character, 1000).Plan!.After.Find(CreatureRules.EquippedSlot)!;
         That(normalized.Uid == source.Uid && normalized.Core == source.Core &&
-            normalized.Creature == source.Creature with { Name = "初始宠物" }, "旧空名归一仅补默认名，保留成长期限与UID");
+            normalized.Creature == source.Creature, "旧空名归一不补资源名，保留成长期限与UID");
         var custom = source with { Creature = source.Creature! with { Name = "自定义" } };
         var customCharacter = character with { Inventory = new([custom, card]) };
         That(service.Normalize(customCharacter, 1000).Plan!.After.Find(CreatureRules.EquippedSlot) == custom,
@@ -240,7 +242,7 @@ internal static class CreatureSystemTests
         That(unnamedReset.Find(source.Position)!.Creature!.Name == "" && unnamedReset.Find(card.Position)!.Core.Count == 1,
             "显式空CRE的空名重置消费一次卡并恢复空名");
         var reset = service.Rename(customCharacter, card.Position, "", 1000).Plan!.After;
-        That(reset.Find(CreatureRules.EquippedSlot)!.Creature!.Name == "初始宠物" && reset.Find(card.Position)!.Core.Count == 1,
-            "空名改名仍消费一次卡，恢复实际资源默认名");
+        That(reset.Find(CreatureRules.EquippedSlot)!.Creature!.Name == "" && reset.Find(card.Position)!.Core.Count == 1,
+            "空名改名仍消费一次卡，资源名称非空也恢复未改名状态");
     }
 }

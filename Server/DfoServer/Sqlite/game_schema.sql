@@ -59,7 +59,7 @@ CREATE TABLE account_tag_evildom_runs(
   reward_json TEXT CHECK(reward_json IS NULL OR json_valid(reward_json)),
   cleared_at INTEGER CHECK(cleared_at IS NULL OR (typeof(cleared_at)='integer' AND cleared_at>=0)),
   elapsed_ms INTEGER CHECK(elapsed_ms IS NULL OR (typeof(elapsed_ms)='integer' AND elapsed_ms>=0)),
-  mail_id INTEGER CHECK(mail_id IS NULL OR (typeof(mail_id)='integer' AND mail_id>0)),
+  mail_id INTEGER CHECK(mail_id IS NULL OR (typeof(mail_id)='integer' AND mail_id>=0)),
   PRIMARY KEY(account,instance_id),UNIQUE(first,task_attempt),
   CHECK((clearance_receipt IS NULL AND clear_event IS NULL AND reward_json IS NULL AND cleared_at IS NULL AND elapsed_ms IS NULL AND mail_id IS NULL)
     OR (clearance_receipt IS NOT NULL AND clearance_receipt=instance_id AND clear_event IS NOT NULL AND reward_json IS NOT NULL AND cleared_at IS NOT NULL AND elapsed_ms IS NOT NULL AND mail_id IS NOT NULL)),
@@ -1093,7 +1093,9 @@ CREATE TABLE auction_listings(
   expires_at_unix INTEGER NOT NULL CHECK(expires_at_unix>=posted_at_unix),
   settled_at_unix INTEGER,
   -- deposit_gold: 挂牌阶段收取的保证金（金币，逐行记录）。取消上架不退还、到期未售按此金额原额退还。
-  deposit_gold INTEGER NOT NULL DEFAULT 0 CHECK(deposit_gold BETWEEN 0 AND 2147483647)
+  deposit_gold INTEGER NOT NULL DEFAULT 0 CHECK(deposit_gold BETWEEN 0 AND 2147483647),
+  custody_source INTEGER NOT NULL DEFAULT 0 CHECK(custody_source IN (0,1)),
+  price_currency INTEGER NOT NULL DEFAULT 0 CHECK(price_currency=custody_source)
 );
 CREATE INDEX auction_listings_expiry ON auction_listings(state,expires_at_unix);
 CREATE INDEX auction_listings_seller ON auction_listings(seller_character_id,state);
@@ -2008,7 +2010,7 @@ CREATE TABLE account_imperial_arena_runs(
 CREATE TABLE account_imperial_arena_challenge_claims(
   account TEXT NOT NULL,week INTEGER NOT NULL CHECK(week>=20000101),
   instance_id TEXT NOT NULL CHECK(length(instance_id)=32),
-  mail_id INTEGER NOT NULL CHECK(mail_id>0),
+  mail_id INTEGER NOT NULL CHECK(mail_id>=0),
   reward_json TEXT NOT NULL CHECK(json_valid(reward_json)),
   PRIMARY KEY(account,week),
   FOREIGN KEY(account,instance_id) REFERENCES account_imperial_arena_runs(account,instance_id)
@@ -2041,7 +2043,7 @@ CREATE TABLE guild_dungeon_reward_receipts(
   guild_id INTEGER NOT NULL CHECK(guild_id>0),instance_id TEXT NOT NULL CHECK(length(instance_id)=32),
   event_id TEXT NOT NULL CHECK(length(event_id)=32),dungeon_id INTEGER NOT NULL CHECK(dungeon_id>0),
   reward_json TEXT NOT NULL CHECK(json_valid(reward_json) AND json_type(reward_json)='object'),
-  mail_id INTEGER NOT NULL CHECK(mail_id>0),PRIMARY KEY(character_id,instance_id)
+  mail_id INTEGER NOT NULL CHECK(mail_id>=0),PRIMARY KEY(character_id,instance_id)
 );
 CREATE INDEX guild_dungeon_reward_instance ON guild_dungeon_reward_receipts(guild_id,instance_id);
 
@@ -2502,7 +2504,7 @@ CREATE TABLE account_strongway2019_rewards(
   created_at INTEGER NOT NULL CHECK(typeof(created_at)='integer' AND created_at>=0),
   reward_json TEXT NOT NULL CHECK(json_valid(reward_json) AND json_type(reward_json)='object'),
   fact_json TEXT NOT NULL CHECK(json_valid(fact_json) AND json_type(fact_json)='object'),
-  mail_id INTEGER NOT NULL CHECK(typeof(mail_id)='integer' AND mail_id>0),
+  mail_id INTEGER NOT NULL CHECK(typeof(mail_id)='integer' AND mail_id>=0),
   PRIMARY KEY(account,instance_id),
   UNIQUE(account,bucket,day),
   CHECK((bucket=0 AND dungeon_id IN(5359,5363)) OR (bucket=1 AND dungeon_id=5360))
@@ -2538,7 +2540,7 @@ CREATE TABLE character_strongway2019_completions(
   reward_json TEXT NOT NULL CHECK(json_valid(reward_json) AND json_type(reward_json)='object'),
   fact_json TEXT NOT NULL CHECK(json_valid(fact_json) AND json_type(fact_json)='object'),
   state INTEGER NOT NULL CHECK(typeof(state)='integer' AND state IN(0,1,2)),
-  mail_id INTEGER CHECK(mail_id IS NULL OR (typeof(mail_id)='integer' AND mail_id>0)),
+  mail_id INTEGER CHECK(mail_id IS NULL OR (typeof(mail_id)='integer' AND mail_id>=0)),
   PRIMARY KEY(account,instance_id),
   CHECK((state=1 AND mail_id IS NOT NULL) OR (state<>1 AND mail_id IS NULL)),
   CHECK((bucket=0 AND dungeon_id IN(5359,5363)) OR (bucket=1 AND dungeon_id=5360))
@@ -2745,3 +2747,32 @@ CREATE TABLE account_seen_notices(
     account TEXT NOT NULL REFERENCES accounts(account_id),
     notice_id INTEGER NOT NULL CHECK(notice_id BETWEEN 0 AND 127),
     PRIMARY KEY(account,notice_id));
+
+CREATE TABLE auction_gold_deliveries(
+    source_key TEXT PRIMARY KEY,
+    recipient_id INTEGER NOT NULL,
+    recipient_account TEXT NOT NULL,
+    total_gold INTEGER NOT NULL CHECK(total_gold BETWEEN 1 AND 2147483647),
+    claimed_gold INTEGER NOT NULL DEFAULT 0 CHECK(claimed_gold>=0),
+    pending_gold INTEGER NOT NULL CHECK(pending_gold BETWEEN 0 AND 2147483647),
+    remaining_gold INTEGER NOT NULL CHECK(remaining_gold>=0),
+    voided_gold INTEGER NOT NULL DEFAULT 0 CHECK(voided_gold>=0),
+    active_mail_id INTEGER UNIQUE REFERENCES mailbox_messages(mail_id) DEFERRABLE INITIALLY DEFERRED,
+    revision INTEGER NOT NULL DEFAULT 0 CHECK(revision>=0),
+    FOREIGN KEY(recipient_id,recipient_account) REFERENCES characters(id,account) ON DELETE CASCADE,
+    CHECK(total_gold=claimed_gold+pending_gold+remaining_gold+voided_gold),
+    CHECK((pending_gold>0 AND active_mail_id IS NOT NULL) OR
+          (pending_gold=0 AND remaining_gold=0 AND active_mail_id IS NULL))
+);
+CREATE INDEX auction_gold_deliveries_recipient ON auction_gold_deliveries(recipient_id,recipient_account);
+
+CREATE TABLE account_strongway2019_event_claims(
+  account TEXT NOT NULL,
+  spec_id INTEGER NOT NULL CHECK(typeof(spec_id)='integer' AND spec_id BETWEEN 0 AND 4),
+  period INTEGER NOT NULL CHECK(typeof(period)='integer' AND period>=0),
+  character_id INTEGER NOT NULL CHECK(character_id BETWEEN 1 AND 65535),
+  claimed_at INTEGER NOT NULL CHECK(claimed_at>=0),
+  mail_id INTEGER NOT NULL CHECK(mail_id>0),
+  PRIMARY KEY(account,spec_id,period),
+  CHECK((spec_id<2 AND period>0) OR (spec_id>=2 AND period=0))
+);

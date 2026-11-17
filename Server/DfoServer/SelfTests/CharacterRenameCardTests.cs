@@ -59,6 +59,7 @@ internal static class CharacterRenameCardTests
             { Inventory = new([new(0, new(InventoryListType.Main, 65), new(2660698, ItemKind.Consumable, 3))]) });
             repository.Create(other, new("TakenName", role.Position, null));
             string initial = Snapshot();
+            DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(path);
             Sql("DROP TABLE character_rename_pending; DROP TABLE character_name_history; PRAGMA user_version=155");
             repository = new(path);
             That(Snapshot() == initial && !repository.ListRoster(owner).Single().RenamePending && repository.ReadNameHistory(owner, role.Id).IsEmpty,

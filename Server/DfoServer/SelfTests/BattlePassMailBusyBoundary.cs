@@ -66,7 +66,7 @@ internal static class BattlePassMailBusyBoundary
                 [new(0, new(InventoryListType.Main, 0), InventoryRewardGrantService.Create(items.Items.Get(itemId), quantity))],
                 now.ToUnixTimeSeconds()));
             That(delivery.Accepted, "one actual material attachment delivered to isolated mailbox");
-            var mail = service.Open(owner, recipient.Id, now).Entries.Single(row => row.Id == delivery.MailId);
+            var mail = service.Open(owner, session.Selected!, now).Entries.Single(row => row.Id == delivery.MailId);
             uint claim = mail.Attachments.Single().ClaimId;
             _ = repository.ReadBattlePassMissions(owner, now);
 

@@ -35,31 +35,31 @@ internal static class SeriaLuckPackets
             throw new InvalidDataException("EVENT_INFO 首值必须属于活动状态集合");
         if (eventValues is not null && eventValues.Any(row => !activeEvents.Contains(row.Key) || row.Value.Count != 12))
             throw new InvalidDataException("EVENT_INFO 数值块必须属于活动状态集合且包含12项");
-        var directoryIds = extraEvents.Concat(designPages.Select(page => page.EventId)).ToArray();
-        if (directoryIds.Any(id => id is 0 or 9 or SeriaLuckEventId) ||
-            directoryIds.Distinct().Count() != directoryIds.Length || directoryIds.Length >= ushort.MaxValue)
+        if (designPages.Select(page => page.EventId).Distinct().Count() != designPages.Count)
+            throw new InvalidDataException("EVENT_INFO页面不能重复");
+        var pages = designPages.ToDictionary(page => page.EventId);
+        var directoryIds = (includeSeriaLuck ? new ushort[] { SeriaLuckEventId } : []).Concat(extraEvents)
+            .Concat(pages.Keys).Distinct().ToArray();
+        if (pages.Keys.Any(id => id is 0 or 9 || id == SeriaLuckEventId && !includeSeriaLuck) ||
+            directoryIds.Length > ushort.MaxValue)
             throw new InvalidDataException("EVENT_INFO页面必须使用唯一非保留ID且总行数不超过u16");
         using var plain = new MemoryStream();
         using (var writer = new BinaryWriter(plain, System.Text.Encoding.UTF8, leaveOpen: true))
         {
-            writer.Write(checked((ushort)((includeSeriaLuck ? 1 : 0) + extraEvents.Count + designPages.Count)));
-            if (includeSeriaLuck)
+            writer.Write(checked((ushort)directoryIds.Length));
+            foreach (ushort id in directoryIds)
             {
-            writer.Write(SeriaLuckEventId);
-            writer.Write(1u);
-            writer.Write(0);
-            writer.Write(0);
-            writer.Write((byte)0);
+                if (pages.TryGetValue(id, out var page)) WritePage(page);
+                else
+                {
+                    writer.Write(id);
+                    writer.Write(1u);
+                    writer.Write(0);
+                    writer.Write(0);
+                    writer.Write((byte)0);
+                }
             }
-            foreach (ushort id in extraEvents)
-            {
-                writer.Write(id);
-                writer.Write(1u);
-                writer.Write(0);
-                writer.Write(0);
-                writer.Write((byte)0);
-            }
-            foreach (var page in designPages)
+            void WritePage(EventInfoDesignPage page)
             {
                 writer.Write(page.EventId);
                 writer.Write(page.MetadataValue);

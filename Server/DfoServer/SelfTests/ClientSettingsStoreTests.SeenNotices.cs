@@ -43,9 +43,11 @@ internal static partial class ClientSettingsStoreTests
     {
         using var f = new Fixture();
         string assets = f.Assets(), settings = f.ExistingSettings();
+        DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(f.Path);
         f.Execute("DROP TABLE account_seen_notices; PRAGMA user_version=210");
         Check(new ClientSettingsRepository(f.Path).Load(f.Owner, f.First.Id).SeenNotices.IsEmpty &&
             f.Assets() == assets && f.ExistingSettings() == settings, "非空210升级211保留存量资产及设置");
+        DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(f.Path);
         f.Execute("DROP TABLE account_seen_notices; CREATE TABLE account_seen_notices(collision INTEGER); PRAGMA user_version=210");
         Reject<SqliteException>(() => new ClientSettingsRepository(f.Path), "迁移撞表失败整体回滚");
         Check(f.Query("PRAGMA user_version") is 210L, "失败升级不推进版本");

@@ -4,6 +4,7 @@ namespace DfoServer.Testing;
 
 internal sealed partial class TcpPeer
 {
+    internal byte[] PrivilegeSelectionRoster { get; private set; } = [];
     internal byte[] PrivilegeServiceInformation { get; private set; } = [];
 
     void ReadPrivilegeServiceInitialization()

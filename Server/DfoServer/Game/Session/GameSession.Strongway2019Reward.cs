@@ -58,6 +58,7 @@ internal sealed partial class GameSession
             // 在存储调用前保存原计划；异常不重算附件、日期或终局证明。
             dungeon.Strongway2019RewardPlan ??= plan;
             var result = store.CommitStrongway2019Reward(owner, dungeon.Strongway2019RewardPlan);
+            result = result with { Delivery = InstallClearRewards(result.Delivery is { } delivery ? [delivery] : [], result.Duplicate) };
             return dungeon.CommittedStrongway2019Reward = new(expected, result);
         });
     }
@@ -98,7 +99,13 @@ internal sealed partial class GameSession
     internal Func<ushort, Task<bool>>? Strongway2019RecoveryArrived { get; set; }
 
     internal Strongway2019Recovery RecoverStrongway2019Completion(IStrongway2019CompletionStore store) =>
-        owner.Execute(() => Ready && Selected is { } character ? store.RecoverStrongway2019Completion(owner, character.Id) : new(false, []));
+        owner.Execute(() =>
+        {
+            if (!Ready || Selected is not { } character) return new(false, []);
+            var recovered = store.RecoverStrongway2019Completion(owner, character.Id);
+            var installed = InstallClearRewards(recovered.Deliveries, refresh: true);
+            return recovered with { Deliveries = installed is null ? [] : [installed] };
+        });
 
     internal DfoServer.Game.Accounts.AccountOwners.Lease? CaptureStrongway2019CompletionReporter()
     {
@@ -112,7 +119,7 @@ internal sealed partial class GameSession
 
     bool CurrentStrongway2019Reward(Strongway2019RewardPreparation expected) =>
         Ready && owner.Generation == expected.Generation && SelectionEpoch == expected.SelectionEpoch &&
-        ReferenceEquals(Selected, expected.Character) && formalDungeon is { } dungeon &&
+        (ReferenceEquals(Selected, expected.Character) || ReferenceEquals(Selected, formalDungeon?.CommittedStrongway2019Reward?.Commit.Delivery?.Character)) && formalDungeon is { } dungeon &&
         ReferenceEquals(dungeon.PendingStrongway2019Reward, expected) && ReferenceEquals(dungeon.Run, expected.Run) &&
         dungeon.Run.Scene.Identity == expected.Identity && ReferenceEquals(dungeon.Run.ClearFact, expected.Fact) &&
         ReferenceEquals(dungeon.Strongway2019Admission, expected.Admission) &&

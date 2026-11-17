@@ -109,6 +109,7 @@ internal static class DailyBoosterUsageTests
             DatabaseSchemaTests.RemoveAdventureWeekly(db);
             DatabaseSchemaTests.RewindRaidLifecycle(db);
             DatabaseSchemaTests.RewindPvpRankCompletion(db);
+            DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(command.Connection!);
             command.CommandText = "INSERT INTO characters(account,slot,name,revision,town,area,x,y,direction,gold) VALUES('daily-old',0,'DailyOld',7,38,1,450,234,0,77); ALTER TABLE characters DROP COLUMN daily_booster_usage; ALTER TABLE account_adventures DROP COLUMN capsule_week; PRAGMA user_version=55";
             command.ExecuteNonQuery();
             _ = new CharacterRepository(path);

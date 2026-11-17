@@ -52,6 +52,7 @@ internal static partial class DatabaseSchemaTests
                 if (mainline == 66) Execute(db, "ALTER TABLE characters DROP COLUMN weapon_skin_state");
                 if (mainline < 69) RemoveMainlineAdventureAdditions(db);
                 RewindRaidLifecycle(db);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, $"PRAGMA user_version={mainline}");
             }
             _ = new CharacterRepository(master);
@@ -83,6 +84,7 @@ internal static partial class DatabaseSchemaTests
                 if (branch == 67) Execute(db, "DROP TABLE account_dungeon_incount");
                 if (branch == 67) RemoveEmptyPromotionFixtureSchema(db);
                 RewindRaidLifecycle(db);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, $"PRAGMA user_version={branch}");
                 Check(Query(db, SkinColumnSql) is 0L && Query(db, MainlineV62To66Sql) is 5L &&
                     Query(db, IncountTablesSql) is long tables && tables == (branch == 68 ? 2 : 1),
@@ -155,6 +157,7 @@ internal static partial class DatabaseSchemaTests
                 RemoveMainlineAdventureAdditions(db);
                 if (branch == 68) Execute(db, "DROP TABLE account_dungeon_incount");
                 RewindRaidLifecycle(db);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, $"PRAGMA user_version={branch}");
                 Check(Query(db, PermanentStatSql) is 0L && Query(db, SkinColumnSql) is 1L && Query(db, MainlineV62To66Sql) is 5L &&
                     Query(db, IncountTablesSql) is long tables && tables == (branch == 69 ? 2 : 1),
@@ -193,6 +196,7 @@ internal static partial class DatabaseSchemaTests
                 RemoveMainlineAdventureAdditions(db);
                 if (branch == 69) Execute(db, "DROP TABLE account_dungeon_incount");
                 RewindRaidLifecycle(db);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, $"PRAGMA user_version={branch}");
                 Check(Query(db, PermanentStatSql) is 1L && Query(db, SkinColumnSql) is 1L && Query(db, MainlineV62To66Sql) is 5L &&
                     Query(db, MainlineAdventureSql) is 0L && Query(db, IncountTablesSql) is long tables && tables == (branch == 70 ? 2 : 1),
@@ -230,6 +234,7 @@ internal static partial class DatabaseSchemaTests
                 Execute(db, "ALTER TABLE character_dungeon_settlement_receipts DROP COLUMN proficiency_gain; ALTER TABLE character_dungeon_growth_receipts DROP COLUMN proficiency_gain");
                 if (branch == 74) Execute(db, "DROP TABLE account_dungeon_incount");
                 RewindRaidLifecycle(db);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, $"PRAGMA user_version={branch}");
                 Check(Query(db, ProficiencyGainSql) is 0L && Query(db, MainlineAdventureSql) is 9L &&
                     Query(db, IncountTablesSql) is long tables && tables == (branch == 75 ? 2 : 1),
@@ -268,6 +273,7 @@ internal static partial class DatabaseSchemaTests
                 RemoveMainlineV83To87(db);
                 if (branch == 83) Execute(db, "DROP TABLE account_dungeon_incount");
                 RewindRaidLifecycle(db);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, $"PRAGMA user_version={branch}");
                 Check(Query(db, MainlineV83To87Sql) is 0L && Query(db, ProficiencyGainSql) is 2L && Query(db, MainlineAdventureSql) is 9L &&
                     Query(db, IncountTablesSql) is long tables && tables == (branch == 84 ? 2 : 1),
@@ -367,6 +373,7 @@ internal static partial class DatabaseSchemaTests
             "; PRAGMA writable_schema=OFF; SELECT * FROM " + table + " LIMIT 0");
         if (local == 62) Execute(db, "DROP TABLE account_dungeon_incount");
         RewindRaidLifecycle(db);
+        RemoveEmptyAuctionGoldFixtureSchema(db);
         Execute(db, $"PRAGMA user_version={local}");
     }
 }

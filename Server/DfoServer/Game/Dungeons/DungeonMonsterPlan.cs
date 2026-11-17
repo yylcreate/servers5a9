@@ -14,6 +14,7 @@ internal sealed record DungeonPlannedMonster(
     // 当前生成房间的不可变来源；专项奖励不能仅凭同模板源行借用其它房间的终点资格。
     public DungeonMap? SourceMap { get; init; }
     public DungeonRoomAiCharacter? AiCharacter { get; init; }
+    public AccountSupportCharacter? AccountSupport { get; init; }
     public DungeonAltarActor? AltarActor { get; init; }
     public byte SpawnType { get; init; }
     public bool IsBlocking { get; init; } = true;
@@ -225,7 +226,8 @@ internal sealed record DungeonMonsterPlan(DungeonRoomDefinition Room, IReadOnlyL
 
     internal static DungeonMonsterPlan FromRoom(DungeonRoomDefinition room, ushort characterId, ushort firstObjectKey, int? basisLevel = null,
         bool includeSpecial = true, int? playerTeam = null, IReadOnlyList<int>? companionRows = null,
-        IReadOnlyList<SupportCompanionProfile>? companionProfiles = null, bool suppressCompanions = false)
+        IReadOnlyList<SupportCompanionProfile>? companionProfiles = null, bool suppressCompanions = false,
+        IReadOnlyList<AccountSupportCharacter>? accountSupports = null)
     {
         if (room.AltarWaves is not null)
             throw new NotSupportedException("unsupported: 祭坛波次需要专用调度，不能作为普通怪物房间生成");
@@ -310,7 +312,10 @@ internal sealed record DungeonMonsterPlan(DungeonRoomDefinition Room, IReadOnlyL
             // 未放行的行不参与资源校验：部署侧地图补丁写坏的行不能影响开关关闭时的正常入场。
             bool companion = DungeonCompanion.IsCompanionRow(room, index) ||
                 suppressCompanions && DungeonCompanion.IsLegacyCompanionRow(source);
-            if (companion && (suppressCompanions || !(companionsAllowed && companionRows!.Contains(source.Id)))) continue;
+            var accountActors = companion && accountSupports is not null
+                ? accountSupports.Where(actor => DungeonCompanion.BaseId(actor.AiKind) == source.Id).ToArray() : [];
+            if (companion && (suppressCompanions || !companionsAllowed ||
+                !(companionRows!.Contains(source.Id) || accountActors.Length != 0))) continue;
             // 同种专用模板只发原序中的首行；保留SourceOrdinal，不拼出额外演员或占用被丢弃行的key。
             if (companion && !sentCompanions.Add(source.Id)) continue;
             if (source.RawValues.Count != 6 || source.RawValues[0] != source.Id || source.Id <= 0 ||
@@ -321,6 +326,16 @@ internal sealed record DungeonMonsterPlan(DungeonRoomDefinition Room, IReadOnlyL
                 throw new NotSupportedException($"unsupported: 地图 {room.Map.Id} 的支援兵资源行 {index} 不是友方普通演员");
             // 原生 02A0B720 使用通知中的模板编号创建演员，MAP原序号仅取坐标和阵营。
             // 档次/套装只替换已放行的基础支援兵，模板已经资源目录核验，不能借此生成额外MAP行。
+            foreach (var account in accountActors)
+            {
+                if (nextKey == characterId) nextKey++;
+                if (nextKey > ushort.MaxValue) throw new DungeonObjectKeyOverflowException("账号支援对象key超界");
+                result.Add(new(index, (ushort)nextKey++, account.TemplateId, account.Character.Level, null)
+                {
+                    AiCharacter = source, AccountSupport = account, SpawnType = 5, IsBlocking = false, IsFriendly = true
+                });
+            }
+            if (companion && !companionRows!.Contains(source.Id)) continue;
             var profile = companion ? companionProfiles?.SingleOrDefault(candidate => candidate.BaseId == source.Id) : null;
             if (nextKey == characterId) nextKey++;
             if (nextKey > ushort.MaxValue) throw new DungeonObjectKeyOverflowException("房间APC对象key超出ushort容量");

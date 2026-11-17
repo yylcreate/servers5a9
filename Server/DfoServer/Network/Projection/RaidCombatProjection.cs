@@ -83,20 +83,39 @@ internal static partial class RaidCombatProjection
         }
     }
 
-    static void PostRetryEligibility(GameConnectionContext context, Func<bool> current)
+    static bool TryBuildRetryEligibility(GameConnectionContext context, Func<bool> current,
+        out ((Guid Run, bool Available) Display, byte[] Body, Func<bool> CanSend, Action Written) item)
     {
-        if (context.Session.RaidDungeonResultFocus() is not { } receipt) return;
+        if (context.Session.RaidDungeonResultFocus() is not { } receipt)
+        {
+            item = default;
+            return false;
+        }
         bool available = context.Session.CanRetryRaidResultDungeon();
         var display = (Run: receipt.Snapshot.Identity.InstanceId, Available: available);
-        // 261只控制按钮资格。必须有全分队已提交的清图事实，不能借HP0、战况Clear或普通结果页推定。
-        context.Sender.Post(0, (ushort)NotiPacketType.EPLP_RECHALLENGE,
-            DungeonSettlementPackets.RetryEligibility(available), "raid_result_retry_eligibility",
-            // 261只携带资格位；称号等合法提交会替换角色快照，写帧时重捕获同一真实清图实例，
-            // 不拿排队前的资产receipt去触发结算快照异常，也不能给后来进入的新实例发旧按钮。
+        item = (display, DungeonSettlementPackets.RetryEligibility(available),
             () => current() &&
                 context.Session.RaidDungeonResultFocus()?.Snapshot.Identity.InstanceId == display.Run &&
                 context.Session.CanRetryRaidResultDungeon() == available && context.RaidRetryDisplay != display,
             () => context.RaidRetryDisplay = display);
+        return true;
+    }
+
+    static void PostRetryEligibility(GameConnectionContext context, Func<bool> current)
+    {
+        if (!TryBuildRetryEligibility(context, current, out var item)) return;
+        // 261只控制按钮资格。必须有全分队已提交的清图事实，不能借HP0、战况Clear或普通结果页推定。
+        // 261只携带资格位；称号等合法提交会替换角色快照，写帧时重捕获同一真实清图实例，
+        // 不拿排队前的资产receipt去触发结算快照异常，也不能给后来进入的新实例发旧按钮。
+        context.Sender.Post(0, (ushort)NotiPacketType.EPLP_RECHALLENGE,
+            item.Body, "raid_result_retry_eligibility", item.CanSend, item.Written);
+    }
+
+    internal static Task RefreshRetryEligibilityAsync(GameConnectionContext context, Func<bool> current)
+    {
+        if (!TryBuildRetryEligibility(context, current, out _)) return Task.CompletedTask;
+        PostRetryEligibility(context, current);
+        return context.Sender.DrainAsync();
     }
 
     static void PostRoster(GameConnectionContext context, AntonRaidBattleView view, RaidActor actor, Func<bool> current)
@@ -130,6 +149,8 @@ internal static partial class RaidCombatProjection
         // 585尾值保留感染身份；01DCF210会对非零身份置symbol7=1，随后583恢复本次真实开闭值及剩余HP。
         var key = new AntonSymbolDisplayKey(view.Instance, view.Phase, context.Session.SelectionEpoch, context.Sender.Epoch);
         bool Full() => restore || context.AntonSymbols.Key != key;
+        // 585先写出并调用RecordInfection重置Key；583必须独立判定本场景是否尚未写出过完整符号基线。
+        bool SymbolsFull() => restore || context.AntonSymbols.SymbolsKey != key;
         // 仅向已在本场景中的接收者执行本次炸团；进图、重连及显式恢复只安装状态。
         var killEvent = (view.Instance, view.AntonKillAllEvent);
         if (view.AntonKillAllEvent != 0)
@@ -156,14 +177,19 @@ internal static partial class RaidCombatProjection
         context.Sender.PostPrepared(0, (ushort)NotiPacketType.RAID_SET_SYMBOL,
             1 + battle.SymbolSnapshot(view).Length * 8, () =>
             {
-                // 121–125、128是已证影片事件；01BEAE60各分支连值为0也会加载影片，不能当普通状态全量重发。
+                // 121–125、128是已证影片事件；3–6、9–12是黑色火山孵化召唤事件（[hatchery fail]/[hatchery named create]）：
+                // 客户端按当前房间触发器响应每次非零写入；仅在同场景规则事件代变化时投递，进图/重连/恢复只同步基线。
                 var symbols = battle.SymbolSnapshot(view);
                 publishedSymbols = symbols.Where(row => row.Id is >= 121 and <= 125 or 128
                     ? row.Value != 0 && view.AntonMovieEvents.TryGetValue(row.Id, out long movieEvent) &&
                         (context.AntonMovieDisplayInstance != view.Instance ||
                         context.AntonMovieDisplays.GetValueOrDefault(row.Id) != movieEvent)
+                    : row.Id is >= 3 and <= 6 or >= 9 and <= 12
+                        ? !SymbolsFull() && row.Value != 0 && view.AntonHatcheryEvents.TryGetValue(row.Id, out long hatcheryEvent) &&
+                            (context.AntonHatcheryDisplayInstance != view.Instance ||
+                            context.AntonHatcheryDisplays.GetValueOrDefault(row.Id) != hatcheryEvent)
                     : (row.Id != 2 || context.AntonMeteoDisplay != (view.Instance, row.Value)) &&
-                        (Full() || context.AntonSymbols.Changed(key, row.Id, row.Value))).ToArray();
+                        (SymbolsFull() || context.AntonSymbols.Changed(key, row.Id, row.Value))).ToArray();
                 return publishedSymbols.Length == 0 ? null : RaidCombatPackets.Symbols(publishedSymbols);
             }, "raid_infection_state", Guard, allowShorter: true, written: () =>
             {
@@ -180,6 +206,13 @@ internal static partial class RaidCombatProjection
                 foreach (var row in publishedSymbols)
                     if (view.AntonMovieEvents.TryGetValue(row.Id, out long movieEvent))
                         context.AntonMovieDisplays[row.Id] = movieEvent;
+                if (context.AntonHatcheryDisplayInstance != view.Instance)
+                {
+                    context.AntonHatcheryDisplays.Clear();
+                    context.AntonHatcheryDisplayInstance = view.Instance;
+                }
+                foreach (var row in view.AntonHatcheryEvents)
+                    context.AntonHatcheryDisplays[row.Key] = row.Value;
             });
         PostAntonTimers(context, battle, view, Guard);
     }

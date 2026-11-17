@@ -225,10 +225,12 @@ internal static class GuildRankingTests
                 "排行净化和征服组合使用相同闲置有效进度，历史满值不会继续提供满净化分数");
             service.Tick(); service.Tick();
             That(Number("SELECT count(*) FROM guild_ranking_months WHERE month=202610") == 1, "同一维护循环分钟内不反复写榜");
+            DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(path);
             Sql("DROP TABLE guild_ranking_months; DROP TABLE guild_ranking_party_clears; PRAGMA user_version=140");
             _ = new CharacterRepository(path);
             That(Number("PRAGMA user_version") == SqliteMigrations.CurrentVersion && Number("SELECT count(*) FROM guild_ranking_months") == 0,
                 "138真实升级139并重开，缺失历史保持空");
+            DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(path);
             Sql("DROP TABLE guild_ranking_months; DROP TABLE guild_ranking_party_clears; CREATE TABLE guild_ranking_months(month TEXT); PRAGMA user_version=140");
             Reject<Exception>(() => new CharacterRepository(path), "未知同名历史结构拒绝，不覆盖");
             That(Number("PRAGMA user_version") == 140 && Number("SELECT count(*) FROM sqlite_schema WHERE name='guild_ranking_party_clears'") == 0,

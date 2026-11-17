@@ -7,12 +7,24 @@ internal static class TcpRegressionTests
 {
     static readonly (string Name, Func<ServerOptions, string, TcpTestResources, Task> Run)[] Groups =
     [
+        ("support-companions", async (_, _, resources) =>
+        {
+            ServerDefaultsUpgradeTests.RunCore();
+            SupportCompanionTests.Run(resources.Archive);
+            DungeonMonsterPlanTests.Run(resources.Archive);
+            SinglePlayerDungeonRunTests.Run(resources.Archive);
+            await GmWebServerTests.RunAsync();
+        }),
         ("auction-buy-mail", (_, _, _) =>
         {
-            AuctionBuyTests.Run();
-            AuctionDepositTests.Run();
-            AuctionCancelTests.Run();
-            AuctionCommitTests.Run();
+            AuctionReplyTests.Run();
+            StackableTradeTests.RunCore();
+            return Task.CompletedTask;
+        }),
+        ("auction-gold-gm", (_, _, resources) =>
+        {
+            AuctionGoldConsignTests.RunGoldCapGmRegression(new Game.Characters.CharacterProgressReset(
+                resources.Characters, resources.Learning, resources.Growth));
             return Task.CompletedTask;
         }),
         ("revised-beast", RevisedBeastTcpTests.RunAsync),
@@ -35,6 +47,13 @@ internal static class TcpRegressionTests
         ("fiendwar-raid-flow", FiendwarRaidTcpTests.RunAsync),
         ("fiendwar-board-rules", (_, _, resources) => FiendwarBattlefieldTests.RunBoardProjectionAsync(resources.Archive)),
         ("fiendwar-facility-rules", (_, _, resources) => FiendwarBattlefieldTests.RunFacilitiesAsync(resources.Archive)),
+        ("fiendwar-neutral-rules", (_, _, resources) =>
+        {
+            FiendwarResourceTests.RunCore();
+            FiendwarBattlefieldTests.RunNeutralRules(resources.Archive);
+            return Task.CompletedTask;
+        }),
+        ("fiendwar-neutral-entry", FiendwarNeutralTcpTests.RunAsync),
         ("fiendwar-native-area-entry", FiendwarAreaEntryTcpTests.RunAsync),
         ("battle-pass-fiendwar-team-death", FiendwarRaidTcpTests.RunBattlePassTeamDeathAsync),
         ("battle-pass-fiendwar-team-boundary", FiendwarRaidTcpTests.RunBattlePassTeamBoundaryAsync),
@@ -621,6 +640,7 @@ internal static class TcpRegressionTests
         ("shop", ShopTcpTests.RunAsync),
         ("anton-entry-material", ShopTcpTests.RunAntonEntryMaterialAsync),
         ("cash-shop", CashShopTcpTests.RunAsync),
+        ("privilege-service", CashShopTcpTests.PrivilegeAsync),
         ("battle-pass-skill-material", async (_, _, resources) =>
         {
             global::DfoServer.BattlePassSkillMaterialTests.Run(resources);
@@ -666,6 +686,15 @@ internal static class TcpRegressionTests
             QuestDropTests.Run(resources.Towns, resources.Archive, resources.Characters, resources.ItemResources);
             return Task.CompletedTask;
         }),
+        ("clear-reward-storage", (_, _, resources) =>
+        {
+            Strongway2019RewardTests.RunCore();
+            Strongway2019RewardTests.RunFullInventoryResources(resources.ItemResources);
+            ImperialArenaPersistenceTests.RunResources(resources.Archive);
+            DungeonSettlementTests.RunGuildDungeonStorage(resources.Archive);
+            return Task.CompletedTask;
+        }),
+        ("strongway2019-event", (_, _, resources) => { Strongway2019RewardTests.EventClaims(); Strongway2019RewardTests.EventResources(resources.Archive, resources.ItemResources); return Task.CompletedTask; }),
         ("database-schema", (_, _, _) => { DatabaseSchemaTests.Run(); return Task.CompletedTask; }),
         ("notice-storage", (_, _, _) => { ClientSettingsStoreTests.SeenNoticeStorage(); return Task.CompletedTask; }),
         ("notice", SeenNoticeTcpTests.RunAsync),
@@ -674,12 +703,20 @@ internal static class TcpRegressionTests
         ("epic-wish", EpicWishTcpTests.RunAsync),
         ("cera-package", CeraPackageTcpTests.RunAsync),
         ("premium-contract", PremiumContractTcpTests.RunAsync),
+        ("premium-login", PremiumContractTcpTests.RunLoginBannersAsync),
+        ("premium-contract-rules", (_, _, _) =>
+        {
+            PremiumContractTests.RunCore();
+            DungeonSettlementProtocolTests.MembershipPackets();
+            return Task.CompletedTask;
+        }),
         ("growth-cube-contract", GrowthCubeContractTcpTests.RunAsync),
         ("enchantment", EnchantmentTcpTests.RunAsync),
         ("enhancement", EnhancementTcpTests.RunAsync),
         ("equipment-upgrade-announcements", EquipmentUpgradeAnnouncementTcpTests.RunAsync),
         ("amplification-options", AmplificationTcpTests.RunAsync),
         ("amplification-upgrade", AmplifyUpgradeTcpTests.RunAsync),
+        ("pumpkinball-amplifier", PumpkinballAmplifierTcpTests.RunAsync),
         ("creature-egg", CreatureEggTcpTests.RunAsync),
         ("creature-seal", CreatureSealTcpTests.RunAsync),
         ("creature-skin", CreatureSkinTcpTests.RunAsync),
@@ -826,7 +863,12 @@ internal static class TcpRegressionTests
     // 自测已有的定向入口和全量普查按需运行，完整 TCP 只执行网络集成。
     static readonly HashSet<string> TargetedOnly = new(StringComparer.Ordinal)
     {
+        "premium-contract-rules",
+        "premium-login",
+        "support-companions",
+        "pumpkinball-amplifier",
         "auction-buy-mail",
+        "auction-gold-gm",
         "otherverse-drop-rules",
         "week-dungeon-rewards",
         "rift-daily-rules", "particular-hell-entry", "alternative-hell-tickets",
@@ -835,6 +877,7 @@ internal static class TcpRegressionTests
         "fiendwar-reward-rules",
         "fiendwar-board-rules",
         "fiendwar-facility-rules",
+        "fiendwar-neutral-rules",
         "fiendwar-recovery-movie",
         "fiendwar-shared-limits",
         "fiendwar-quota-consumption",

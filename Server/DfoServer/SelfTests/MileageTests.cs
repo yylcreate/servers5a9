@@ -33,6 +33,7 @@ internal static class MileageTests
                 Sql(db,"INSERT INTO account_currency_balances(account,currency_kind,balance) VALUES('keep',15,88)");
                 That(Scalar(db,"SELECT mileage FROM account_wallets WHERE account='keep'") is 123L,"新建库含正式积分列");
                 DatabaseSchemaTests.RewindRaidLifecycle(db);
+                DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(db);
                 Sql(db,DatabaseSchemaTests.GuildExtensionFixtureRewindSql + "ALTER TABLE account_wallets DROP COLUMN mileage; ALTER TABLE characters DROP COLUMN selected_skill_tree; PRAGMA user_version=74");
             }
             using (var db=new SqliteGameDatabase(path).Open())
@@ -45,6 +46,7 @@ internal static class MileageTests
                 Sql(db,"UPDATE account_wallets SET mileage=123 WHERE account='keep'");
                 Reject<SqliteException>(() => Sql(db,"UPDATE account_wallets SET mileage=-1 WHERE account='keep'"),"数据库限制负积分");
                 DatabaseSchemaTests.RewindRaidLifecycle(db);
+                DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(db);
                 Sql(db,DatabaseSchemaTests.GuildExtensionFixtureRewindSql + "ALTER TABLE account_wallets DROP COLUMN mileage; ALTER TABLE account_currency_balances RENAME COLUMN currency_kind TO broken_kind; ALTER TABLE characters DROP COLUMN selected_skill_tree; PRAGMA user_version=74");
             }
             bool failed=false;
@@ -62,8 +64,11 @@ internal static class MileageTests
             using (var db=new SqliteGameDatabase(path).Open())
                 That(Scalar(db,"SELECT mileage FROM account_wallets WHERE account='keep'") is 456L,"重开库保留积分，不重复续增或重置");
             using (var db = Raw())
-                Sql(db, "ALTER TABLE account_wallets DROP COLUMN mileage_cash_earned; ALTER TABLE account_wallets DROP COLUMN mileage_shop_purchases; " +
+                {
+                    DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(db);
+                    Sql(db, "ALTER TABLE account_wallets DROP COLUMN mileage_cash_earned; ALTER TABLE account_wallets DROP COLUMN mileage_shop_purchases; " +
                     "ALTER TABLE account_wallets ADD COLUMN mileage_shop_purchases TEXT; PRAGMA user_version=151");
+                }
             Reject<InvalidDataException>(() => { using var _ = new SqliteGameDatabase(path).Open(); }, "v152拒绝同名未知列定义");
             using (var db = Raw())
             {

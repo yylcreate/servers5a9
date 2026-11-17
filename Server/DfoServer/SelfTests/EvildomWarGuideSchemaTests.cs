@@ -18,6 +18,7 @@ internal static class EvildomWarGuideSchemaTests
                 string path = Path.Combine(root, conflict + ".db");
                 _ = new CharacterRepository(path);
                 That(Scalar("SELECT count(*) FROM account_evildom_war_guides") is 0L, "新建库建立空引导绑定表");
+                DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(path);
                 Sql("DROP TABLE account_evildom_war_guides; PRAGMA user_version=116");
                 if (conflict)
                 {

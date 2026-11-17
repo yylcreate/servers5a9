@@ -16,7 +16,7 @@ internal static class QuestRoomClearTcpTests
 {
     // 借用quests已启动服务与共享资源；真实顺序父/末子资源、生产Handler和合成普通39，不代表Windows演出验收。
     // 3525/362、3494/362末清图对话须等真实结算翻牌；NPC也在城镇不妨碍原实例剧情交付。
-    // 3540/57无末清图对话仍按城镇交付；3492无父NPC沿结算父33归档末子。
+    // 3540/57末子有solve但无正完成NPC，父任务仍按城镇交付；3492无父NPC沿结算父33归档末子。
     // 3578/1276、3146/1247 不在城镇地图，结算34仍按子完成集交付。
     internal static void Verify(TcpTestFixture fixture,TcpTestResources resources,CharacterGrowthCatalog growth,
         Action<TcpPeer,Action<WirePacket>?> drain)
@@ -37,6 +37,8 @@ internal static class QuestRoomClearTcpTests
             3494,3817,3818,163,91599,"gbl");
         foreach (bool ordinary in new[] { false,true }) VerifyTownNpcParent(fixture,resources,growth,drain,dungeons,ordinary,
             3492,3510,3511,163,91577,"gblsec");
+        foreach (bool ordinary in new[] { false,true }) VerifyTownNpcParent(fixture,resources,growth,drain,dungeons,ordinary,
+            3273,5149,5150,239,70154,"noir");
         QuestDarkElfGuardTcpTests.Verify(fixture,resources,growth,drain,dungeons);
         QuestHarlemRidingTcpTests.Verify(fixture,resources,growth,drain);
     }
@@ -493,8 +495,10 @@ internal static class QuestRoomClearTcpTests
     {
         var parentQuest = resources.Quests.Get(parent);
         var childQuest = resources.Quests.Get(child);
-        // 带 CompleteNpc 的末清图子保留到结算翻牌后对话；无 CompleteNpc 的末子清图即归档。
+        // solve末子保留原位回调；正CompleteNpc另有结算翻牌门禁。
         bool dialogueChild = QuestRelationProgress.ClearDialogueChild(childQuest,resources.Quests);
+        bool cardDialogue = QuestRelationProgress.ClearDialogueNeedsCards(childQuest,resources.Quests);
+        bool solveOnly = dialogueChild && !cardDialogue;
         That(QuestRelationProgress.SequentialParent(parentQuest,resources.Quests) &&
             parentQuest.IntData.Contains(previousChild) && parentQuest.IntData.Contains(child) &&
             childQuest.Condition == "[clear map]" && childQuest.IntData[0] == targetMap &&
@@ -528,7 +532,7 @@ internal static class QuestRoomClearTcpTests
             var map = FormalDungeonTcpTests.Enter(peer,checked((ushort)parent),dungeon,row => information = row,requestQuestId:requested);
             string parentAcceptance = fixture.Snapshot("SELECT slot,acceptance_id FROM character_active_main_quests WHERE character_id=$p0 AND quest_id=$p1",peer.Id,parent);
             FormalDungeonTcpTests.Load(peer);
-            int enabled = 0,bossChecks = 0;
+            int enabled = 0,bossChecks = 0,clearConditions = 0,activeLists = 0,completedLists = 0;
             var dead = new HashSet<ushort>();
             Drain();
             var maze = dungeons.Get(checked((int)dungeon)).Mazes.Single(row => row.SourceOrdinal == information[7]);
@@ -544,125 +548,209 @@ internal static class QuestRoomClearTcpTests
             var path = QuestStoryRouteTests.Path(maze.StaticTopology,new(map[0],map[1]),target.Position);
             foreach (var next in path.Skip(1)) { KillRoom(); Move(next); }
             That(U32(map,14) == targetMap,"正式Run到达任务叠层图：" + targetMap);
+            clearConditions = activeLists = completedLists = 0;
             KillRoom();
             if (dialogueChild)
                 That(fixture.Query("SELECT quest_id FROM character_completed_quests WHERE character_id=$p0 AND quest_id=$p1",peer.Id,child).Length == 0 &&
                     fixture.Query("SELECT condition_state FROM character_active_main_quests WHERE character_id=$p0 AND quest_id=$p1",peer.Id,child) is [[0L]] &&
                     fixture.Query("SELECT quest_id,map_id FROM character_quest_clear_receipts WHERE character_id=$p0 AND quest_id=$p1",peer.Id,child)
                         is [[long clearedChild,long clearedMap]] && clearedChild == child && clearedMap == targetMap,
-                    "带对话NPC的末清图子保存清图凭据但保留到结算后对话：" + child);
+                    "有对白的末清图子保存清图凭据并保留原接取：" + child);
             else
                 That(fixture.Query("SELECT quest_id FROM character_completed_quests WHERE character_id=$p0 AND quest_id=$p1",peer.Id,child) is [[long archived]] &&
                     archived == child &&
                     fixture.Query("SELECT quest_id,experience_amount FROM character_quest_completion_receipts WHERE character_id=$p0 AND quest_id=$p1",peer.Id,child)
                         is [[long childId,0L]] && childId == child,
                     "末子零奖励自动归档，不发金币：" + child);
-            string cleared = State();
-            peer.Send(34,QuestRequest(34,checked((ushort)parent),[255,255,1,0,255,255]));
-            peer.Expect(1,34,[0,19,0]); Drain();
-            That(State() == cleared &&
-                fixture.Query("SELECT quest_id FROM character_completed_quests WHERE character_id=$p0 AND quest_id=$p1",peer.Id,parent).Length == 0,
-                "叠层图没有城镇 CompleteNpc，末子归档后不能在图内提前交付父任务：" + parent);
-            if (!dialogueChild)
+            if (solveOnly)
             {
-                peer.Send(33,QuestRequest(33,checked((ushort)parent),[0,0]));
-                peer.Expect(1,33,[1,(byte)parent,(byte)(parent >> 8),0,0,0,0]); Drain();
-                That(State() == cleared,"父33读取实际子完成后的归零状态：" + parent);
-            }
-            peer.Send(34,QuestRequest(34,checked((ushort)child),[255,255,1,0,255,255]));
-            peer.Expect(1,34,[0,19,0]); Drain();
-            That(State() == cleared,(dialogueChild ? "结算翻牌前图内子34不交付：" : "已自动归档子任务的迟到34不再次发奖：") + child);
-            if (target.Position != boss.Position)
-            {
-                var toBoss = QuestStoryRouteTests.Path(maze.StaticTopology,target.Position,boss.Position);
-                foreach (var next in toBoss.Skip(1)) { KillRoom(); Move(next); }
-                That(U32(map,14) == boss.Id,"中途叠层完成后继续原Boss终点：" + boss.Id);
-                KillRoom();
-            }
-            That(enabled == 1 && bossChecks == 1,"实际Boss死亡才许可结算：" + parent);
-            var report = DfoServer.DungeonSettlementProtocolTests.Report(peer.Id,99);
-            peer.Send(46,report); Drain();
-            string settled = State();
-            peer.Send(34,QuestRequest(34,checked((ushort)parent),[255,255,1,0,255,255]));
-            peer.Expect(1,34,[0,19,0]); Drain();
-            That(State() == settled &&
-                fixture.Query("SELECT quest_id FROM character_completed_quests WHERE character_id=$p0 AND quest_id=$p1",peer.Id,parent).Length == 0,
-                "Boss房没有城镇 CompleteNpc，结算中不能交付父任务：" + parent);
-            peer.Send(69); peer.Expect(1,69,[1]); peer.Send(70); peer.Expect(1,70);
-            peer.Send(71,[0,0]); peer.Expect(1,71); Drain();
-            That(fixture.Query("SELECT claimed FROM character_dungeon_card_rewards WHERE character_id=$p0",peer.Id) is [[1L]],
-                "实际71领取原免费牌，不能将69/70展示视为已翻牌");
-            if (parentQuest.CompleteNpc <= 0 || dialogueChild && ordinary)
-            {
-                peer.Send(33,QuestRequest(33,checked((ushort)parent),[0,0]));
-                peer.Expect(1,33,[1,(byte)parent,(byte)(parent >> 8),0,0,0,0]); Drain();
-                That(fixture.Query("SELECT quest_id FROM character_completed_quests WHERE character_id=$p0 AND quest_id=$p1",peer.Id,child)
-                    is [[long archivedChild]] && archivedChild == child &&
-                    fixture.Query("SELECT condition_state FROM character_active_main_quests WHERE character_id=$p0 AND quest_id=$p1",peer.Id,parent)
-                    is [[0L]],"清图对话链翻牌后父33须归档末子并归零，不被NPC的城镇分身卡住");
-                string ready = State();
-                peer.Send(33,QuestRequest(33,checked((ushort)parent),[0,0]));
-                peer.Expect(1,33,[1,(byte)parent,(byte)(parent >> 8),0,0,0,0]); Drain();
-                That(State() == ready && fixture.Snapshot("SELECT slot,acceptance_id FROM character_active_main_quests WHERE character_id=$p0 AND quest_id=$p1",peer.Id,parent) == parentAcceptance,
-                    "父33重放保持原接取身份，不重复归档或发放奖励");
-            }
-            else if (dialogueChild)
-            {
-                That(fixture.Query("SELECT condition_state FROM character_active_main_quests WHERE character_id=$p0 AND quest_id=$p1",peer.Id,child)
-                        is [[0L]] && fixture.Snapshot("SELECT slot,acceptance_id FROM character_active_main_quests WHERE character_id=$p0 AND quest_id=$p1",peer.Id,parent) == parentAcceptance,
-                    "翻牌后直接父34使用仍活动的原末子接取，不依赖额外父33或回城：" + parent);
+                That(clearConditions == 1 && activeLists == 0 && completedLists == 0,
+                    "有solve的末清图发布一次原位ACK33而不574重建：" + child);
+                string beforeCallback = State();
+                peer.Send(33,QuestRequest(33,checked((ushort)child),[0,0]));
+                peer.Expect(1,33,[1,(byte)child,(byte)(child >> 8),0,0,0,0]); Drain();
+                That(State() == beforeCallback && activeLists == 0 && completedLists == 0,
+                    "清图子33读取原凭据但不在达成回调前自动销毁solve对象");
+                if (ordinary || parentQuest.CompleteNpc > 0)
+                {
+                    peer.Send(33,QuestRequest(33,checked((ushort)parent),[0,0]));
+                    peer.Expect(1,33,[1,(byte)parent,(byte)(parent >> 8),0,0,0,0]); Drain();
+                    That(activeLists == 0 && completedLists == 0 &&
+                        fixture.Query("SELECT quest_id FROM character_completed_quests WHERE character_id=$p0 AND quest_id=$p1",peer.Id,child)
+                            is [[long archivedChild]] && archivedChild == child &&
+                        fixture.Snapshot("SELECT slot,acceptance_id FROM character_active_main_quests WHERE character_id=$p0 AND quest_id=$p1",peer.Id,parent) == parentAcceptance,
+                        "原生父33归档solve末子但不574打断对白，保留原父接取");
+                    string afterCallback = State();
+                    peer.Send(33,QuestRequest(33,checked((ushort)parent),[0,0]));
+                    peer.Expect(1,33,[1,(byte)parent,(byte)(parent >> 8),0,0,0,0]); Drain();
+                    That(State() == afterCallback,"重复父33不再次归档solve末子");
+                }
+                if (target.Position != boss.Position)
+                {
+                    var toBoss = QuestStoryRouteTests.Path(maze.StaticTopology,target.Position,boss.Position);
+                    foreach (var next in toBoss.Skip(1)) { KillRoom(); Move(next); }
+                    KillRoom();
+                }
+                That(enabled == 1 && bossChecks == 1,"solve末子保留不改变实际Boss结算许可：" + parent);
+                if (parentQuest.CompleteNpc > 0)
+                {
+                    string beforeTown = State();
+                    peer.Send(34,QuestRequest(34,checked((ushort)parent),[255,255,1,0,255,255]));
+                    peer.Expect(1,34,[0,19,0]); Drain();
+                    That(State() == beforeTown,"只有solve的末子不能免除父任务真实城镇NPC限制：" + parent);
+                    SettleAndFlip();
+                    string flipped = State();
+                    peer.Send(34,QuestRequest(34,checked((ushort)parent),[255,255,1,0,255,255]));
+                    peer.Expect(1,34,[0,19,0]); Drain();
+                    That(State() == flipped,"即使翻牌也不绕过solve父任务的城镇交付NPC：" + parent);
+                    ReturnTown();
+                }
+                peer.Send(34,QuestRequest(34,checked((ushort)parent),[255,255,1,0,255,255]));
+                var solved = peer.Expect(1,34).Body; Drain();
+                That(solved.Length >= 4 && solved[0] == 1 && U16(solved,1) == parent &&
+                    fixture.Query("SELECT quest_id FROM character_completed_quests WHERE character_id=$p0 AND quest_id IN ($p1,$p2) ORDER BY quest_id",peer.Id,parent,child)
+                        is [[long solvedParent],[long solvedChild]] && solvedParent == parent && solvedChild == child,
+                    "solve父34沿原事务闭合父子，保留真实父交付场景");
+                if (!ordinary && parentQuest.CompleteNpc <= 0)
+                    That(fixture.Query("SELECT json_extract(plan_snapshot,'$.TerminalClear.Clear.MapId') FROM character_quest_completion_receipts WHERE character_id=$p0 AND quest_id=$p1",peer.Id,parent)
+                        is [[long solvedMap]] && solvedMap == targetMap,
+                        "直接父34合并原末子70154清图凭据，不依赖额外父33");
+                string solvedState = State();
+                foreach (int id in new[] { parent,child })
+                {
+                    peer.Send(34,QuestRequest(34,checked((ushort)id),[255,255,1,0,255,255]));
+                    peer.Expect(1,34,[0,19,0]); Drain();
+                    That(State() == solvedState,"solve父子重复34不重奖或改接取");
+                }
+                // 无父交付NPC的链可先完成原生34；之后仍按普通Boss合同结算翻牌和退出。
+                if (parentQuest.CompleteNpc <= 0) { SettleAndFlip(); ReturnTown(); }
             }
             else
             {
-                peer.Send(33,QuestRequest(33,checked((ushort)parent),[0,0]));
-                peer.Expect(1,33,[1,(byte)parent,(byte)(parent >> 8),0,0,0,0]); Drain();
-                That(fixture.Query("SELECT quest_id FROM character_completed_quests WHERE character_id=$p0 AND quest_id=$p1",peer.Id,child).Length == 1,
-                    "无末清图对话的子任务已经归档，父条件就绪不代替城镇NPC交付");
-                string flipped = State();
+                string cleared = State();
                 peer.Send(34,QuestRequest(34,checked((ushort)parent),[255,255,1,0,255,255]));
                 peer.Expect(1,34,[0,19,0]); Drain();
-                That(State() == flipped,"翻牌后仍保留真实父交付NPC限制，不能在缺NPC的结算房归档末子或领奖");
-                peer.Send(42); peer.Expect(1,42,[1]); peer.Expect(0,3,[1,(byte)peer.Id,(byte)(peer.Id >> 8),0]);
-                peer.Expect(0,24); peer.Expect(0,21); peer.Expect(0,356); peer.Barrier();
-            }
-            long goldBefore = (long)fixture.Query("SELECT gold FROM characters WHERE id=$p0",peer.Id).Single()[0];
-            peer.Send(34,QuestRequest(34,checked((ushort)parent),[255,255,1,0,255,255]));
-            var finished = peer.Expect(1,34).Body;
-            That(finished.Length >= 4 && finished[0] == 1 && U16(finished,1) == parent,"按真实父交付场景完成顺序父34：" + parent);
-            Drain();
-            var receipts = fixture.Query(
-                "SELECT quest_id,experience_amount FROM character_quest_completion_receipts WHERE character_id=$p0 ORDER BY quest_id",peer.Id);
-            if (dialogueChild && parentQuest.CompleteNpc > 0 && !ordinary)
-                That(fixture.Query("SELECT json_extract(plan_snapshot,'$.TerminalClear.Clear.MapId') FROM character_quest_completion_receipts WHERE character_id=$p0 AND quest_id=$p1",peer.Id,parent)
-                    is [[long receiptMap]] && receiptMap == targetMap,
-                    "直接父34的唯一回执保留实际末子清图凭据：" + targetMap);
-            long goldAfter = (long)fixture.Query("SELECT gold FROM characters WHERE id=$p0",peer.Id).Single()[0];
-            That(goldAfter >= goldBefore &&
-                receipts.Any(row => (long)row[0] == parent && (long)row[1] > 0) &&
-                (dialogueChild || receipts.Any(row => (long)row[0] == child && (long)row[1] == 0)) &&
-                fixture.Query("SELECT quest_id FROM character_completed_quests WHERE character_id=$p0 AND quest_id=$p1",peer.Id,parent)
-                    is [[long doneParent]] && doneParent == parent &&
-                fixture.Query("SELECT quest_id FROM character_completed_quests WHERE character_id=$p0 AND quest_id=$p1",peer.Id,child)
-                    is [[long doneChild]] && doneChild == child &&
-                fixture.Query("SELECT quest_id FROM character_active_main_quests WHERE character_id=$p0 AND quest_id IN ($p1,$p2)",peer.Id,parent,child).Length == 0,
-                "父34发放经验（PVF 无金币倍率则金币不增加），末子保持零奖励：" + parent);
-            if (parentQuest.DeclaredGoldMultiple is > 0)
-                That(goldAfter > goldBefore,"声明金币倍率的顺序父34发放金币：" + parent);
-            string completed = State();
-            peer.Send(34,QuestRequest(34,checked((ushort)parent),[255,255,1,0,255,255]));
-            peer.Expect(1,34,[0,19,0]); Drain();
-            That(State() == completed,"重复父34不再次归档或授予奖励：" + parent);
-            peer.Send(34,QuestRequest(34,checked((ushort)child),[255,255,1,0,255,255]));
-            peer.Expect(1,34,[0,19,0]); Drain();
-            That(State() == completed,"父34关闭末子后迟到子34不再次归档或发奖：" + child);
-            if (parentQuest.CompleteNpc <= 0 || dialogueChild)
-            {
-                peer.Send(42); peer.Expect(1,42,[1]); peer.Expect(0,3,[1,(byte)peer.Id,(byte)(peer.Id >> 8),0]);
-                peer.Expect(0,24); peer.Expect(0,21); peer.Expect(0,356); peer.Barrier();
+                That(State() == cleared &&
+                    fixture.Query("SELECT quest_id FROM character_completed_quests WHERE character_id=$p0 AND quest_id=$p1",peer.Id,parent).Length == 0,
+                    "叠层图没有城镇 CompleteNpc，末子归档后不能在图内提前交付父任务：" + parent);
+                if (!dialogueChild)
+                {
+                    peer.Send(33,QuestRequest(33,checked((ushort)parent),[0,0]));
+                    peer.Expect(1,33,[1,(byte)parent,(byte)(parent >> 8),0,0,0,0]); Drain();
+                    That(State() == cleared,"父33读取实际子完成后的归零状态：" + parent);
+                }
+                peer.Send(34,QuestRequest(34,checked((ushort)child),[255,255,1,0,255,255]));
+                peer.Expect(1,34,[0,19,0]); Drain();
+                That(State() == cleared,(dialogueChild ? "结算翻牌前图内子34不交付：" : "已自动归档子任务的迟到34不再次发奖：") + child);
+                if (target.Position != boss.Position)
+                {
+                    var toBoss = QuestStoryRouteTests.Path(maze.StaticTopology,target.Position,boss.Position);
+                    foreach (var next in toBoss.Skip(1)) { KillRoom(); Move(next); }
+                    That(U32(map,14) == boss.Id,"中途叠层完成后继续原Boss终点：" + boss.Id);
+                    KillRoom();
+                }
+                That(enabled == 1 && bossChecks == 1,"实际Boss死亡才许可结算：" + parent);
+                var report = DfoServer.DungeonSettlementProtocolTests.Report(peer.Id,99);
+                peer.Send(46,report); Drain();
+                string settled = State();
+                peer.Send(34,QuestRequest(34,checked((ushort)parent),[255,255,1,0,255,255]));
+                peer.Expect(1,34,[0,19,0]); Drain();
+                That(State() == settled &&
+                    fixture.Query("SELECT quest_id FROM character_completed_quests WHERE character_id=$p0 AND quest_id=$p1",peer.Id,parent).Length == 0,
+                    "Boss房没有城镇 CompleteNpc，结算中不能交付父任务：" + parent);
+                peer.Send(69); peer.Expect(1,69,[1]); peer.Send(70); peer.Expect(1,70);
+                peer.Send(71,[0,0]); peer.Expect(1,71); Drain();
+                That(fixture.Query("SELECT claimed FROM character_dungeon_card_rewards WHERE character_id=$p0",peer.Id) is [[1L]],
+                    "实际71领取原免费牌，不能将69/70展示视为已翻牌");
+                if (parentQuest.CompleteNpc <= 0 || dialogueChild && ordinary)
+                {
+                    peer.Send(33,QuestRequest(33,checked((ushort)parent),[0,0]));
+                    peer.Expect(1,33,[1,(byte)parent,(byte)(parent >> 8),0,0,0,0]); Drain();
+                    That(fixture.Query("SELECT quest_id FROM character_completed_quests WHERE character_id=$p0 AND quest_id=$p1",peer.Id,child)
+                        is [[long archivedChild]] && archivedChild == child &&
+                        fixture.Query("SELECT condition_state FROM character_active_main_quests WHERE character_id=$p0 AND quest_id=$p1",peer.Id,parent)
+                        is [[0L]],"清图对话链翻牌后父33须归档末子并归零，不被NPC的城镇分身卡住");
+                    string ready = State();
+                    peer.Send(33,QuestRequest(33,checked((ushort)parent),[0,0]));
+                    peer.Expect(1,33,[1,(byte)parent,(byte)(parent >> 8),0,0,0,0]); Drain();
+                    That(State() == ready && fixture.Snapshot("SELECT slot,acceptance_id FROM character_active_main_quests WHERE character_id=$p0 AND quest_id=$p1",peer.Id,parent) == parentAcceptance,
+                        "父33重放保持原接取身份，不重复归档或发放奖励");
+                }
+                else if (dialogueChild)
+                {
+                    That(fixture.Query("SELECT condition_state FROM character_active_main_quests WHERE character_id=$p0 AND quest_id=$p1",peer.Id,child)
+                            is [[0L]] && fixture.Snapshot("SELECT slot,acceptance_id FROM character_active_main_quests WHERE character_id=$p0 AND quest_id=$p1",peer.Id,parent) == parentAcceptance,
+                        "翻牌后直接父34使用仍活动的原末子接取，不依赖额外父33或回城：" + parent);
+                }
+                else
+                {
+                    peer.Send(33,QuestRequest(33,checked((ushort)parent),[0,0]));
+                    peer.Expect(1,33,[1,(byte)parent,(byte)(parent >> 8),0,0,0,0]); Drain();
+                    That(fixture.Query("SELECT quest_id FROM character_completed_quests WHERE character_id=$p0 AND quest_id=$p1",peer.Id,child).Length == 1,
+                        "无末清图对话的子任务已经归档，父条件就绪不代替城镇NPC交付");
+                    string flipped = State();
+                    peer.Send(34,QuestRequest(34,checked((ushort)parent),[255,255,1,0,255,255]));
+                    peer.Expect(1,34,[0,19,0]); Drain();
+                    That(State() == flipped,"翻牌后仍保留真实父交付NPC限制，不能在缺NPC的结算房归档末子或领奖");
+                    peer.Send(42); peer.Expect(1,42,[1]); peer.Expect(0,3,[1,(byte)peer.Id,(byte)(peer.Id >> 8),0]);
+                    peer.Expect(0,24); peer.Expect(0,21); peer.Expect(0,356); peer.Barrier();
+                }
+                long goldBefore = (long)fixture.Query("SELECT gold FROM characters WHERE id=$p0",peer.Id).Single()[0];
+                peer.Send(34,QuestRequest(34,checked((ushort)parent),[255,255,1,0,255,255]));
+                var finished = peer.Expect(1,34).Body;
+                That(finished.Length >= 4 && finished[0] == 1 && U16(finished,1) == parent,"按真实父交付场景完成顺序父34：" + parent);
+                Drain();
+                var receipts = fixture.Query(
+                    "SELECT quest_id,experience_amount FROM character_quest_completion_receipts WHERE character_id=$p0 ORDER BY quest_id",peer.Id);
+                if (dialogueChild && parentQuest.CompleteNpc > 0 && !ordinary)
+                    That(fixture.Query("SELECT json_extract(plan_snapshot,'$.TerminalClear.Clear.MapId') FROM character_quest_completion_receipts WHERE character_id=$p0 AND quest_id=$p1",peer.Id,parent)
+                        is [[long receiptMap]] && receiptMap == targetMap,
+                        "直接父34的唯一回执保留实际末子清图凭据：" + targetMap);
+                long goldAfter = (long)fixture.Query("SELECT gold FROM characters WHERE id=$p0",peer.Id).Single()[0];
+                That(goldAfter >= goldBefore &&
+                    receipts.Any(row => (long)row[0] == parent && (long)row[1] > 0) &&
+                    (dialogueChild || receipts.Any(row => (long)row[0] == child && (long)row[1] == 0)) &&
+                    fixture.Query("SELECT quest_id FROM character_completed_quests WHERE character_id=$p0 AND quest_id=$p1",peer.Id,parent)
+                        is [[long doneParent]] && doneParent == parent &&
+                    fixture.Query("SELECT quest_id FROM character_completed_quests WHERE character_id=$p0 AND quest_id=$p1",peer.Id,child)
+                        is [[long doneChild]] && doneChild == child &&
+                    fixture.Query("SELECT quest_id FROM character_active_main_quests WHERE character_id=$p0 AND quest_id IN ($p1,$p2)",peer.Id,parent,child).Length == 0,
+                    "父34发放经验（PVF 无金币倍率则金币不增加），末子保持零奖励：" + parent);
+                if (parentQuest.DeclaredGoldMultiple is > 0)
+                    That(goldAfter > goldBefore,"声明金币倍率的顺序父34发放金币：" + parent);
+                string completed = State();
+                peer.Send(34,QuestRequest(34,checked((ushort)parent),[255,255,1,0,255,255]));
+                peer.Expect(1,34,[0,19,0]); Drain();
+                That(State() == completed,"重复父34不再次归档或授予奖励：" + parent);
+                peer.Send(34,QuestRequest(34,checked((ushort)child),[255,255,1,0,255,255]));
+                peer.Expect(1,34,[0,19,0]); Drain();
+                That(State() == completed,"父34关闭末子后迟到子34不再次归档或发奖：" + child);
+                if (parentQuest.CompleteNpc <= 0 || dialogueChild)
+                {
+                    peer.Send(42); peer.Expect(1,42,[1]); peer.Expect(0,3,[1,(byte)peer.Id,(byte)(peer.Id >> 8),0]);
+                    peer.Expect(0,24); peer.Expect(0,21); peer.Expect(0,356); peer.Barrier();
+                }
             }
 
+            void SettleAndFlip()
+            {
+                peer.Send(46,DfoServer.DungeonSettlementProtocolTests.Report(peer.Id,99)); Drain();
+                peer.Send(69); peer.Expect(1,69,[1]); peer.Send(70); peer.Expect(1,70);
+                peer.Send(71,[0,0]); peer.Expect(1,71); Drain();
+                That(fixture.Query("SELECT claimed FROM character_dungeon_card_rewards WHERE character_id=$p0",peer.Id) is [[1L]],
+                    "solve链仍以实际71领取原实例免费牌");
+            }
+            void ReturnTown()
+            {
+                peer.Send(42); peer.Expect(1,42,[1]); peer.Expect(0,3,[1,(byte)peer.Id,(byte)(peer.Id >> 8),0]);
+                peer.Expect(0,24); peer.Expect(0,21); peer.Expect(0,356); peer.Barrier();
+            }
             void Drain() => drain(peer,packet =>
             {
+                if (packet is { Kind: 1, Opcode: 33 } && packet.Body.Length == 7 && U16(packet.Body,1) == child && U32(packet.Body,3) == 0)
+                    clearConditions++;
+                if (packet is { Kind: 0, Opcode: 574 }) activeLists++;
+                if (packet is { Kind: 0, Opcode: 356 }) completedLists++;
                 if (packet.Opcode == 31) enabled++;
                 if (packet.Opcode == 115) bossChecks++;
             });

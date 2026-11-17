@@ -273,6 +273,7 @@ internal static class MailboxTests
         public MailboxPage LoadMailbox(AccountOwners.Lease owner, ushort id, long now) => inner.LoadMailbox(owner, id, now);
         public ImmutableArray<MailboxClaim> LoadMailClaims(AccountOwners.Lease owner, ushort id, ImmutableArray<uint> ids, long now) => inner.LoadMailClaims(owner, id, ids, now);
         public void ExpireMailbox(AccountOwners.Lease owner, ushort id, long now) => inner.ExpireMailbox(owner, id, now);
+        public void RebalanceAuctionGoldMails(AccountOwners.Lease owner, Character expected, int chunkLimit, long now) => inner.RebalanceAuctionGoldMails(owner, expected, chunkLimit, now);
         public MailboxResult SendMail(AccountOwners.Lease owner, Character expected, MailboxSendPlan plan) => inner.SendMail(owner, expected, plan);
         public MailboxResult ClaimMail(AccountOwners.Lease owner, Character expected, MailboxClaimPlan plan) => inner.ClaimMail(owner, expected, plan);
         public MailboxResult ChangeMailState(AccountOwners.Lease owner, ushort id, ImmutableArray<uint> ids, ushort state, long now, bool force = false) => inner.ChangeMailState(owner, id, ids, state, now, force);

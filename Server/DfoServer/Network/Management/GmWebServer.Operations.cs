@@ -24,7 +24,7 @@ internal static partial class GmWebServer
     internal sealed record DeleteMailBody(string Account, string Name, uint[]? Ids, bool? All, bool? ReturnFirst, bool? Confirm, bool? Force = null);
     internal sealed record DirectItemBody(string Account, string Name, int ItemId, int Count, int Upgrade, int Refine, string? Amp, bool? ReturnFirst, bool? Confirm, bool? Unseal = null, int? Ability = null, bool? ClearPeriod = null, int? Expire = null, int? Quality = null);
     internal sealed record ItemEditBody(string Account, string Name, int List, int Slot, long Uid, int? Upgrade, int? Refine, string? Amp, int? Ability, int? Count, bool? ClearPeriod, bool? ReturnFirst, bool? Confirm, int? Expire = null);
-    internal sealed record DirectSetBody(string Account, string Name, int SetIndex, int Upgrade, int Refine, bool? ReturnFirst, bool? Confirm);
+    internal sealed record DirectSetBody(string Account, string Name, int SetIndex, int Upgrade, int Refine, bool? ReturnFirst, bool? Confirm, int[]? Members = null);
     internal sealed record QuickItem(int Id, string? Label, int Count, int Upgrade, int Refine);
     internal sealed record QuickItemsBody(QuickItem[]? Items, bool? Confirm);
     internal sealed record RenameBody(string Account, string Name, string NewName, bool? ReturnFirst, bool? Confirm);
@@ -35,6 +35,8 @@ internal static partial class GmWebServer
     internal sealed record VaultGoldBody(string Account, string Name, string Op, long Amount, bool? Confirm);
     internal sealed record AccountCurrencyBody(string Account, string Key, string Op, long Amount, bool? Confirm);
     internal sealed record EquipSlotsBody(string Account, string Name, int Flags, bool? ReturnFirst, bool? Confirm);
+
+    static bool ValidSetMembers(int[]? members) => members is { Length: >= 2 and <= 20 } && members.All(id => id > 0) && members.Distinct().Count() == members.Length;
 
     static void MapOperations(WebApplication app, IGmWebData data)
     {
@@ -110,8 +112,8 @@ internal static partial class GmWebServer
         app.MapPost("/api/direct/set", async (HttpContext http, DirectSetBody b) =>
         {
             if (Invalid(b.Account, b.Name, b.Confirm) is { } bad) return bad;
-            if (b.SetIndex < 0 || b.Upgrade is < 0 or > 31 || b.Refine is < 0 or > 99) return Bad("套装参数无效");
-            return await RunReturning(http, data, "direct-set", b.Account, b.Name, $"account {b.Account} set-grant {b.Name} {b.SetIndex} {b.Upgrade} {b.Refine} direct", b.ReturnFirst == true);
+            if (b.SetIndex <= 0 || b.Upgrade is < 0 or > 31 || b.Refine is < 0 or > 99 || !ValidSetMembers(b.Members)) return Bad("套装参数无效");
+            return await RunReturning(http, data, "direct-set", b.Account, b.Name, $"account {b.Account} set-grant {b.Name} {b.SetIndex} {b.Upgrade} {b.Refine} direct members:{string.Join(',', b.Members!)}", b.ReturnFirst == true);
         });
 
         app.MapPost("/api/characters/rename", async (HttpContext http, RenameBody b) =>
@@ -206,7 +208,9 @@ internal static partial class GmWebServer
                 DfoServer.Game.Raids.RaidEntryStore.Parse(stored);
                 data.WriteRaidWindows(stored);
                 data.Audit.Append(new(DateTimeOffset.Now, Operator(http), "raid-windows", "-", "更新团本每周入场时段", true, "", "", "OK"));
-                return Results.Json(JsonSerializer.Deserialize<JsonElement>(data.ReadRaidWindows()));
+                var result = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(data.ReadRaidWindows())!;
+                result["ok"] = JsonSerializer.SerializeToElement(true);
+                return Results.Json(result);
             }
             catch (InvalidDataException ex) { return Bad(ex.Message); }
             catch (Exception ex) when (ex is JsonException or KeyNotFoundException) { return Bad("时段表无效"); }

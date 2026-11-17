@@ -23,6 +23,7 @@ internal static partial class DatabaseSchemaTests
             Execute(db, $"INSERT INTO character_inventory_items(item_uid,character_id,account,item_core) VALUES(12345,1,'talisman','{core}')");
             Execute(db, "INSERT INTO character_inventory_slots(character_id,account,list_type,slot_index,item_uid) VALUES(1,'talisman',0,65,12345)");
             RemoveSkillTreeExpansionSchema(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             using var tx = db.BeginTransaction();
             SqliteMigrations.ReplaceTableConstraint(db, tx, "character_inventory_slots", afterLimit, beforeLimit);
             SqliteMigrations.Execute(db, tx, "PRAGMA user_version=89");
@@ -54,6 +55,7 @@ internal static partial class DatabaseSchemaTests
             RewindRaidLifecycle(db);
             Execute(db, "DROP TABLE character_epic_production; DROP TABLE quest_eligibility_mail_dispatches; DROP TABLE character_pvp_training_skills; DROP TABLE account_pvp_private_characters; DROP TABLE character_operation_hope_reward_receipts; DROP TABLE character_social_links; DROP TABLE account_social_links; DROP TABLE account_social_requests");
             RemoveSkillTreeExpansionSchema(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             using var tx = db.BeginTransaction();
             SqliteMigrations.ReplaceTableConstraint(db, tx, "character_inventory_slots", afterLimit,
                 "CHECK(list_type IN (0,1,2,3,7,12,38,45))");

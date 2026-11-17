@@ -15,6 +15,7 @@ internal static partial class DatabaseSchemaTests
             _ = new CharacterRepository(path);
             using (var db = Open(path))
             {
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db,"""
                     INSERT INTO characters(account,slot,name,revision,town,area,x,y,direction,gold)
                     VALUES('prey-old',0,'PreyOld',7,118,0,450,234,0,123);

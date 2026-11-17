@@ -148,7 +148,8 @@ internal sealed partial class InventoryProjection(CharacterStatComputer stats, T
         if (!plan.Before.ShopPurchases.SequenceEqual(current.Inventory.ShopPurchases))
             await town.CashShopRestrictionsAsync(context, current, CanSend, plan.Before);
         if (plan.Before.PrivilegeService != current.Inventory.PrivilegeService)
-            await PrivilegeServiceProjection.PostAsync(context, receipt);
+            await PrivilegeServiceProjection.PostAsync(context, receipt,
+                refreshActor: plan.Before.PrivilegeService.ExpiresAt != current.Inventory.PrivilegeService.ExpiresAt);
         // CMD19只转移已有实例；登记已配置时不能用本人Player重新初始化登记，否则0267BFA0会关闭UI355。
         // 完整穿戴差量安装核心/时装孔位，Actor保留克隆来源和宠物实体，1372随后更新同UID登记位置。
         bool preserveSkillSwitch = receipt.Phase is SessionPhase.Town or SessionPhase.MapSelect &&
@@ -174,7 +175,12 @@ internal sealed partial class InventoryProjection(CharacterStatComputer stats, T
         bool seriaLuckChanged = plan.Before.AccountWallet.SeriaLuck != current.Inventory.AccountWallet.SeriaLuck;
         var changedSlots = plan.ChangedSlots.Concat(plan.ChangedCurrencies.Select(ItemSlotBoundService.CurrencySlot).Where(slot => slot.HasValue)
             .Select(slot => new InventorySlot(InventoryListType.Main, slot!.Value))).Distinct().ToArray();
+        // 预设没有移动ACK，随后固定发送完整Player安装穿戴核心、孔位与染色。
+        // 正槽再先清再填会逐件卸装，Player紧接着又安装整套；只保留真正卸空的清槽。
+        bool presetPlayerEquipment = refreshEquipment && plan.Reason == "avatar_preset_select";
         var slots = changedSlots.Where(slot => (preserveSkillSwitch || acknowledgedSlots?.Contains(slot) != true) &&
+            !(presetPlayerEquipment && slot is { List: InventoryListType.Equipment, Index: >= 0 and <= 11 } &&
+                receipt.Index.Find(slot) is not null) &&
             slot != new InventorySlot(InventoryListType.Equipment, 30) && !(inPlaceCreature && slot == creatureSlot)).ToArray();
         bool reloadPersonalCargo = plan.Reason == "sort_item" && slots.Any(slot => slot.List == InventoryListType.PersonalCargo);
         bool rebuildMoveList = silentMoveList.HasValue && changedSlots.Where(slot => slot.List == silentMoveList)

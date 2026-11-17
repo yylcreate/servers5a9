@@ -33,6 +33,7 @@ internal static partial class DatabaseSchemaTests
                         "CHECK(length(second_account)>0 AND second_account<>first_account)");
                     write.Transaction.Commit();
                 }
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, "PRAGMA user_version=175");
                 if (scenario == "late-failure") Execute(db, "DROP TABLE character_completed_quests");
                 if (scenario == "unknown-shape") Execute(db, "ALTER TABLE marriage_records ADD COLUMN unknown_marriage_column INTEGER");

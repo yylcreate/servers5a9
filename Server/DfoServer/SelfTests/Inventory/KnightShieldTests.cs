@@ -139,6 +139,7 @@ internal static class KnightShieldTests
             using var db = new SqliteConnection("Data Source=" + path + ";Pooling=False");
             db.Open();
             using var command = db.CreateCommand();
+            DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(command.Connection!);
             command.CommandText = "ALTER TABLE characters DROP COLUMN knight_shield_deck; PRAGMA user_version=158";
             command.ExecuteNonQuery();
             var upgraded = new CharacterRepository(path).LoadCharacter(owner, character.Slot);

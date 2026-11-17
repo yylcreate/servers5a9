@@ -461,6 +461,7 @@ internal static class AvatarPackageTests
         PeriodDeadlinePlans(towns, resources);
         CapturedNoAbilitySelections(towns, resources, packages);
         SeaRageWeaponSelectionResources(towns, resources, packages);
+        HolyRelicAtPriestWeaponAvatarResources(towns, resources, packages);
         SimilarGiftTypeResources(towns, resources, packages);
         LegacySelections(towns, resources, packages);
     }
@@ -935,6 +936,141 @@ internal static class AvatarPackageTests
         foreach (var bad in new[] { request with { Choices = [new(avatarId, 1)] }, request with { Category = 1 } })
             That(!service.Open(character, bad, out _, now).Accepted && character.Inventory == before,
                 "#1002 伪造属性或女鬼剑分类不消耗源");
+    }
+
+    // #1262：+15荒古遗尘武器装扮礼盒(490700958)仅有圣职者分类(8,0)，女圣职者(Job=14)选择时1:1转为对应女圣职者武器装扮并保留15天期限。
+    static void HolyRelicAtPriestWeaponAvatarResources(TownCatalog towns, ItemResources resources, AvatarPackageCatalog packages)
+    {
+        const int boxId = 490700958;
+        var pairs = new (int MaleId, int FemaleId)[]
+        {
+            (108600040, 415600009),
+            (108600041, 415600010),
+            (108600042, 415600011),
+            (108600043, 415600012),
+            (108600044, 415600013)
+        };
+        var definition = packages.Get(boxId);
+        var category = definition.Categories.Single(row => row.Category == 8 && row.Subcategory == 0);
+        That(definition.Available && definition.SelectionCount == 1 &&
+            category.Rows.Select(row => row.ItemId).SequenceEqual(pairs.Select(pair => pair.MaleId)) &&
+            category.Rows.All(row => row is { Count: 1, Type: 2, ForcedAbility: null }),
+            "#1262 490700958 真实PVF仅登记8/0男圣职者5件15天武器装扮");
+
+        var now = new DateTimeOffset(2026, 11, 15, 12, 0, 0, TimeSpan.Zero);
+        int expectedExpiry = checked((int)(now.ToUnixTimeSeconds() + 15L * 86400));
+        var service = new InventoryAvatarPackageService(resources.Items, packages, resources.GoldLimits, resources.EpicPieces,
+            new() { IgnoreCashShopAbsoluteExpiration = true });
+        var sourceTemplate = resources.Items.Get(boxId);
+        var source = new InventoryItem(1000, Bag(), InventoryRewardGrantService.Create(sourceTemplate, 5, shopExpiration: true));
+        var atPriest = new Character(1, 0, "AtPriest1262", 0, towns.Room, towns.InitialReturn)
+            { Job = 14, Level = 95, Inventory = new([source]) };
+
+        foreach (var (maleId, femaleId) in pairs)
+        {
+            var maleTemplate = resources.Items.Get(maleId);
+            var femaleTemplate = resources.Items.Get(femaleId);
+            That(femaleTemplate is { Kind: ItemKind.Avatar, EquipmentSlot: 10, CloneAvatar: false, Expiration.Days: 0 } &&
+                (femaleTemplate.Jobs & (1 << 14)) != 0 && (maleTemplate.Jobs & (1 << 14)) == 0 &&
+                packages.GetAvatar(femaleId) is { RequiresAbilityChoice: false, PendingRule: null } avatar &&
+                avatar.Types.Length > 2 && avatar.Types[2].Days == 15,
+                $"#1262 女圣职者武器装扮 {femaleId} 资源与15天档位完整且男版 {maleId} 不可被Job14穿戴");
+
+            var request = new AvatarPackageOpenRequest(73, 1, 8, 0, [maleId], []);
+            var result = service.Open(atPriest, request, out var receipt, now);
+            That(result.Accepted && result.Error == 0 && receipt is { ItemId: boxId, Slot: 73 } &&
+                receipt.Rewards.Single() is { ItemId: var grantedId, Count: 1 } && grantedId == femaleId,
+                $"#1262 女圣职者选择 {maleId} 后回执实际发放 {femaleId}");
+
+            var granted = result.Plan!.After.Items.Single(item => item.Position.List == InventoryListType.Avatar);
+            That(granted.Core.ItemId == femaleId && granted.Core.Durability == 0 && granted.Core.ExpireTime == 0 &&
+                granted.ExpireTime == expectedExpiry && granted.Avatar is not null && granted.Avatar.ExpireTime == expectedExpiry &&
+                result.Plan.After.Find(Bag()) is { Core.Count: 4 },
+                $"#1262 发放 {femaleId} 保留15天期限、完整AvatarDetail且扣减1件礼盒");
+
+            var afterOpen = atPriest with { Inventory = result.Plan.After };
+            var equipGranted = InventoryMoveService.Plan(afterOpen,
+                new InventoryMoveRequest(granted.Position, femaleId, 1, new(InventoryListType.Equipment, 10), 0, 0, 0, 0, 0),
+                resources.Items, now.ToUnixTimeSeconds());
+            That(equipGranted.Accepted, $"#1262 女圣职者可正常穿戴转换后的武器装扮 {femaleId} 到槽10");
+            var maleWeapon = InventoryRewardGrantService.CreateItem(maleTemplate, new(InventoryListType.Avatar, 0),
+                InventoryRewardGrantService.Create(maleTemplate, utcNow: now));
+            var rejectMale = InventoryMoveService.Plan(atPriest with { Inventory = new([maleWeapon]) },
+                new InventoryMoveRequest(maleWeapon.Position, maleId, 1, new(InventoryListType.Equipment, 10), 0, 0, 0, 0, 0),
+                resources.Items, now.ToUnixTimeSeconds());
+            That(!rejectMale.Accepted, $"#1262 男圣职者武器装扮 {maleId} 仍不可直接被女圣职者穿戴");
+        }
+
+        // 哨兵空属性 choices=[new(maleId, 0)] 也兼容转换；一次开启2份礼盒正确发放2件且均带15天期限。
+        var sentinelResult = service.Open(atPriest, new AvatarPackageOpenRequest(73, 2, 8, 0, [108600040], [new(108600040, 0)]),
+            out var sentinelReceipt, now);
+        That(sentinelResult.Accepted && sentinelReceipt?.Rewards.Single() is { ItemId: 415600009, Count: 2 } &&
+            sentinelResult.Plan!.After.Items.Count(item => item.Position.List == InventoryListType.Avatar &&
+                item.Core.ItemId == 415600009 && item.Core.ExpireTime == 0 && item.ExpireTime == expectedExpiry &&
+                item.Avatar?.ExpireTime == expectedExpiry) == 2 &&
+            sentinelResult.Plan.After.Find(Bag()) is { Core.Count: 3 },
+            "#1262 支持哨兵属性及多份连续开启并精确扣减源数量");
+
+        // 对照：男圣职者(Job=4)与其他职业(Job=0)维持原男圣职者产物，不发生转换。
+        foreach (byte job in new byte[] { 4, 0 })
+        {
+            var control = new Character((ushort)(2 + job), 0, "Control1262_" + job, 0, towns.Room, towns.InitialReturn)
+                { Job = job, Level = 95, Inventory = new([source]) };
+            var controlResult = service.Open(control, new AvatarPackageOpenRequest(73, 1, 8, 0, [108600040], []), out var controlReceipt, now);
+            That(controlResult.Accepted && controlReceipt?.Rewards.Single() is { ItemId: 108600040, Count: 1 } &&
+                controlResult.Plan!.After.Items.Single(item => item.Position.List == InventoryListType.Avatar) is
+                    { Core: { ItemId: 108600040, ExpireTime: 0 }, ExpireTime: var controlExpiry, Avatar.ExpireTime: var detailExpiry } &&
+                    controlExpiry == expectedExpiry && detailExpiry == expectedExpiry,
+                $"#1262 职业 {job} 保持原男圣职者武器装扮 108600040 及15天期限不变");
+        }
+
+        // 拒绝路径：非法分类、非法目标ID、非法属性、伪造转换后choice及满装扮页均不消耗源。
+        var before = atPriest.Inventory;
+        foreach (var bad in new[]
+        {
+            new AvatarPackageOpenRequest(73, 1, 9, 0, [415600009], []),
+            new AvatarPackageOpenRequest(73, 1, 8, 0, [415600009], []),
+            new AvatarPackageOpenRequest(73, 1, 8, 0, [108600040, 108600041], []),
+            new AvatarPackageOpenRequest(73, 1, 8, 0, [108600040], [new(108600040, 1)]),
+            new AvatarPackageOpenRequest(73, 1, 8, 0, [108600040], [new(415600009, 0)])
+        })
+        {
+            That(!service.Open(atPriest, bad, out _, now).Accepted && atPriest.Inventory == before,
+                "#1262 非法分类、未登记ID、非法属性或伪造choice均拒绝且不消耗源");
+        }
+
+        var fillerTemplate = resources.Items.Get(415600009);
+        var fullAvatars = Enumerable.Range(0, ItemSlotBoundService.AvatarCapacity).Select(slot =>
+            InventoryRewardGrantService.CreateItem(fillerTemplate, new(InventoryListType.Avatar, (short)slot),
+                InventoryRewardGrantService.Create(fillerTemplate, utcNow: now)) with
+            {
+                Uid = slot + 10L,
+                Core = InventoryRewardGrantService.Create(fillerTemplate, utcNow: now) with { Value = slot + 10 }
+            });
+        var fullCharacter = atPriest with { Inventory = new([source, .. fullAvatars]) };
+        var fullBefore = fullCharacter.Inventory;
+        var fullResult = service.Open(fullCharacter, new AvatarPackageOpenRequest(73, 1, 8, 0, [108600040], []), out _, now);
+        That(!fullResult.Accepted && fullResult.Error == 4 && fullCharacter.Inventory == fullBefore,
+            "#1262 装扮栏满页返回容量错误4且整笔回滚不扣源");
+
+        // 未来PVF兼容退让：若490700958已原生包含女圣职者415600009分类，则不劫持8/0分类选择。
+        const string nativeFemaleBox = "[usable job]\n`[all]`\n[/usable job]\n[stackable type]\n`[booster selection]` 0\n" +
+            "[booster category num]\n1 12\n[booster selection num]\n1\n" +
+            "[booster select category]\n8 0\n[avatar]\n108600040 1 2 0\n[/avatar]\n[/booster select category]\n" +
+            "[booster select category]\n9 0\n[avatar]\n415600009 1 2 0\n[/avatar]\n[/booster select category]";
+        var futurePackages = new AvatarPackageCatalog(
+            path => path.Contains("490700958", StringComparison.Ordinal)
+                ? nativeFemaleBox
+                : "[avatar type select]\n7 0 0 700 0 0 0 15 0 0 1000 0 0 0 30 0 0 1300 0 0 0 0 0 0 2700 0 0 0\n[/avatar type select]",
+            new Dictionary<int, string> { [108600040] = "108600040.equ", [415600009] = "415600009.equ" },
+            new Dictionary<int, string> { [boxId] = "stackable/cash/chn_490700958.stk" });
+        var futureService = new InventoryAvatarPackageService(resources.Items, futurePackages, resources.GoldLimits, resources.EpicPieces,
+            new() { IgnoreCashShopAbsoluteExpiration = true });
+        var futureNative = futureService.Open(atPriest, new AvatarPackageOpenRequest(73, 1, 9, 0, [415600009], []), out var futureNativeReceipt, now);
+        var futureLegacy = futureService.Open(atPriest, new AvatarPackageOpenRequest(73, 1, 8, 0, [108600040], []), out var futureLegacyReceipt, now);
+        That(futureNative.Accepted && futureNativeReceipt?.Rewards.Single().ItemId == 415600009 &&
+            futureLegacy.Accepted && futureLegacyReceipt?.Rewards.Single().ItemId == 108600040,
+            "#1262 未来PVF补全女圣职者分类后原生9/0正常发415600009且8/0自动退让不冲突");
     }
 
     static byte GiftAbility(AvatarPackageItemDefinition avatar) =>

@@ -108,11 +108,13 @@ internal static class EpicWishTests
             Reject<InvalidOperationException>(() => repository.SaveEpicWish(owner, restored, wishes), "旧generation不能写祈愿");
             Reject<InvalidOperationException>(() => session.CanPublishEpicWish(receipt!), "旧generation不能发布祈愿");
 
+            DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(path);
             Execute("DROP TABLE character_epic_wishes; PRAGMA user_version=189");
             _ = new CharacterRepository(path);
             That(Scalar("PRAGMA user_version") is long version && version == SqliteMigrations.CurrentVersion &&
                 Scalar("SELECT count(*) FROM characters") is 3L && Scalar("SELECT count(*) FROM character_epic_wishes") is 0L,
                 "v189升级仅新增空祈愿表，保留全部角色与旧数据");
+            DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(path);
             Execute("DROP TABLE character_epic_wishes; CREATE TABLE character_epic_wishes(character_id INTEGER); PRAGMA user_version=189");
             Reject<InvalidDataException>(() => new CharacterRepository(path), "同名未知结构不能冒充有效祈愿迁移");
             That(Scalar("PRAGMA user_version") is 189L && Scalar("SELECT count(*) FROM pragma_table_info('character_epic_wishes')") is 1L,

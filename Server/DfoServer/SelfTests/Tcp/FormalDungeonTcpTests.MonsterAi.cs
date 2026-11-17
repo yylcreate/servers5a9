@@ -83,9 +83,19 @@ internal static partial class FormalDungeonTcpTests
             if (!created) { peer.Create("MonsterAiTcp"); created = true; }
             peer.Select();
             EntryTown(peer);
-            byte[]? captured = null;
-            byte[] map = Enter(peer, beforeMap: () => captured = peer.Expect(0, 32752).Body);
+            byte[]? captured = null, support = null;
+            byte[] map = Enter(peer, beforeMap: () =>
+            {
+                support = peer.Expect(0, 32756).Body;
+                captured = peer.Expect(0, 32752).Body;
+            });
             body = captured!;
+            That(support is { Length: 32 } && U32(support) == 0x31545053 && U32(support, 4) != 0 &&
+                support.AsSpan(4, 18).SequenceEqual(body.AsSpan(4, 18)) &&
+                U32(support, 8) == 3 && U32(support, 12) == U32(map, 14) && U32(support, 16) == U32(map, 3) &&
+                support[20] == map[0] && support[21] == map[1] && support[22] == 0 && support[23] == 1 &&
+                U16(support, 24) == peer.Id && support[26] == 0 && support.Skip(27).All(value => value == 0),
+                "单人怪物AI先精确接收空SPT1名册，再接收同serial与完整场景身份的MAI，之后才读原生29");
             return map;
         }
         void Write(string json) => File.WriteAllText(path, json);

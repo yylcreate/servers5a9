@@ -20,7 +20,7 @@ internal sealed class MailboxProjection(MailboxService service, OnlineSessionDir
         bool skipped = false;
         bool CanSend()
         {
-            bool current = (canSend?.Invoke() ?? true) && context.Session.CanPublishMailbox(receipt, initializing);
+            bool current = (canSend?.Invoke() ?? true) && context.Session.CanPublishMailbox(receipt, initializing, requireSnapshot: true);
             skipped |= !current;
             return current;
         }

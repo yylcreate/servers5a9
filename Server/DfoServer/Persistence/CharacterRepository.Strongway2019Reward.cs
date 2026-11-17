@@ -105,11 +105,9 @@ internal sealed partial class CharacterRepository : IStrongway2019RewardStore
             return new Strongway2019RewardCommit(0, false, false);
         }
         string instance = identity.InstanceId.ToString("N");
-        var delivery = new MailboxDelivery($"strongway2019:{owner.Account}:{(int)bucket}:{instance}", recipient,
-            "强者之路", "通关奖励，请领取附件。", 0, [plan.Item], plan.Created);
-        var (error, mail) = DeliverMailInTransaction(db, tx, delivery);
-        if (error != MailboxError.None || mail == 0)
-            throw new InvalidOperationException("首期通关奖励邮件投递失败: " + error);
+        var granted = GrantClearRewardInTransaction(db, tx, owner, plan.Expected.Id, [plan.Item],
+            $"strongway2019:{owner.Account}:{(int)bucket}:{instance}", "强者之路", plan.Created);
+        uint mail = granted.MailId;
         using var command = db.CreateCommand();
         command.Transaction = tx;
         command.CommandText = """
@@ -132,7 +130,7 @@ internal sealed partial class CharacterRepository : IStrongway2019RewardStore
         command.Parameters.AddWithValue("$mail", mail);
         command.ExecuteNonQuery();
         tx.Commit();
-        return new Strongway2019RewardCommit(mail, false, true);
+        return new Strongway2019RewardCommit(mail, false, true) { Delivery = granted };
     });
 
     static Strongway2019RewardState ReadStrongway2019RewardState(SqliteConnection db, SqliteTransaction tx,

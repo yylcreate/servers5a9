@@ -24,7 +24,10 @@ internal sealed record ImperialArenaChallenge(ImperialArenaPeriod Period, Guid I
 internal sealed record ImperialArenaChallengeClaim(Character Character, long Generation, long Epoch,
     ImperialArenaChallenge Challenge, InventoryItem Item, long Created);
 internal sealed record ImperialArenaChallengePreparation(Character Character, long Generation, long Epoch, ImperialArenaChallenge Challenge);
-internal sealed record ImperialArenaChallengeCommit(ImperialArenaChallengeClaim Claim, uint MailId, bool Duplicate);
+internal sealed record ImperialArenaChallengeCommit(ImperialArenaChallengeClaim Claim, uint MailId, bool Duplicate)
+{
+    public DfoServer.Game.Inventory.Models.ClearRewardDelivery? Delivery { get; init; }
+}
 
 internal interface IImperialArenaChallengeStore
 {

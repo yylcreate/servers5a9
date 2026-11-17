@@ -32,7 +32,7 @@ internal static partial class PartyDungeonTcpTests
         }
         string before=fixture.Snapshot();
         alpha.Send(16,Coop.Selection(5102,0,2));
-        That(group.All()[0].Any(p=>p is {Kind:1,Opcode:16,Body:[0,9,0,0]}) && fixture.Snapshot()==before,
+        That(group.All()[0].Any(p=>p is {Kind:1,Opcode:16,Body:[0,9,0,1]}) && fixture.Snapshot()==before,
             "TCP队长已解锁而队员未解锁，整队原拒绝响应且资产/进度不变");
         foreach(int monster in resources.ItemResources.DungeonSpecialDrops.OrdinaryLukeCards.Keys)
             fixture.Sql("INSERT INTO character_luke_normal_drop_claims VALUES($p0,$p1,$p2,$p3,$p4,$p5)",

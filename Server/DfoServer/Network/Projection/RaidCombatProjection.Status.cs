@@ -27,8 +27,8 @@ internal static partial class RaidCombatProjection
     internal static void PostAntonSceneSymbols(GameConnectionContext context, AntonRaidBattle battle,
         AntonRaidBattleView view, Func<bool> current)
     {
-        // 地图安装后只恢复状态，不能重播影片、字幕或阶段执行事件。
-        var symbols = battle.SymbolSnapshot(view).Where(row => row.Id is >= 3 and <= 12 or >= 50 and <= 63 or 110 or 111 or 126 or 127 or >= 20000 and <= 20003).ToArray();
+        // 地图安装后只恢复状态，不能重播孵化召唤(3~6/9~12)、影片(121~125/128)或阶段执行事件。
+        var symbols = battle.SymbolSnapshot(view).Where(row => row.Id is 7 or 8 or >= 50 and <= 63 or 110 or 111 or 126 or 127 or >= 20000 and <= 20003).ToArray();
         context.Sender.Post(0, (ushort)NotiPacketType.RAID_SET_SYMBOL, RaidCombatPackets.Symbols(symbols),
             "anton_scene_symbols", () => current() && battle.IsCurrent(view));
     }

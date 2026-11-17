@@ -79,6 +79,7 @@ internal sealed class ServerEventService(IServerEventStore store, TimeProvider? 
     public const ushort GuildHongbaoId = 2378;
     public const ushort JonathanVisibilityId = 2395;
     public const ushort WeeklyDungeonVisibilityId = 2514;
+    public const ushort PumpkinballAmplifierId = PumpkinballAmplifierPolicy.EventId;
     public static bool DefaultActive(ushort id) => IsRegistered(id);
     long promotionRevision;
     public long PromotionRevision => Interlocked.Read(ref promotionRevision);

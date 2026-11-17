@@ -18,7 +18,7 @@ internal sealed partial class GameSession
     void CompleteCurrentImperialArena()
     {
         if (formalDungeon?.ImperialArenaEntry is { } entry)
-            entry.Store.CompleteImperialArenaRuns(owner, formalDungeon.Run.Snapshot.Identity.InstanceId);
+            CompleteImperialArenaRewards(entry.Store, formalDungeon.Run.Snapshot.Identity.InstanceId);
     }
 
     ImperialArenaPublishedPair? imperialArenaPair;

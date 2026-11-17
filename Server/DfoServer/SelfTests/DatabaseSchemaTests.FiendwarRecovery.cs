@@ -13,6 +13,7 @@ internal static partial class DatabaseSchemaTests
             _ = new CharacterRepository(path);
             using (var db = Open(path))
             {
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, """
                     DROP TABLE character_fiendwar_recovery;
                     INSERT INTO characters(account,slot,name,revision,town,area,x,y,direction,gold)

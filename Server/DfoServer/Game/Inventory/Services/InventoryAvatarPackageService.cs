@@ -26,7 +26,26 @@ internal sealed class InventoryAvatarPackageService(ItemCatalog items, AvatarPac
             !TrySelect(definition, category, request.ItemIds, out var rows, out var equipmentRows, out var materialRows,
                 out var creatureRows, out var stackableRows))
             return RejectOpen("avatar_package_selection");
-        return Grant(character, source, request.Count, rows, request.Choices, false, shopExpiration, ignoreUsablePeriod,
+        var (resolvedRows, resolvedChoices) = ResolveCompatibleSelection(character, source.Core.ItemId, definition, category,
+            rows, request.Choices);
+        // 本批固定整套分类的原生窗口可不发送属性选择段；只采用PVF逐行声明且实际合法的默认值。
+        // 明确发送的属性仍由Grant逐项校验，不覆盖玩家选择，也不猜第一个选项。
+        if (source.Core.ItemId is >= 491000001 and <= 491000428 && definition.SelectionCount == 0 &&
+            resolvedChoices.Length == 0)
+        {
+            var defaults = new List<AvatarPackageChoice>(resolvedRows.Length);
+            foreach (var row in resolvedRows)
+            {
+                var avatar = packages.GetAvatar(row.ItemId);
+                if (!avatar.RequiresAbilityChoice) continue;
+                int ability = row.ForcedAbility ?? row.DefaultAbility;
+                if (ability is < 0 or > byte.MaxValue || !avatar.Abilities.Contains((byte)ability))
+                    return RejectOpen("avatar_package_default_ability");
+                defaults.Add(new(row.ItemId, (byte)ability));
+            }
+            resolvedChoices = defaults.ToArray();
+        }
+        return Grant(character, source, request.Count, resolvedRows, resolvedChoices, false, shopExpiration, ignoreUsablePeriod,
             out receipt, now, equipmentRows, materialRows, creatureRows, stackableRows);
     }
 
@@ -489,4 +508,33 @@ internal sealed class InventoryAvatarPackageService(ItemCatalog items, AvatarPac
         type = null!;
         return false;
     }
+
+    // #1262：490700958在PVF中只登记了男圣职者分类(8,0)，女圣职者(Job=14)选择该分类时在服务端1:1转为对应女圣职者武器装扮，保留15天期限。
+    // 若未来PVF已原生补全女圣职者武器装扮415600009-415600013分类，自动退出此兼容分支。
+    static (AvatarPackageRow[] Rows, AvatarPackageChoice[] Choices) ResolveCompatibleSelection(
+        Character character, int sourceItemId, AvatarPackageDefinition definition, AvatarPackageCategory category,
+        AvatarPackageRow[] rows, AvatarPackageChoice[] choices)
+    {
+        if (sourceItemId != 490700958 || character.Job != 14 || category is not { Category: 8, Subcategory: 0 })
+            return (rows, choices);
+        if (definition.Categories.Any(existing => existing.Rows.Any(row => row.ItemId is >= 415600009 and <= 415600013)))
+            return (rows, choices);
+        if (choices.Any(choice => rows.All(row => row.ItemId != choice.ItemId)))
+            return (rows, choices);
+        var mappedRows = rows.Select(row => row with { ItemId = MapHolyRelicWeaponAvatarForAtPriest(row.ItemId) }).ToArray();
+        var mappedChoices = choices.Length == 0
+            ? choices
+            : choices.Select(choice => choice with { ItemId = MapHolyRelicWeaponAvatarForAtPriest(choice.ItemId) }).ToArray();
+        return (mappedRows, mappedChoices);
+    }
+
+    static int MapHolyRelicWeaponAvatarForAtPriest(int itemId) => itemId switch
+    {
+        108600040 => 415600009,
+        108600041 => 415600010,
+        108600042 => 415600011,
+        108600043 => 415600012,
+        108600044 => 415600013,
+        _ => itemId
+    };
 }

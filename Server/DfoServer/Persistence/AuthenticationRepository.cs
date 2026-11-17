@@ -52,6 +52,30 @@ public sealed class AuthenticationRepository(string path) : IAccountCredentialSt
         return changed;
     }
 
+    internal bool TryUpdate(string accountId, long expectedRevision, PasswordCredential? password, bool? disabled)
+    {
+        if ((password is null) == (disabled is null)) throw new ArgumentException("账号操作必须明确修改密码或状态之一");
+        using var db = database.Open();
+        using var write = db.BeginWrite("AuthenticationRepository.TryUpdate");
+        using var cmd = db.CreateCommand();
+        cmd.Transaction = write.Transaction;
+        cmd.CommandText = password is not null
+            ? "UPDATE accounts SET salt=$salt,password_hash=$hash,iterations=$iterations,revision=revision+1 WHERE account_id=$account AND revision=$revision"
+            : "UPDATE accounts SET disabled=$disabled,revision=revision+1 WHERE account_id=$account AND revision=$revision";
+        cmd.Parameters.AddWithValue("$account", accountId);
+        cmd.Parameters.AddWithValue("$revision", expectedRevision);
+        if (password is not null)
+        {
+            cmd.Parameters.AddWithValue("$salt", password.Salt.ToArray());
+            cmd.Parameters.AddWithValue("$hash", password.Hash.ToArray());
+            cmd.Parameters.AddWithValue("$iterations", password.Iterations);
+        }
+        else cmd.Parameters.AddWithValue("$disabled", disabled == true ? 1 : 0);
+        bool changed = cmd.ExecuteNonQuery() == 1;
+        write.Transaction.Commit();
+        return changed;
+    }
+
     public bool ChangePassword(string accountId, PasswordCredential password)
     {
         using var db = database.Open();

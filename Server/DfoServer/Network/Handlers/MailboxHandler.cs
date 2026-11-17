@@ -28,7 +28,7 @@ internal sealed class MailboxHandler(MailboxService service, MailboxProjection p
             return CommandResult.Handled;
         }
         var page = context.Session.OpenMailbox(service);
-        await context.Reply(CmdPacketType.MAILBOX_OPEN, MailboxPackets.Open(page.Page), "mailbox_open", () => context.Session.CanPublishMailbox(page.Receipt));
+        await context.Reply(CmdPacketType.MAILBOX_OPEN, MailboxPackets.Open(page.Page), "mailbox_open", () => context.Session.CanPublishMailbox(page.Receipt, requireSnapshot: true));
         await projection.ListAsync(context, page.Page, page.Receipt);
         return CommandResult.Handled;
     }
@@ -64,6 +64,7 @@ internal sealed class MailboxHandler(MailboxService service, MailboxProjection p
                 await BattlePassMissionProjection.RefreshAsync(context, DateTimeOffset.UtcNow);
         }
         // ACK95由原生消费者更新当前邮件的附件及逐项错误；清空式97会使打开的窗口失去原对象。
+        projection.Arrived(result);
         return CommandResult.Handled;
     }
     async Task<CommandResult> State(GameConnectionContext context, Packet packet)

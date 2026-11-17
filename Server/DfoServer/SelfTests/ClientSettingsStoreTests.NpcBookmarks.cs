@@ -50,6 +50,7 @@ internal static partial class ClientSettingsStoreTests
         var options = Pattern(ClientSettingsService.GameOptionLength, 23);
         f.Service.SaveGameOptions(f.Owner, options);
         string assets = f.Assets(), settings = f.ExistingSettings();
+        DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(f.Path);
         f.Execute("DROP TABLE character_npc_bookmarks; PRAGMA user_version=200");
         var upgraded = new ClientSettingsRepository(f.Path);
         Check(f.Query("PRAGMA user_version") is long version && version == SqliteMigrations.CurrentVersion &&
@@ -58,6 +59,7 @@ internal static partial class ClientSettingsStoreTests
         Check(upgraded.SaveNpcBookmarks(f.Owner, f.First.Id, [17,0,0,0]) &&
             new ClientSettingsRepository(f.Path).Load(f.Owner, f.First.Id).NpcBookmarks.SequenceEqual(new byte[] {17,0,0,0}),
             "升级后可保存收藏并重开恢复");
+        DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(f.Path);
         f.Execute("DROP TABLE character_npc_bookmarks; CREATE TABLE character_npc_bookmarks(collision INTEGER); PRAGMA user_version=200");
         Reject<SqliteException>(() => new ClientSettingsRepository(f.Path), "201缺少必需列的收藏结构拒绝");
         Check(f.Query("PRAGMA user_version") is 200L && f.Assets() == assets && f.ExistingSettings() == settings,

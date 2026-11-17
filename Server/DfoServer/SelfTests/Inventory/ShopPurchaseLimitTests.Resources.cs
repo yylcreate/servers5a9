@@ -131,6 +131,7 @@ internal static partial class ShopPurchaseLimitTests
         {
             db.Open();
             using var command = db.CreateCommand();
+            DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(command.Connection!);
             command.CommandText = "DROP TABLE item_purchase_counts; INSERT INTO shop_purchase_counts VALUES('legacy',0,626,1001,0,0,2); PRAGMA user_version=166;";
             command.ExecuteNonQuery();
         }
