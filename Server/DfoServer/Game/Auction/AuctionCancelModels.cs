@@ -100,7 +100,12 @@ internal sealed record AuctionCancelPlan(
     long ExpiresAtUnix,
     InventoryPlan Inventory,
     ImmutableArray<byte> SourceItemEntry,
-    AuctionCustodyMail Mail);
+    AuctionCustodyMail Mail)
+{
+    public AuctionCustodySource CustodySource { get; init; }
+    public AuctionPriceCurrency PriceCurrency { get; init; }
+    public int SourceDepositGold { get; init; }
+}
 
 /// <summary>规划结果：失败也返回同一种类型（`Error` 非 None、`Options` 为 null），并带上进日志的原因。</summary>
 internal sealed record AuctionCancelDecision(AuctionCancelError Error, AuctionCancelPlan? Options, string? Detail = null)

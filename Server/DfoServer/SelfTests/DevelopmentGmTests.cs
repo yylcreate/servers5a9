@@ -90,6 +90,7 @@ internal static class DevelopmentGmTests
         var learning = global::DfoServer.Testing.SelfTestCatalogs.SkillLearning(pvf);
         var progress = new CharacterProgressReset(characters, learning, global::DfoServer.Testing.SelfTestCatalogs.Growth(pvf, learning));
         int checks = Count;
+        AuctionGoldConsignTests.RunGoldCapGmRegression(progress);
 
         void Reject(Action action, string name)
         {

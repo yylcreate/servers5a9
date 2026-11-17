@@ -41,6 +41,11 @@ internal static class GrowthCubeContractTcpTests
         {
             peer.Select();
             That(Contracts().Count==0,"上号不扫描或消费遗留背包契约");
+            That(peer.PremiumServices.Count == 0 && peer.PremiumInfo.SequenceEqual(new byte[] { 0 }) &&
+                peer.DevilService0.AsSpan(3).IndexOfAnyExcept((byte)0) == -1,
+                "无任何资格首次登录不发送56/58零期限条目，魔王owner保持空，不触发37/38横幅");
+            peer.Send(7); peer.Expect(1, 7, [1]); peer.Expect(0, 2); peer.Select();
+            That(peer.PremiumServices.Count == 0, "同连接重新选角也不补造魔王或成长资格");
             peer.Send(535,[1,4]);peer.Expect(1,535,[0,1,0]);peer.Barrier();
             That(fixture.Query("SELECT * FROM cube_premium").Length==0,"未开通契约不能写选择或假装生效");
             var mileage = MileageBefore(fixture, ExpectedCashMileage(growth));

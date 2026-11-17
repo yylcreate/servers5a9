@@ -11,6 +11,7 @@ internal static class TownPresenceTcpTests
 {
     public static async Task RunAsync(ServerOptions source, string root, TcpTestResources resources)
     {
+        await TownPresenceConcurrencyTests.RaidScopesAsync();
         await using var fixture = new TcpTestFixture(source, Path.Combine(root, "presence"), gm: true, resources: resources);
         await fixture.StartAsync();
         That((await fixture.CliAsync(null, "--gm", "pc-room", "on")) == "OK {\"premiumPcRoom\":true}",

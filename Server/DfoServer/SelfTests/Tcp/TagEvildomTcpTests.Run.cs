@@ -75,16 +75,15 @@ internal static partial class TagEvildomTcpTests
         int port = ChannelTcpTests.Endpoints(fixture)[46];
         byte[] finalReport = [];
         (uint Id, uint Count)[] shown = [];
-        uint deliveredMail = 0;
+
         long initialMailCount = 0;
         using (var peer = Open(fixture, gamePort: port, channelNumber: 46))
         {
             peer.Select(room: false, tagEvildom: [1677, 1678, 1393, 1394]);
             Bytes(peer.TagEvildomInfo[0].Body, Teams(0, 1), "两名合格角色首次入城即提交编队，进图按钮所需1393已发出");
             VerifyDirectEntry(peer);
-            // 保留正常任务邀请邮件；本次通关只允许在已存在邮箱上新增一封，不把其它业务邮件算成重复奖励。
+            // 保留正常任务邀请邮件；本次通关不得增加正常奖励邮件，不把其它业务邮件算成重复奖励。
             initialMailCount = (long)fixture.Query("SELECT count(*) FROM mailbox_messages")[0][0]!;
-            string economy = Economy(fixture);
             peer.Send(16, Selection(9608)); peer.Expect(1,16,[0,9,0,0]); peer.Barrier();
             That(fixture.Query("SELECT count(*) FROM account_tag_evildom_runs") is [[0L]], "只有真实双角色仍不能绕过专用15许可直发16");
             // 实机2026-10-28 10:41 的25B16末位u32为0xFFFFFFFF；照客户端原样回放，不能只测全0变体。
@@ -122,19 +121,18 @@ internal static partial class TagEvildomTcpTests
                 "1679只在真实五房终点提交后展示，使用首加载到末Boss的125秒单调耗时");
             shown = Enumerable.Range(0, checked((int)U32(result, 80))).Select(index => (U32(result, index * 8), U32(result, index * 8 + 4))).ToArray();
             peer.Expect(0, 31, []);
-            var counts = peer.Expect(0, 1678).Body; peer.Expect(0, 99); peer.Barrier();
+            var counts = peer.Expect(0, 1678).Body; peer.Expect(0, 14); peer.Barrier();
             That(U32(counts, 0) == 1 && counts.AsSpan(16, 10).SequenceEqual(new byte[] { 2,0,0,0,0,2,1,0,0,0 }),
                 "周使用一次、两名真实原名册角色同时保护");
             That(fixture.Query("SELECT first,second,mail_id FROM account_tag_evildom_runs WHERE clearance_receipt IS NOT NULL") is
-                [[long primary, long standby, long mail]] && primary == first.Id && standby == second.Id && mail > 0 &&
-                fixture.Query("SELECT recipient_id FROM mailbox_messages WHERE mail_id=$p0", mail) is [[long recipient]] && recipient == first.Id &&
-                fixture.Query("SELECT count(*) FROM mailbox_messages") is [[long totalMail]] && totalMail == initialMailCount + 1,
-                "活动槽1胜利仍只寄给登录队员1，一封邮件与两角色clear同事务");
-            deliveredMail = checked((uint)(long)fixture.Query("SELECT mail_id FROM account_tag_evildom_runs WHERE clearance_receipt IS NOT NULL")[0][0]!);
+                [[long primary, long standby, long mail]] && primary == first.Id && standby == second.Id && mail == 0 &&
+                fixture.Query("SELECT count(*) FROM mailbox_messages") is [[long totalMail]] && totalMail == initialMailCount,
+                "活动槽1胜利仍只发给登录队员1，完整入包奖励与两角色clear同事务");
             string committed = RewardState(fixture);
-            peer.Send(39, finalReport); peer.Expect(0, 1678); peer.Expect(0, 99); peer.Barrier();
-            That(RewardState(fixture) == committed && Economy(fixture) == economy,
-                "重复终点不重抽、不重发1679、不增邮件/次数/普通经验；回放counts/alarm允许幂等");
+            string committedEconomy = Economy(fixture);
+            peer.Send(39, finalReport); peer.Expect(0, 1678); peer.Expect(0, 14); peer.Barrier();
+            That(RewardState(fixture) == committed && Economy(fixture) == committedEconomy,
+                "重复终点不重抽、不重发1679，不增物品、邮件、次数或普通经验；计数及相同库存投影允许幂等重放");
             peer.Send(46, new byte[4]); peer.Barrier();
             That(RewardState(fixture) == committed, "TAG结算不能借普通翻牌产生第二份资产");
             clock.Advance(DateTimeOffset.Parse("2026-10-28T05:40:00+08:00") - clock.GetUtcNow());
@@ -152,24 +150,15 @@ internal static partial class TagEvildomTcpTests
         using (var peer = Open(fixture, gamePort: port, channelNumber: 46))
         {
             peer.Select(room: false, tagEvildom: [1677,1678,1393,1394]);
-            That(fixture.Query("SELECT count(*) FROM mailbox_messages") is [[long totalMail]] && totalMail == initialMailCount + 1 &&
+            That(fixture.Query("SELECT count(*) FROM mailbox_messages") is [[long totalMail]] && totalMail == initialMailCount &&
                 fixture.Query("SELECT count(*) FROM account_tag_evildom_clearances") is [[1L]],
-                "真实重连仅恢复持久邮件/保护，不把遗留admitted或旧终点当新通关");
-            var inbox = MailboxTcpTests.ReadList(peer.Mailbox.Single());
-            var grants = inbox.Summaries.Where(row => row.MailId == deliveredMail).ToArray();
-            That(grants.Select(row => ((uint)row.ItemId, U32(row.Core, 6))).SequenceEqual(shown),
-                "真实邮箱各附件完整核心与1679展示同源，结算定义卡不成为可领取物品");
-            peer.Send(95, Build(w => { w.Write(1); w.Write(deliveredMail); }));
-            peer.Expect(1, 95, Build(w => { w.Write((byte)1); w.Write(grants.Length);
-                foreach (var grant in grants) { w.Write(grant.MailId); w.Write(grant.ClaimId); w.Write(0); } }));
-            peer.Expect(0, 14); peer.Barrier();
+                "真实重连仅恢复持久背包及保护，不把遗留admitted或旧终点当新通关");
             foreach (var item in shown)
                 That(fixture.Query("SELECT sum(json_extract(i.item_core,'$.Value')) FROM character_inventory_items i " +
                     "JOIN character_inventory_slots s ON s.item_uid=i.item_uid WHERE s.character_id=$p0 AND json_extract(i.item_core,'$.ItemId')=$p1",
-                    first.Id, item.Id) is [[long count]] && count == item.Count, "通关奖励经真实邮件领取进入队首背包且数量准确");
-            string claimed = RewardState(fixture);
-            peer.Send(95, Build(w => { w.Write(1); w.Write(deliveredMail); })); peer.Expect(1, 95, [0,21,0]); peer.Barrier();
-            That(RewardState(fixture) == claimed, "重复领取原通关邮件不会再发物品，也不清除两角色通关额度");
+                    first.Id, item.Id) is [[long count]] && count == item.Count, "通关奖励直接进入队首背包且数量准确");
+            That(shown.All(item => fixture.Query("SELECT count(*) FROM mailbox_attachments a JOIN character_inventory_items i USING(item_uid) WHERE json_extract(i.item_core,'$.ItemId')=$p0", item.Id) is [[0L]]),
+                "奖励直接入队首背包，邮箱没有第二份可领取附件");
         }
     }
 }

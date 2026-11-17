@@ -121,6 +121,7 @@ internal static class Strongway2019StatisticsTests
     {
         using var f = new Fixture();
         string before = JsonSerializer.Serialize(f.Repository.LoadCharacter(f.Owner, f.First.Slot));
+        DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(f.Path);
         f.Sql("DROP TABLE character_strongway2019_statistics; PRAGMA user_version=177");
         var upgraded = new CharacterRepository(f.Path);
         That(f.Scalar("SELECT count(*) FROM character_strongway2019_statistics") is 0L &&

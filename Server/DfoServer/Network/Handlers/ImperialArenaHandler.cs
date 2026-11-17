@@ -30,11 +30,11 @@ internal sealed class ImperialArenaHandler(ImperialArenaProjection projection, S
             await context.Reply(CmdPacketType.TAG_TOURNAMENT_REQUEST_TIME_ATTACK_REWARD, [0, 19, 0], "imperial_arena_challenge_rejected");
         else
         {
-            bool Guard() => context.Session.CanPublishImperialArenaChallenge(commit.Claim);
+            bool Guard() => context.Session.CanPublishImperialArenaChallenge(commit);
             await context.Reply(CmdPacketType.TAG_TOURNAMENT_REQUEST_TIME_ATTACK_REWARD, [1], "imperial_arena_challenge_committed", Guard);
             await context.Notify(NotiPacketType.TAG_TOURNAMENT_HARD_MODE_INFO, ImperialArenaPackets.Challenge(projection.ReadChallenge(context)),
                 "imperial_arena_challenge_claimed", Guard);
-            await context.Notify(NotiPacketType.MAILBOX_ALARM, MailboxPackets.Alarm(), "imperial_arena_challenge_mail", Guard);
+            await ClearRewardProjection.PublishAsync(context, commit.Delivery, Guard);
             log.Write("imperial_arena_challenge_committed", new { Connection = context.Id, commit.MailId, commit.Duplicate, commit.Claim.Challenge.Period.Week });
         }
         return CommandResult.Handled;

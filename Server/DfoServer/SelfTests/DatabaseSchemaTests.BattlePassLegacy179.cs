@@ -82,6 +82,7 @@ internal static partial class DatabaseSchemaTests
                         if (!preview) RewindQuestTargetTypes(db);
                     }
                     SeedLegacyBattlePass(db, stage, hasPrivilege);
+                    RemoveEmptyAuctionGoldFixtureSchema(db);
                     Execute(db, $"PRAGMA user_version={version}");
                     Check(Query(db, "SELECT count(*) FROM pragma_table_info('character_teleport_cooldowns') WHERE name='privilege_until'") is long privilegeCount &&
                         privilegeCount == (hasPrivilege ? 1 : 0) &&
@@ -157,8 +158,9 @@ internal static partial class DatabaseSchemaTests
                         Check(Rows(db, original.Table, original.Columns) == original.Rows, $"旧战令{version}完整保留{original.Table}所有既存字段行");
                         if ((preview || original.Table != "character_quest_completion_receipts") &&
                             (hasPrivilege || original.Table != "character_teleport_cooldowns"))
-                            Check(Query(db, "SELECT sql FROM sqlite_schema WHERE type='table' AND name='" + original.Table + "'") is string actual && actual == original.Sql,
-                                $"旧战令{version}保留{original.Table}原始DDL");
+                            Check(Query(db, "SELECT sql FROM sqlite_schema WHERE type='table' AND name='" + original.Table + "'") is string actual &&
+                                actual == LegacyBattlePassExpectedDdl(original.Table, original.Sql),
+                                $"旧战令{version}保留{original.Table}原始DDL，拍卖表只追加v213两列");
                     }
                     Check(Query(db, "PRAGMA user_version") is long current && current == SqliteMigrations.CurrentVersion &&
                         Query(db, "SELECT count(*) FROM pragma_table_info('character_teleport_cooldowns') WHERE name='privilege_until' AND upper(type)='INTEGER' AND \"notnull\"=1 AND dflt_value='0'") is 1L &&
@@ -194,6 +196,7 @@ internal static partial class DatabaseSchemaTests
                         for (int index = passTables.Length - 1; index >= count; index--)
                             Execute(db, "DROP TABLE " + passTables[index]);
                         SeedLegacyBattlePass(db, stage, hasPrivilege: true);
+                        RemoveEmptyAuctionGoldFixtureSchema(db);
                         Execute(db, $"PRAGMA user_version={version}");
                     }
                     (string Table, string[] Columns, string Rows)[] originals;
@@ -227,6 +230,7 @@ internal static partial class DatabaseSchemaTests
                                 "正式185夹具只移除空的未来战令表：" + table);
                             Execute(db, "DROP TABLE " + table);
                         }
+                        RemoveEmptyAuctionGoldFixtureSchema(db);
                         Execute(db, """
                             INSERT INTO accounts(account_id,salt,password_hash,iterations) VALUES('official-pass',x'01',x'02',1);
                             INSERT INTO characters(id,account,slot,name,revision,town,area,x,y,direction,gold)
@@ -248,8 +252,9 @@ internal static partial class DatabaseSchemaTests
                     {
                         foreach (var original in originals)
                             Check(Rows(db, original.Table, original.Columns) == original.Rows &&
-                                Query(db, "SELECT sql FROM sqlite_schema WHERE type='table' AND name='" + original.Table + "'") is string sql && sql == original.Sql,
-                                "正式185保留原结构和事实：" + original.Table);
+                                Query(db, "SELECT sql FROM sqlite_schema WHERE type='table' AND name='" + original.Table + "'") is string sql &&
+                                sql == LegacyBattlePassExpectedDdl(original.Table, original.Sql),
+                                "正式185保留原结构和事实，拍卖表只追加v213两列：" + original.Table);
                         Check(Query(db, "PRAGMA user_version") is long current && current == SqliteMigrations.CurrentVersion &&
                             passTables.All(table => TableNames(db).Contains(table)) &&
                             Query(db, "PRAGMA integrity_check") is "ok" && Query(db, "SELECT count(*) FROM pragma_foreign_key_check") is 0L,
@@ -262,6 +267,15 @@ internal static partial class DatabaseSchemaTests
             }
         }
         finally { TestFiles.DeleteDirectory(root, recursive: true); }
+    }
+
+    static string LegacyBattlePassExpectedDdl(string table, string original)
+    {
+        if (table != "auction_listings") return original;
+        // SQLite追加列保留原始SQL，只在表定义末括号前插入已发布v213的两列及其完整约束。
+        return original.Insert(original.LastIndexOf(')'),
+            ", custody_source INTEGER NOT NULL DEFAULT 0 CHECK(custody_source IN (0,1))" +
+            ", price_currency INTEGER NOT NULL DEFAULT 0 CHECK(price_currency=custody_source)");
     }
 
     static void SeedLegacyBattlePass(SqliteConnection db, int version, bool hasPrivilege)

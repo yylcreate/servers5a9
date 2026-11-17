@@ -113,6 +113,7 @@ internal static class RaidProjection
             if (!Guard()) return false;
             // 清场先入队，其后的实际提交帧不因同次迁移递增发送epoch而丢弃。
             if (moved) town.QueueRaidDeparture(context, character, Guard);
+            else town.RefreshRaidScope(context, recipient);
             return true;
         });
         if (!ready) return;
@@ -140,7 +141,11 @@ internal static class RaidProjection
         if (party.Type == 2 && receipt.Battle is { } fiendwarInitial && recipient.Session.CurrentRaidBattle(recipient) is { } fiendwarBattle)
         {
             context.Sender.Post(0, (ushort)NotiPacketType.START_FIEND_WAR, [], "fiendwar_started", Guard,
-                () => context.FiendwarTimers = context.FiendwarTimers.Clear());
+                () =>
+                {
+                    context.FiendwarTimers = context.FiendwarTimers.Clear();
+                    context.ResetFiendwarFacilityDisplay();
+                });
             RaidCombatProjection.PostFiendwarSnapshot(context, fiendwarBattle, fiendwarInitial,
                 () => Guard() && recipient.Session.CanPublishRaidBattle(recipient, fiendwarInitial));
         }
@@ -165,6 +170,10 @@ internal static class RaidProjection
 
     public static void Notice(GameConnectionContext context, RaidChange change, RaidActor recipient, bool enableLuke = false, TownProjection? town = null)
     {
+        // 只把通知作为刷新触发；迟到的After不能重新安装已经退出或重建的团身份。
+        if (recipient.IsCurrent && !(change.TownReturn is not null && change.Removed is { } returning &&
+            ReferenceEquals(returning.Session, recipient.Session) && returning.Epoch == recipient.Epoch))
+            town?.RefreshRaidScope(context, recipient);
         if (change.Removed is { } removed && ReferenceEquals(removed.Session, recipient.Session) && removed.Epoch == recipient.Epoch)
         {
             // 本人退出由Handler回复；强退通知不能在重建攻坚队后清掉新窗口。

@@ -103,7 +103,7 @@ internal static class ImperialArenaTcpTests
                             peer.Send(72, [2, 2]); peer.Send(72, [1, 2]); peer.Barrier();
                         }
                         if (mode == 2 && room > 0 && room < route.Length)
-                            That(fixture.Query("SELECT count(*) FROM mailbox_messages") is [[long current]] && current == mailBefore + attempt,
+                            That(fixture.Query("SELECT count(*) FROM mailbox_messages") is [[long current]] && current == mailBefore,
                                 "困难中途只冻结奖励，结束前不逐回合发信");
                         if (room < route.Length)
                         {
@@ -117,20 +117,20 @@ internal static class ImperialArenaTcpTests
                     Return(peer, resultMenu: true);
                     peer.Send(72, [1, 2]); peer.Barrier();
                 }
-                That(fixture.Query("SELECT count(*) FROM mailbox_messages") is [[long after]] && after == mailBefore + (mode == 1 ? route.Length : 1),
-                    "每账号每日对手邮件永久幂等，重进不增发");
+                That(fixture.Query("SELECT count(*) FROM mailbox_messages") is [[long after]] && after == mailBefore,
+                    "每账号每日对手奖励直接入包，重进不发信");
                 if (mode == 2)
                 {
                     peer.Send(1618); peer.Expect(1, 1618, [1]);
                     var challenge = peer.Expect(0, 1632).Body;
                     That(challenge.Length == 13 && U32(challenge, 0) == 80000 && U32(challenge, 8) == 240000 && challenge[12] == 0,
                         "每周挑战恢复真实耗时与配置目标，领奖后关闭领取位");
-                    peer.Expect(0, 99); peer.Barrier();
+                    peer.Expect(0, 14); peer.Barrier();
                     var claimed = fixture.Snapshot("SELECT * FROM account_imperial_arena_challenge_claims");
-                    peer.Send(1618); peer.Expect(1, 1618, [1]); peer.Expect(0, 1632); peer.Expect(0, 99); peer.Barrier();
+                    peer.Send(1618); peer.Expect(1, 1618, [1]); peer.Expect(0, 1632); peer.Barrier();
                     That(fixture.Snapshot("SELECT * FROM account_imperial_arena_challenge_claims") == claimed &&
-                        fixture.Query("SELECT count(*) FROM mailbox_messages") is [[long final]] && final == mailBefore + 2,
-                        "每周荣誉邮件与资格同事务，重复请求不增发");
+                        fixture.Query("SELECT count(*) FROM mailbox_messages") is [[long final]] && final == mailBefore,
+                        "每周荣誉直接入包与资格同事务，重复请求不增发");
                 }
                 if (day == 0)
                 {
@@ -151,7 +151,7 @@ internal static class ImperialArenaTcpTests
                     peer.Send(45, move); peer.Expect(1, 45, [1]); map = peer.Expect(0, 29).Body;
                     ClearRoom(peer, map, partial[room - 1].MonsterId, clock, room == attempt + 1, false);
                 }
-                That(fixture.Query("SELECT count(*) FROM mailbox_messages") is [[long beforeEnd]] && beforeEnd == countBefore + attempt,
+                That(fixture.Query("SELECT count(*) FROM mailbox_messages") is [[long beforeEnd]] && beforeEnd == countBefore,
                     "困难部分通关的累计奖励不会提前发信");
                 if (attempt == 0) Return(peer, recoveredMail: true);
                 else if (attempt == 1)
@@ -162,27 +162,36 @@ internal static class ImperialArenaTcpTests
                     peer.Send(1468, [0]); peer.Expect(1, 1468, [1]); peer.Expect(0, 1407, [0]);
                     peer.Send(1469, [0]); peer.Expect(0, 1407, [1]); peer.Barrier();
                     peer.Send(1468, [0]); peer.Expect(1, 1468, [0, 19, 0]);
-                    peer.Send(1469, [1]); peer.Expect(1, 1469, [1]); peer.Expect(0, 99); peer.Barrier();
+                    peer.Send(1469, [1]); peer.Expect(1, 1469, [1]); peer.Expect(0, 14); peer.Barrier();
                     Return(peer);
                 }
                 // 第三次在下一作用域前真实断线，End或新owner恢复冻结的第三回合差额。
             }
-            fixture.Sql("CREATE TRIGGER imperial_disconnect_abort BEFORE INSERT ON mailbox_messages BEGIN SELECT RAISE(ABORT,'imperial disconnect rollback'); END");
+            fixture.Sql("CREATE TRIGGER imperial_disconnect_abort BEFORE UPDATE ON characters BEGIN SELECT RAISE(ABORT,'imperial disconnect rollback'); END");
         }
         using (var peer = Open(fixture, gamePort: port, channelNumber: 48))
         {
-            That(fixture.Query("SELECT count(*) FROM account_imperial_arena_rewards WHERE mail_id=0") is [[1L]],
+            That(fixture.Query("SELECT count(*) FROM account_imperial_arena_rewards r JOIN account_imperial_arena_runs u USING(account,instance_id) WHERE u.mode=2 AND u.closed=0") is [[1L]],
                 "断线结算故障保留完整冻结差额，旧owner不提交半封邮件");
             fixture.Sql("DROP TRIGGER imperial_disconnect_abort");
-            bool recover = fixture.Query("SELECT count(*) FROM account_imperial_arena_rewards WHERE mail_id=0") is [[long pending]] && pending > 0;
-            peer.Select(room: false, tagEvildom: recover ? [99, 1403, 1400, 1632, 1393, 1394] : [1403, 1400, 1632, 1393, 1394]);
+            bool recover = fixture.Query("SELECT count(*) FROM account_imperial_arena_rewards r JOIN account_imperial_arena_runs u USING(account,instance_id) WHERE u.mode=2 AND u.closed=0") is [[long pending]] && pending > 0;
+            peer.Select(room: false, tagEvildom: recover ? [14, 1403, 1400, 1632, 1393, 1394] : [1403, 1400, 1632, 1393, 1394]);
             Bytes(peer.TagEvildomInfo.Single(packet => packet.Opcode == 1403).Body, [1, 2, 3], "重登恢复本日困难券及三回合已清头像遮罩");
             That(fixture.Query("SELECT first,second FROM account_imperial_arena_configuration") is [[long a, long b]] &&
                 a == first.Id && b == second.Id, "数据库保存稳定身份而非名册索引");
             That(fixture.Query("SELECT count(*) FROM account_imperial_arena_runs WHERE mode=2 AND closed=0") is [[0L]],
                 "困难完整、放弃、败北和断线实例均完成唯一结算");
-            That(fixture.Query("SELECT count(DISTINCT mail_id) FROM account_imperial_arena_rewards WHERE day=20261029 AND mail_id>0") is [[3L]],
-                "三次部分挑战各自只发一次新增差额邮件");
+            That(fixture.Query("SELECT count(*) FROM account_imperial_arena_runs WHERE day=20261029 AND mode=2 AND closed=1") is [[3L]],
+                "三次部分挑战均闭合唯一结算，新增差额直接入包");
+            foreach (var reward in fixture.Query("SELECT json_extract(j.value,'$.Core.ItemId'),sum(json_extract(j.value,'$.Core.Value')) " +
+                "FROM account_imperial_arena_rewards r,json_each(r.reward_json,'$.Items') j GROUP BY json_extract(j.value,'$.Core.ItemId')"))
+            {
+                long id = Convert.ToInt64(reward[0]), expected = Convert.ToInt64(reward[1]);
+                That(fixture.Query("SELECT sum(json_extract(i.item_core,'$.Value')) FROM character_inventory_slots s " +
+                    "JOIN character_inventory_items i USING(item_uid) WHERE s.character_id=$p0 AND s.list_type=0 " +
+                    "AND json_extract(i.item_core,'$.ItemId')=$p1", first.Id, id) is [[long actual]] && actual == expected,
+                    "普通、困难终局、放弃、双死和断线累计完整奖励与背包实际数量一致：" + id);
+            }
             That(fixture.Query("SELECT hard_round FROM account_imperial_arena_days WHERE day=20261029") is [[3L]],
                 "断线重打低回合不重置账号本日困难进度");
         }
@@ -252,7 +261,7 @@ internal static class ImperialArenaTcpTests
         else { peer.Send(42); peer.Expect(1, 42, [1]); }
         peer.Expect(0, 3); peer.Expect(0, 24);
         FormalDungeonTcpTests.RefreshedQuests(peer);
-        if (recoveredMail) peer.Expect(0, 99);
+        if (recoveredMail) peer.Expect(0, 14);
         peer.Expect(0, 1403); peer.Expect(0, 1400); peer.Expect(0, 1632); peer.Barrier();
     }
 
@@ -303,7 +312,7 @@ internal static class ImperialArenaTcpTests
             if (opponent != 0 && U32(map, at + 8) == opponent)
             {
                 if (reward) That(peer.Expect(0, 1402).Body[0] == 2, "帝国新增累计奖励回合下发1402打开201逐关奖励窗");
-                if (mail) peer.Expect(0, 99);
+                if (mail) peer.Expect(0, 14);
                 if (final)
                 {
                     peer.Expect(0, 31, []);

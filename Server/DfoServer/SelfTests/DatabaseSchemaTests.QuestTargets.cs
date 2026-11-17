@@ -48,6 +48,7 @@ internal static partial class DatabaseSchemaTests
                         """);
                     Execute(db, "INSERT INTO characters(account,slot,name,town,area,x,y,direction) VALUES('target-schema',0,'TargetSchema',1,0,10,10,0)");
                     RewindQuestTargetTypes(db);
+                    RemoveEmptyAuctionGoldFixtureSchema(db);
                     Execute(db, """
                         INSERT INTO character_quest_completion_receipts(character_id,account,acceptance_id,quest_id,generation,rule_id,
                         resource_source,quest_source,native_index,base_experience,raw_additional_percent,difficulty_key,difficulty_weight,

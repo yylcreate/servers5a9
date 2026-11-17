@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using PvfLib;
 
 // 用户明确要求四类支援准入一致；只补正式可达且原有专用支援行的地图。
@@ -11,8 +11,22 @@ internal static class PairedCompanionMapDelta
         var root = eligibility.RootElement;
         if (!string.Equals(Path.GetFullPath(root.GetProperty("pvf").GetString()!), Path.GetFullPath(sourcePath), StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Map eligibility belongs to another source");
+        var entries = new List<object>();
+        var (evidence, skipped) = Prepare(source, root, [74990, 19973], (path, tokens) =>
+            entries.Add(new { path, data_type = 1, append = false,
+                expected_before_sha256 = MapMigration.Hash(source.ReadRaw(path)), tokens }));
+        Directory.CreateDirectory(outputPath);
+        var options = new JsonSerializerOptions { WriteIndented = true };
+        File.WriteAllText(Path.Combine(outputPath, "delta.json"), JsonSerializer.Serialize(new { schema = "support-profile-delta-v1", entries }, options));
+        File.WriteAllText(Path.Combine(outputPath, "coverage.json"), JsonSerializer.Serialize(new { evidence, skipped, catalog_errors = root.GetProperty("errors"), source_read_only = true }, options));
+        Console.WriteLine($"PAIRED_SUPPORT_MAP_DELTA reachableSupportMaps={evidence.Count} changedMaps={entries.Count} excludedShared={skipped.Count}");
+    }
+    // 可复用既有审批路径；调用方仍须读取当前MAP并守卫完整位置/阵营，不冒充旧源身份。
+    internal static (List<object> Evidence, List<object> Skipped) Prepare(PvfArchive source,
+        JsonElement root, int[] requestedIds, Action<string, List<ScriptToken>> add)
+    {
         var blocked = root.GetProperty("blocked").EnumerateObject().Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
-        var entries = new List<object>(); var evidence = new List<object>(); var skipped = new List<object>();
+        var evidence = new List<object>(); var skipped = new List<object>();
         foreach (var item in root.GetProperty("allowed").EnumerateObject())
         {
             string path = item.Name;
@@ -30,13 +44,13 @@ internal static class PairedCompanionMapDelta
                 original.Any(r => !r.Values.AsSpan(1).SequenceEqual(original[0].Values.AsSpan(1))))
                 throw new InvalidDataException("Ambiguous existing support placement: " + path);
             var missing = new List<int>();
-            foreach (int id in new[] { 74990, 19973 })
+            foreach (int id in requestedIds)
             {
                 var found = rows.Where(r => r.Values[0] == id).ToArray();
                 if (found.Length == 0) missing.Add(id);
                 else if (found.Length != 1 || found[0].Faction != original[0].Faction || found[0].Rank != original[0].Rank ||
                     !found[0].Values.AsSpan(1).SequenceEqual(original[0].Values.AsSpan(1)))
-                    throw new InvalidDataException("Existing female support placement differs: " + path);
+                    throw new InvalidDataException("Existing dedicated support placement differs: " + path);
             }
             evidence.Add(new { path, owners = item.Value, existing_ids = rows.Select(r => r.Values[0]), missing });
             if (missing.Count == 0) continue;
@@ -51,13 +65,10 @@ internal static class PairedCompanionMapDelta
                 additions.AddRange(original[0].Values.Skip(4).Select(ScriptToken.Int));
             }
             tokens.InsertRange(end, additions);
-            entries.Add(new { path, data_type = 1, append = false, expected_before_sha256 = MapMigration.Hash(source.ReadRaw(path)), tokens });
+            add(path, tokens);
         }
         if (evidence.Count == 0) throw new InvalidDataException("No reachable dedicated support placements");
-        Directory.CreateDirectory(outputPath);
-        var options = new JsonSerializerOptions { WriteIndented = true };
-        File.WriteAllText(Path.Combine(outputPath, "delta.json"), JsonSerializer.Serialize(new { schema = "support-profile-delta-v1", entries }, options));
-        File.WriteAllText(Path.Combine(outputPath, "coverage.json"), JsonSerializer.Serialize(new { evidence, skipped, catalog_errors = root.GetProperty("errors"), source_read_only = true }, options));
-        Console.WriteLine($"PAIRED_SUPPORT_MAP_DELTA reachableSupportMaps={evidence.Count} changedMaps={entries.Count} excludedShared={skipped.Count}");
+        return (evidence, skipped);
     }
+
 }

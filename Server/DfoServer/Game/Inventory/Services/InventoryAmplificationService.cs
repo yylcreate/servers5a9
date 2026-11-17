@@ -52,6 +52,8 @@ internal sealed class InventoryAmplificationService(ItemCatalog items, Amplifica
             targetTemplate.Rarity < 2 || !rules.GradeCorrections.TryGetValue(targetTemplate.Rarity, out int correction) ||
             level < rules.MinimumLevel || Math.Max(0, targetTemplate.Grade - correction) < rules.MinimumLevel ||
             targetTemplate.MinimumLevel < definition.MinimumItemLevel || targetTemplate.MinimumLevel > definition.MaximumItemLevel ||
+            definition.ExcludedRarities.Contains(targetTemplate.Rarity) ||
+            definition.EquipmentSlots is { } slots && !slots.Contains(targetTemplate.EquipmentSlot) ||
             !purify && target.Core.Durability < targetTemplate.Durability)
             return InventoryResult.Reject(8);
 

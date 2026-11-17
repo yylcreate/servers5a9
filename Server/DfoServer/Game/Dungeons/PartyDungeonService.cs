@@ -95,15 +95,24 @@ internal sealed partial class PartyDungeonService(PartyService parties, IPartyDu
     static PartyDungeonNotice[] Exit(IPartyDungeonStore store, PartyMember[] members, PartyDungeonExitKind kind, out string? failureReason)
     {
         failureReason = null;
-        var plans = members.Select(m => m.Actor.Session.PreparePartyExit(kind)).ToArray();
-        if (plans.Any(p => p is null)) return [];
-        var reservations = plans.Select(p => p!.Reservation).ToArray();
-        var committed = kind == PartyDungeonExitKind.FiendwarKeyRecovery
-            ? store.TryCommitPartyDungeonRecoveryExit(reservations, out failureReason) : store.CommitPartyDungeonExit(reservations);
-        if (committed is null) return [];
-        var notices = members.Select((m, i) => m.Actor.Session.InstallPartyExit(plans[i]!, committed[i], m, members)).ToArray();
-        return members[0].Actor.Session.ReadEvildomWar() is { } war
-            ? [..notices, ..EvildomWarNotices(members, war.Battle.View)] : notices;
+        List<GameSession.PartyExitPreparation> plans = [];
+        try
+        {
+            foreach (var member in members)
+            {
+                var plan = member.Actor.Session.PreparePartyExit(kind);
+                if (plan is null) return [];
+                plans.Add(plan);
+            }
+            var reservations = plans.Select(p => p.Reservation).ToArray();
+            var committed = kind == PartyDungeonExitKind.FiendwarKeyRecovery
+                ? store.TryCommitPartyDungeonRecoveryExit(reservations, out failureReason) : store.CommitPartyDungeonExit(reservations);
+            if (committed is null) return [];
+            var notices = members.Select((m, i) => m.Actor.Session.InstallPartyExit(plans[i], committed[i], m, members)).ToArray();
+            return members[0].Actor.Session.ReadEvildomWar() is { } war
+                ? [..notices, ..EvildomWarNotices(members, war.Battle.View)] : notices;
+        }
+        finally { foreach (var plan in plans) plan.Dispose(); }
     }
 
     internal static PartyDungeonNotice[] EvildomWarNotices(PartyMember[] members, EvildomWarView view) => members.Select(member =>
@@ -190,9 +199,9 @@ internal sealed partial class PartyDungeonService(PartyService parties, IPartyDu
             party.Members.Length < 2 && !soloHeroEntry && leader.PartyDungeon is null &&
             leader.ReadEvildomWar() is null && !leader.HasFormalRaidSelection ||
             !party.Members.Any(m => m.Slot == party.Leader && ReferenceEquals(m.Actor.Session, leader)) ||
-            party.Members.Any(m => m.Actor.Session.Phase != SessionPhase.MapSelect &&
+            party.Members.Any(m => fiendwarPrepared?.Takeover is null && m.Actor.Session.Phase != SessionPhase.MapSelect &&
                 m.Actor.Session.FormalDungeonResultFocus() is null) ||
-            party.Members.Select(m => m.Actor.Session.Phase).Distinct().Count() != 1) return [];
+            fiendwarPrepared?.Takeover is null && party.Members.Select(m => m.Actor.Session.Phase).Distinct().Count() != 1) return [];
         if (MarriageDungeonAdmission.Applies(dungeon) && party.Members.Length != 2) return [];
         var previousInstance = leader.PartyDungeon;
         var instance = fiendwarPrepared?.Instance ?? new PartyDungeonInstance(Guid.NewGuid(), party, store);
@@ -239,6 +248,8 @@ internal sealed partial class PartyDungeonService(PartyService parties, IPartyDu
                 }
                 var reservations = prepared.Select(p => p.Member.Actor.Session.ReservePartyDungeon(p.Preparation)).ToArray();
                 if (reservations.Any(r => r is null) || !leader.IsPartyAdmissionDayCurrent(prepared[0].Preparation)) return [];
+                if (fiendwarPrepared?.Takeover is not null && prepared.Any(row =>
+                    !row.Member.Actor.Session.FreezeFiendwarTakeoverInstallation(row.Preparation, instance.Id))) return [];
                 using var raidRun = GameSession.ReserveRaidPartyRun(prepared.Select(row => row.Preparation).ToArray(), out bool raidRequired);
                 raidReservation = raidRun;
                 if (raidRequired && raidRun is null) return [];
@@ -250,7 +261,9 @@ internal sealed partial class PartyDungeonService(PartyService parties, IPartyDu
                     committing = committing.Select(row => row with { FiendwarCommit = raidRun.CommitFiendwarEntry }).ToArray();
                 var committed = store.CommitPartyDungeonEntry(committing);
                 var notices = prepared.Select((p, index) => new PartyDungeonNotice(PartyDungeonNoticeKind.Entry, p.Member, party.Members,
-                    p.Member.Actor.Session.InstallPartyDungeon(p.Preparation, committed[index], reservations[index]!, instance))).ToArray();
+                    p.Member.Actor.Session.InstallPartyDungeon(p.Preparation, committed[index], reservations[index]!, instance),
+                    SceneTransition: fiendwarPrepared?.Takeover is not null)).ToArray();
+                if (fiendwarPrepared?.Takeover is { } takeover) takeover.Stage = AntonRaidBattle.FiendwarTakeoverStage.Installed;
                 previousInstance?.ClearCards();
                 raidRun?.Install();
                 var war = warRun?.Install();

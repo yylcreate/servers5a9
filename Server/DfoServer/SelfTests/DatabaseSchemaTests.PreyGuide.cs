@@ -24,6 +24,7 @@ internal static partial class DatabaseSchemaTests
                       'state=2 AND clear_week IS NOT NULL AND clear_week>0 AND phase1_event IS NOT NULL') WHERE name='character_raid_runs';
                     PRAGMA writable_schema=OFF; PRAGMA schema_version=9001;
                     """);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, "DROP INDEX character_raid_account_admission; PRAGMA user_version=162");
                 foreach (int type in new[] { 0, 1 })
                 {

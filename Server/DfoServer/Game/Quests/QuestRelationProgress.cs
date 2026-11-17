@@ -126,11 +126,21 @@ internal static class QuestRelationProgress
     public static bool TownLinkedChild(StoryQuest quest) => ZeroRewardChild(quest) &&
         quest.Condition is "[meet npc]" or "[seek n meet npc]" or "[seeking]" or "[look cinematic]";
 
-    // 清图只达成条件；带完成NPC的零奖励子任务仍须保留到原生结算后对话交付。
+    // 末清图的交付NPC或solve对白均需要原位达成回调，不能由574重建活动任务替代。
     public static bool ClearDialogueChild(StoryQuest quest, QuestCatalog quests) =>
-        quest.CompleteNpc > 0 && ZeroRewardChild(quest) && quest.MainQuest is { } parentId &&
+        (quest.CompleteNpc > 0 || QuestClearEligibility.IsSingleMap(quest) && HasSolveDialogue(quest)) &&
+        ZeroRewardChild(quest) && quest.MainQuest is { } parentId &&
         quests.TryGet(parentId,out var parent) && SequentialParent(parent,quests) && parent.IntData[^1] == quest.Id &&
         (quest.Condition == "[clear map]" || QuestDungeonClearProgress.Supports(quest));
+
+    // solve文本只决定保留达成回调；翻牌门禁仍属于声明了正交付NPC的既有合同。
+    public static bool ClearDialogueNeedsCards(StoryQuest quest, QuestCatalog quests) =>
+        quest.CompleteNpc > 0 && ClearDialogueChild(quest,quests);
+
+    static bool HasSolveDialogue(StoryQuest quest) => quest.Definition?.Fields.Any(field =>
+        (field.Name is "solve message" or "male solve message" && field.Values.Length == 1 ||
+         field.Name == "solve message depend on job" && field.Values.Length > 1) &&
+        field.Values[^1] is { Type: 6, Text: { } text } && !string.IsNullOrWhiteSpace(text)) == true;
 
     public static StoryQuest? TerminalClearDialogue(StoryQuest parent, QuestCatalog quests) =>
         SequentialParent(parent,quests) && quests.Get(parent.IntData[^1]) is { } child && ClearDialogueChild(child,quests)

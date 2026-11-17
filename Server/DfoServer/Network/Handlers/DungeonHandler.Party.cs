@@ -20,12 +20,28 @@ internal sealed partial class DungeonHandler
         context.Session.EvildomWarRewardPreparing = evildomRewards is not null && evildomRewardStore is not null
             ? view => context.Session.CommitEvildomWarReward(evildomRewards, evildomRewardStore, view) : null;
         context.Session.FiendwarKeyLeaseArrived = message => PublishFiendwarKeyMessageAsync(context, message);
+        context.Session.FiendwarTakeoverCancelArrived = async transfer =>
+        {
+            // 先撤旧guard并退休，待在途旧Offer的Written回调完成后才捕获客户端真正最后批次。
+            await context.Sender.DrainAsync().WaitAsync(context.Stop);
+            var offer = context.Owner.Execute(() => context.Session.FiendwarTakeoverOldKeyRun(transfer) is { } old &&
+                context.FiendwarWrittenOffer?.Scene.Run == old ? context.FiendwarWrittenOffer : null);
+            if (offer is null) return context.Session.CanPublishFiendwarTakeoverCancel(transfer);
+            var cancel = offer with { Kind = FiendwarKeyLeaseKind.Cancel, Status = 1, Keys = [] };
+            bool written = await context.Sender.SendConfirmedAsync(0, FiendwarKeyLeasePackets.Opcode,
+                FiendwarKeyLeasePackets.Build(cancel), "fiendwar_takeover_cancel",
+                () => context.Session.CanPublishFiendwarTakeoverCancel(transfer));
+            if (written) context.Owner.Execute(() => { if (context.FiendwarWrittenOffer == offer) context.FiendwarWrittenOffer = null; return true; });
+            return written;
+        };
+        context.Session.FiendwarTakeoverFailureArrived = transfer => context.LukePhaseExit?.TryQueueFiendwarTakeoverFailure(transfer) == true;
         context.Session.FiendwarAreaTravelArrived = receipt => town.TravelFiendwarAsync(context, receipt);
+        context.Session.FiendwarAreaTravelRestore = receipt => town.RestoreFiendwarArea(context, receipt);
         context.Session.Strongway2019NormalTimeoutArrived = timeout => ReturnStrongway2019NormalTimeoutAsync(context, timeout);
         if (partyDungeons is not null)
         {
             context.Death?.ConfigurePartyDungeons(partyDungeons, parties);
-            context.LukePhaseExit = new(context, partyDungeons, town, log, lukeLifecycle, raidStart);
+            context.LukePhaseExit = new(context, partyDungeons, town, log, lukeLifecycle, raidStart, rooms);
             if (preyRaid is not null)
                 context.PreyBoarding = new(context,
                     (view, actor) => EnterPreyLandingAsync(context, view, actor),
@@ -145,6 +161,12 @@ internal sealed partial class DungeonHandler
         }
         if (notice.Kind == PartyDungeonNoticeKind.RaidBattleSync)
         {
+            if (notice.FiendwarClearFailure is { } failure)
+            {
+                log.Write("fiendwar_clear_position_failed", new { Connection = context.Id,
+                    Instance = notice.Scene?.Snapshot.Identity.InstanceId, failure.Error, failure.Code });
+                return;
+            }
             if (notice.RaidBattleChange is { } change && !ReferenceEquals(change.Before, change.After))
                 log.Write(notice.RaidEvent is null ? "raid_run_clear" : "raid_run_event", new { Connection = context.Id,
                     Event = notice.RaidEvent?.ToString(), RaidType = context.Session.RaidCombatKind(), Instance = change.After.Instance,
@@ -471,6 +493,7 @@ internal sealed partial class DungeonHandler
             session => session.CaptureRaidDeathEligibility((ushort)key), observeRaidDeath);
         if (strongwayProjection is not null) await strongwayProjection.DeathAsync(results);
         await PartyDungeonProjection.PublishAsync(results);
+        if (strongwayProjection is not null) await strongwayProjection.ClearedAsync(results);
         return CommandResult.Handled;
     }
 

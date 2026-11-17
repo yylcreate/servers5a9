@@ -18,7 +18,7 @@ internal static partial class LukeRaidRunTcpTests
     // 仅消费正常生产路线实际经过的设施房，不手改Battle、符号或设施预算。
     static void ProductionFacility(TcpPeer[] peers, TcpPeer reporter, LukeRaidObjectCatalog objects,
         LukeSanctumObjectRules rules, int dungeon, int maze, DungeonMap room, Dictionary<int, int> counts,
-        int completed, RaidScript script)
+        int remaining, RaidScript script)
     {
         if (objects.Find(new(dungeon, maze, room.Kind, room.Position, room.Id, room.Path)) is not [var binding] ||
             binding.Symbol is not (117 or 118 or 119)) return;
@@ -39,8 +39,8 @@ internal static partial class LukeRaidRunTcpTests
                 That(counts.All(row => Value(row.Key) == row.Value),
                     "生产全团图内及城镇成员实时接收三圣所真实破坏数，同房重放不重复减少蓝格");
                 var target = script.Phases[0].Dungeons.Single(row => row.Id == dungeon);
-                That(Value(script.Symbols[target.HpSymbol]) == completed,
-                    "设施破坏数与三段环通关数独立，破坏装置不能扣地下城次数");
+                That(Value(script.Symbols[target.HpSymbol]) == remaining,
+                    "设施破坏数与战况剩余次数独立，破坏装置不能扣地下城次数");
                 That(!frames.Any(packet => packet.Opcode is 261 or 601),
                     "普通设施事件不触发结果按钮或阶段结算");
             }

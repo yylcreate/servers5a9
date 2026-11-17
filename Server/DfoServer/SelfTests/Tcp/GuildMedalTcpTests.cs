@@ -80,7 +80,7 @@ internal static class GuildMedalTcpTests
             peer.Expect(0, 14); peer.Expect(0, 14);
             peer.Send(19, Move(38, 0, 100380044, 3, 32, 0));
             peer.Expect(1, 19, MoveAck(38, 0, 3, 32));
-            var sourceClear = peer.Expect(0, 14).Body;
+            var sourceClear = peer.Expect(0, 1681).Body;
             That(sourceClear[0] == 38 && U16(sourceClear, 3) == 0 && U32(sourceClear, 5) == uint.MaxValue,
                 "medal ACK moves Client slot32 before committed source-container clear");
             peer.Expect(0, 2);
@@ -92,6 +92,35 @@ internal static class GuildMedalTcpTests
             peer.Barrier();
             peer.Send(831, Gem(50, 90001, 0));
             SuccessfulGem(peer, 2, 50, null);
+            var worn = fixture.Query("SELECT i.item_uid,i.item_core FROM character_inventory_items i " +
+                "JOIN character_inventory_slots s USING(item_uid) WHERE s.character_id=$p0 AND s.list_type=3 AND s.slot_index=32", peer.Id)[0];
+            // 两枚同模板、不同强化与守护珠的勋章互换，覆盖两种请求端点顺序及完整实例保存。
+            foreach (bool reverse in new[] { false, true })
+            {
+                peer.Send(19, reverse ? Move(3, 32, 100380044, 38, 1, 100380044) : Move(38, 1, 100380044, 3, 32, 100380044));
+                peer.Expect(1, 19, reverse ? MoveAck(3, 32, 38, 1) : MoveAck(38, 1, 3, 32));
+                var cleared = peer.Expect(0, 1681).Body;
+                That(cleared.Length == 126 && cleared[0] == 38 && U16(cleared, 1) == 1 && U16(cleared, 3) == 1 &&
+                    U32(cleared, 5) == uint.MaxValue, "勋章替换ACK后仅静默清除包裹回填槽，不清穿戴对象");
+                var returned = peer.Expect(0, 1681).Body;
+                That(returned.Length == 126 && returned[0] == 38 && U16(returned, 1) == 1 && U16(returned, 3) == 1 &&
+                    U32(returned, 5) == 100380044 && returned[13] == (reverse ? 20 : 1) &&
+                    BinaryPrimitives.ReadUInt64LittleEndian(returned.AsSpan(104)) == (reverse ? 0UL : 2UL),
+                    "勋章回填静默完整123B核心，保留原强化与守护珠");
+                peer.Expect(0, 2); peer.Expect(0, 2);
+                peer.Barrier(packet => That(packet.Opcode is not (13 or 14 or 1681), "勋章替换没有额外获得通知或全量重载"));
+                var expectedBag = reverse ? new object[] { cappedUid, cappedCore } : worn;
+                var expectedWorn = reverse ? worn : new object[] { cappedUid, cappedCore };
+                foreach (var (listType, slot, expected) in new[] { (38, 1, expectedBag), (3, 32, expectedWorn) })
+                    That(fixture.Query("SELECT i.item_uid,i.item_core FROM character_inventory_items i " +
+                        "JOIN character_inventory_slots s USING(item_uid) WHERE s.character_id=$p0 AND s.list_type=$p1 AND s.slot_index=$p2",
+                        peer.Id, listType, slot) is [var row] && row.SequenceEqual(expected), "连续替换保留双方UID与完整落库核心");
+            }
+            string beforeStale = Snapshot();
+            peer.Send(19, Move(38, 1, 100380045, 3, 32, 100380044));
+            peer.Expect(1, 19, [0, 23, 0, 38, 3]);
+            peer.Barrier(packet => That(packet.Opcode is not (13 or 14 or 1681), "过期勋章请求拒绝后不发资产差量"));
+            That(Snapshot() == beforeStale, "过期勋章请求不改资产、版本或审计，连接仍可继续镶嵌");
             peer.Send(831, Gem(49, 90000, 4));
             peer.Expect(1, 831, [0, 4, 0]);
             peer.Barrier();
@@ -110,7 +139,10 @@ internal static class GuildMedalTcpTests
             SuccessfulGem(peer, 2UL | 33UL << 16, 51, 1);
             peer.Send(19, Move(38, 48, 0, 3, 32, 100380044));
             peer.Expect(1, 19, MoveAck(38, 48, 3, 32));
-            var returned = peer.Expect(0, 14).Body;
+            var cleared = peer.Expect(0, 1681).Body;
+            That(cleared[0] == 38 && U16(cleared, 3) == 48 && U32(cleared, 5) == uint.MaxValue,
+                "卸下勋章仅静默准备包裹目标槽");
+            var returned = peer.Expect(0, 1681).Body;
             That(returned[0] == 38 && U16(returned, 3) == 48 && BinaryPrimitives.ReadUInt64LittleEndian(returned.AsSpan(104)) == (2UL | 33UL << 16),
                 "unequip retains all embedded gems at end of medal page");
             peer.Expect(0, 2); peer.Expect(0, 2); peer.Barrier();
@@ -190,6 +222,12 @@ internal static class GuildMedalTcpTests
             That(beads[0] == 38 && !Enumerable.Range(0, U16(beads, 1)).Any(index => U16(beads, 3 + index * 123) == gemTarget),
                 "守护珠整理用NOTI13收回高位空槽，不发14/1681新物品标记");
             peer.Barrier(packet => That(packet.Opcode is not (14 or 1681), "守护珠整理之后不再补差量"));
+            string beforeMoveFault = Snapshot();
+            fixture.Sql("CREATE TRIGGER fail_medal_move BEFORE INSERT ON inventory_audit_log BEGIN SELECT RAISE(ABORT,'medal move failure'); END");
+            peer.Send(19, Move(38, 0, 100380044, 3, 32, 0));
+            peer.Closed();
+            That(Snapshot() == beforeMoveFault, "勋章穿戴SQL失败不发送成功或静默差量，完整回滚双方资产");
+            fixture.Sql("DROP TRIGGER fail_medal_move");
         }
         That(fixture.Query("PRAGMA integrity_check") is [["ok"]] && fixture.Query("PRAGMA foreign_key_check").Length == 0,
             "medal TCP fixture remains consistent after rejection, faults and reconnect");

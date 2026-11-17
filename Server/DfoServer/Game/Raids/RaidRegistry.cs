@@ -18,17 +18,40 @@ internal sealed record RaidActor(GameSession Session, AccountOwners.Lease Owner,
 }
 internal sealed record RaidMember(RaidActor Actor, byte Slot, byte Squad = 0, bool Inactive = false)
 {
+    internal RaidTownLifetime TownPublication { get; init; } = new();
     // 普雷原生编队使用分队*10+座次；Slot仍是攻坚成员加入顺序。
     public byte PreyPosition { get; init; }
 }
 internal sealed record RaidParty(uint Key, byte Type, string Title, byte[] TitleBytes, ChannelIdentity Channel,
     ushort Leader, ImmutableArray<RaidMember> Members, int Capacity, long Revision)
 {
+    // 生命周期引用随record with保留；Key回绕、改名及编队不改变实例身份。
+    internal RaidTownLifetime TownIdentity { get; } = new();
     public string LeaderName => Members.Single(m => m.Actor.Character == Leader).Actor.Name;
     public RaidStarted? Started { get; init; }
     public int StartMinimum { get; init; } = 1;
     public bool Guide { get; init; }
     public byte RecruitRoles { get; init; } = 7;
+}
+// 归原团/成员所有的单向发布资格；发送线程只读，不取得团目录或账号锁。
+internal sealed class RaidTownLifetime
+{
+    int active = 1;
+    internal bool IsCurrent => Volatile.Read(ref active) != 0;
+    internal void Invalidate() => Interlocked.Exchange(ref active, 0);
+}
+internal readonly record struct RaidTownScene(RaidTownLifetime? Raid = null, RaidStarted? Started = null,
+    AccountOwners.Lease? IsolatedOwner = null, long Epoch = 0)
+{
+    public bool Equals(RaidTownScene other) => ReferenceEquals(Raid, other.Raid) &&
+        ReferenceEquals(Started, other.Started) && ReferenceEquals(IsolatedOwner, other.IsolatedOwner) && Epoch == other.Epoch;
+    public override int GetHashCode() => HashCode.Combine(Raid,
+        Started is null ? 0 : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(Started), IsolatedOwner, Epoch);
+}
+internal sealed record RaidTownScope(RaidTownScene Scene, RaidActor? Actor = null, RaidTownLifetime? Member = null)
+{
+    internal static RaidTownScope Public { get; } = new(default(RaidTownScene));
+    internal bool IsCurrent => Scene.Raid?.IsCurrent != false && Member?.IsCurrent != false && Actor?.IsCurrent != false;
 }
 internal sealed record RaidChange(RaidParty Before, RaidParty? After, RaidActor? Removed = null, bool Kicked = false)
 {
@@ -135,7 +158,11 @@ internal sealed partial class RaidRegistry
     void PruneEmptyLukeLocked()
     {
         foreach (var row in parties.Where(row => (row.Value.Type is 1 or 2 || row.Value is { Type: 3, Guide: false }) && row.Value.Members.IsEmpty &&
-            rejoin?.HasLukeParty(row.Key) != true).ToArray()) parties.Remove(row.Key);
+            rejoin?.HasLukeParty(row.Key) != true).ToArray())
+        {
+            row.Value.TownIdentity.Invalidate();
+            parties.Remove(row.Key);
+        }
     }
     public int Count { get { lock (gate) { PruneEmptyLukeLocked(); return parties.Count; } } }
     public RaidParty? Find(RaidActor actor) { lock (gate) return FindCore(actor); }
@@ -158,6 +185,12 @@ internal sealed partial class RaidRegistry
         lock (gate)
         {
             var started = expected with { Started = result.Start, Revision = ++revision };
+            if (expected is { Type: 2, Guide: false })
+            {
+                foreach (var member in expected.Members) member.TownPublication.Invalidate();
+                started = started with { Members = expected.Members.Select(member =>
+                    member with { TownPublication = new() }).ToImmutableArray() };
+            }
             parties[expected.Key] = started;
             foreach (var key in invitations.Where(i => i.Value.Raid == expected.Key).Select(i => i.Key).ToArray()) invitations.Remove(key);
             RemoveCrossRaidLocked(expected.Key);
@@ -328,6 +361,7 @@ internal sealed partial class RaidRegistry
 
     RaidChange RemoveCore(RaidParty old, RaidActor actor, bool kicked = false)
     {
+        foreach (var member in old.Members.Where(m => Same(m.Actor, actor))) member.TownPublication.Invalidate();
         var members = old.Members.Where(m => !Same(m.Actor, actor)).ToImmutableArray();
         bool keepLuke = (old.Type is 1 or 2 || old is { Type: 3, Guide: false }) && old.Started is not null && rejoin?.HasLukeParty(old.Key) == true;
         RaidParty? updated = members.IsEmpty && !keepLuke ? null : old with
@@ -336,7 +370,7 @@ internal sealed partial class RaidRegistry
             Leader = old.Leader == actor.Character && !members.IsEmpty ? members.MinBy(m => m.Slot)!.Actor.Character : old.Leader,
             Revision = ++revision
         };
-        if (updated is null) { parties.Remove(old.Key); rejoin?.DropParty(old.Key); }
+        if (updated is null) { old.TownIdentity.Invalidate(); parties.Remove(old.Key); rejoin?.DropParty(old.Key); }
         else parties[old.Key] = updated;
         foreach (var key in invitations.Where(p => p.Value.Raid == old.Key ||
             Same(p.Value.Source, actor) || Same(p.Value.Target, actor)).Select(p => p.Key).ToArray()) invitations.Remove(key);

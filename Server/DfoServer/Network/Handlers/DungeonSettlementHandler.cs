@@ -427,6 +427,9 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
         }
         log.Write("formal_dungeon_entry", new { Connection = context.Id, Reason = "raid-result-retry", Dungeon = dungeon,
             RaidType = (byte)raid.Kind, Accepted = entered.Length > 0, Party = party.Id,
+            Members = entered.Count(notice => notice.Kind == PartyDungeonNoticeKind.Entry),
+            RaidInstance = raid.InstanceId,
+            Runs = entered.Where(notice => notice.Scene is not null).Select(notice => notice.Scene!.Snapshot.Identity.InstanceId).Distinct().ToArray(),
             RejectReason = entered.Length == 0 ? rejection ?? context.Session.LastFormalDungeonRejection ?? "raid-retry-entry-unavailable" : null });
         // 失败保留已提交的选图身份，按option1结束客户端等待；绝不发送没有新Run的option0。
         return entered.Length > 0

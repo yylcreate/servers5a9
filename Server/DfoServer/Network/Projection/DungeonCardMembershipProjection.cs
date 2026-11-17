@@ -12,9 +12,9 @@ internal static class DungeonCardMembershipProjection
         if (receipt is null) return;
         bool CanSend() => context.Session.CanPublishCardMembership(receipt);
         var now = frozenAt ?? DateTimeOffset.UtcNow;
-        if (includeOverview && context.Premiums is { } premiums) await premiums.ContractsAsync(receipt.Character, now, CanSend, [56, 58]);
+        if (includeOverview && context.Premiums is { } premiums) await premiums.ContractsAsync(receipt.Character, now, CanSend);
         else if (includeOverview) await context.Notify(NotiPacketType.PREMIUM_INFO_LIST,
-            PremiumPackets.SelectEntries(receipt.Character.Inventory.AccountWallet, now, [56, 58], context.Session.PremiumPcRoom), "premium_info_committed", CanSend);
+            PremiumPackets.SelectEntries(receipt.Character.Inventory.AccountWallet, now, context.Session.PremiumPcRoom), "premium_info_committed", CanSend);
         await context.Reply(CmdPacketType.PREMIUM_SERVICE,
             DungeonCardMembershipPackets.DevilService0(receipt.Membership, now.ToUnixTimeSeconds()), "card_devil_service0_state", CanSend);
     }

@@ -202,8 +202,9 @@ internal sealed partial class CharacterRepository : IImperialArenaStore
         if (command.ExecuteScalar() is not 2L) throw new InvalidOperationException("帝国竞技场购券编队资格已失效");
     }
 
-    static void RemoveImperialArenaCharacter(SqliteConnection db, SqliteTransaction tx, string account, ushort character)
+    void RemoveImperialArenaCharacter(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner, ushort character)
     {
+        string account = owner.Account;
         using var command = db.CreateCommand();
         command.Transaction = tx;
         command.Parameters.AddWithValue("$account", account);
@@ -212,7 +213,7 @@ internal sealed partial class CharacterRepository : IImperialArenaStore
         command.CommandText = "SELECT instance_id FROM account_imperial_arena_runs WHERE account=$account AND first=$id AND mode=2 AND closed=0";
         var pending = new List<string>();
         using (var reader = command.ExecuteReader()) while (reader.Read()) pending.Add(reader.GetString(0));
-        foreach (var instance in pending) CompleteImperialArenaRun(db, tx, account, instance);
+        foreach (var instance in pending) CompleteImperialArenaRun(db, tx, owner, instance);
         command.CommandText = "UPDATE account_imperial_arena_configuration SET first=0,second=0,revision=revision+1 WHERE account=$account AND (first=$id OR second=$id)";
         command.ExecuteNonQuery();
     }

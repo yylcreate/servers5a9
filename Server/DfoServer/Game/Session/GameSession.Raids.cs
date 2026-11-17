@@ -16,6 +16,30 @@ internal sealed partial class GameSession
     // 正式开战身份归原Raid聚合，供进图轨读取；不以诊断对象代替实例。
     public RaidStarted? StartedRaid => raidRegistry?.FindCurrent(this, SelectionEpoch)?.Started;
 
+    // 必须在进入城镇成员锁前捕获；发布只借用原聚合身份，不建立第二份团名册。
+    internal RaidTownScope CaptureRaidTownScope(Characters.Character character) => owner.Execute(() =>
+    {
+        if (!Ready || !ReferenceEquals(Selected, character))
+            throw new InvalidOperationException("城镇攻坚身份不属于当前角色快照");
+        var position = character.Position;
+        if (position.Town != 57 || position.Area is 0 or 1 or 33) return RaidTownScope.Public;
+        var actor = new RaidActor(this, owner, SelectionEpoch, character.Id, character.Name, ChannelEntry?.Identity ?? default);
+        RaidTownScope Isolated() => new(new(IsolatedOwner: owner, Epoch: SelectionEpoch), actor);
+        var party = raidRegistry?.FindCurrent(this, SelectionEpoch);
+        if (party is not { Type: 2, Guide: false })
+            return position.Area == 2 ? Isolated() : RaidTownScope.Public;
+        var member = party.Members.Single(m => ReferenceEquals(m.Actor.Session, this) && m.Actor.Epoch == SelectionEpoch);
+        if (party.Started is null)
+            return position.Area == 2 ? new(new(party.TownIdentity), member.Actor, member.TownPublication) : RaidTownScope.Public;
+        // 真实已提交城镇位置才参与隔离；不以显示旅行、频道类型或area下界猜开战区域。
+        if (raidCombat is not { } combat || combat.Actor != member.Actor ||
+            combat.Battle.Instance != party.Started.InstanceId || combat.Battle.FiendwarDefinition is not { Guide: false } definition)
+            return Isolated();
+        bool target = position.Area == 2 || definition.Script.WaitingRoom is { Town: 57 } waiting &&
+            (position.Area == waiting.Area || definition.Areas.ContainsKey(position.Area));
+        return target ? new(new(party.TownIdentity, party.Started), member.Actor, member.TownPublication) : RaidTownScope.Public;
+    });
+
     internal Characters.Character? CaptureRaidStart(RaidActor actor)
     {
         try { return owner.Execute(() => actor.IsCurrent && CanChangeTownParty ? Selected : null); }

@@ -24,6 +24,7 @@ internal static class FiendwarResourceTests
             "[WAITING ROOM]", 57, 2, "[ENTRY COST]", 10306760, 1, "[/ENTRY COST]", "[RETRY ITEM]", 10306760, 1,
             "[PHASE TIME OVER]", 3600, "[DISCONN MEMBER WAIT TIME]", 300, "[DAILY ACCOUNT ENTER LIMIT]", 10,
             "[WEEKLY CLEAR COUNT]", 2, "[RADAR SKILL ATTACK BONUS BUFF RATE]", 20, "[BATTERY DEFENCE DEBUFF RATE]", 20,
+            "[DIE IMPRISON TIME]", 20, 30, 50, 80, 120, "[/DIE IMPRISON TIME]",
             "[GUIDE INFO]", 2, 6, 0, 33, 34, 0, "[/GUIDE INFO]", "[ENEMY CREATE RATE]", 1, 10000, "[/ENEMY CREATE RATE]",
             "[MERCHANT CREATE RATE]", 0, 60, 10000, "[/MERCHANT CREATE RATE]", "[MERCHANT CREATE POS]", 6, 100, 200, "[/MERCHANT CREATE POS]",
             "[PHASE]", "[PHASE NAME]", "漩涡", "[MINIMAL DUNGEON CLEAR COUNT]", 1,
@@ -41,6 +42,7 @@ internal static class FiendwarResourceTests
             Tokens(values), Tokens(symbols ?? [1, "[FIENDWAR INIT]"]), id => strings[id]);
         var parsed = Parse(source);
         That(parsed.Script.Issues.IsEmpty, "漩涡最小声明合法：" + string.Join(';', parsed.Script.Issues));
+        That(parsed.DieImprisonSeconds.SequenceEqual(new[] { 20, 30, 50, 80, 120 }), "个人禁闭档位完整保留资源顺序");
         That(parsed.Areas.Keys.Order().SequenceEqual(new[] { 2, 6 }) && parsed.Script.Phases.Single().Dungeons.Single().Id == 100,
             "完整团队区域形成DGN依赖，单人支线不混入");
         That(parsed.Guides is [{ From: 2, To: 6 }] && parsed.Rules.Length == 2 &&
@@ -59,6 +61,7 @@ internal static class FiendwarResourceTests
             (Change("[ENTRY COST]", 2, 0), "cost-declaration-invalid"),
             (Change("[MOVE AVAILABLE MAP]", 1, 999), "area-reference-missing"),
             (Change("[DUNGEON LIMIT TIME]", 1, 0), "invalid-area-limits"),
+            (Change("[DIE IMPRISON TIME]", 1, 0), "imprison-time-invalid"),
             (Change("[SET TIMER]", 1, 1), "unsupported-clause"),
             (Change("[CREATE MONSTERS]", 0, "[UNKNOWN ACTION]"), "unsupported-clause"),
             (source.Where(value => !Equals(value, "[/PHASE]")).ToArray(), "block-incomplete")
@@ -97,6 +100,7 @@ internal static class FiendwarResourceTests
             "原门票与完整奖励权重，不改变概率");
         Console.WriteLine($"PASS {Count - before} 漩涡真实资源断言");
         FiendwarBattlefieldTests.RunResources(script);
+        FiendwarBattlefieldTests.RunNeutralRules(pvf);
         FiendwarGuideTests.RunResources(resources);
         FiendwarBattlefieldTests.RunTimerProjectionAsync(script, resources.FiendwarGuide!.Fiendwar!).GetAwaiter().GetResult();
     }

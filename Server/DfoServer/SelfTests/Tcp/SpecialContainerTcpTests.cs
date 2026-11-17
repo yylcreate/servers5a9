@@ -15,7 +15,7 @@ internal static class SpecialContainerTcpTests
     public static async Task RunAsync(ServerOptions source, string root, TcpTestResources resources)
     {
         var itemResources = resources.ItemResources;
-        string defaultPetName = CreatureRules.DefaultName(itemResources.Creatures.Get(63000)!.Name);
+        const string defaultPetName = "";
         var characters = resources.Characters;
         var towns = resources.Towns;
         await using var fixture = new TcpTestFixture(source, Path.Combine(root, "special-containers"), resources: resources);
@@ -44,10 +44,10 @@ internal static class SpecialContainerTcpTests
                     That(reader.ReadByte() == 100 && reader.ReadByte() == 0 && reader.ReadInt32() == 0 &&
                         reader.ReadByte() == 1, "初始宠物详情保留饱食度、模式、经验和等级");
                     string name = CharacterName.Encoding.GetString(reader.ReadBytes(reader.ReadInt32()));
-                    That(defaultPetName.Length > 0 && name == defaultPetName && reader.ReadByte() == 0,
-                        "新授予宠物详情携带非空默认名称与完整尾标志");
+                    That(name == defaultPetName && reader.ReadByte() == 0,
+                        "新授予宠物详情保持未改名空串与完整尾标志");
                 }
-                That(reader.BaseStream.Position == reader.BaseStream.Length, "宠物详情名称变长后两条记录仍完整对齐");
+                That(reader.BaseStream.Position == reader.BaseStream.Length, "宠物详情空名与两条记录的尾字段完整对齐");
             }
             int petUid = checked((int)U32(details, 1));
             That(peer.SpecialContainers[1].Body.Length == 335 && U16(peer.SpecialContainers[1].Body, 3) == 2 &&

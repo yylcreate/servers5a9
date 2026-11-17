@@ -163,9 +163,55 @@ internal static class TownTravelPublicationTests
         {
             await Scenario(false);
             await Scenario(true);
+            await CalendarBoundaryAsync();
         }
         finally { TestFiles.DeleteDirectory(root, recursive: true); }
         Console.WriteLine($"PASS {TestCheck.Count - before} server event publication assertions");
+
+        async Task CalendarBoundaryAsync()
+        {
+            var clock = new DfoServer.Testing.Inventory.DailyBoosterTestClock(start);
+            string database = Path.Combine(root, "calendar-boundary.db");
+            var repository = new CharacterRepository(database);
+            using var owner = new AccountOwners().Acquire("calendar-boundary", () => { });
+            repository.Create(owner, new("CalendarRole", resources.Towns.Room, resources.Towns.InitialReturn));
+            var session = new GameSession(repository, resources.Towns, owner, timeProvider: clock);
+            session.Select(0); session.MarkReady();
+            var events = new ServerEventService(new ServerEventRepository(database), clock);
+            events.Schedule(64, start.AddSeconds(1), start.AddSeconds(2));
+            var town = new TownProjection(resources.Towns, new CharacterStatComputer(resources.Characters), null,
+                resources.ItemResources.EpicPieces, clock: clock, events: events);
+            using var stop = new CancellationTokenSource();
+            using var stream = new MemoryStream();
+            using var updated = new SemaphoreSlim(0);
+            byte[] latest = [];
+            await using var sender = new GameConnectionSender(owner, stream, stop, 0, (kind, opcode, _, body, _) =>
+            {
+                if (kind != 0 || opcode != 108) return;
+                using var input = new MemoryStream(body.ToArray());
+                using var zlib = new ZLibStream(input, CompressionMode.Decompress);
+                using var plain = new MemoryStream(); zlib.CopyTo(plain);
+                latest = plain.ToArray(); updated.Release();
+            });
+            var context = new GameConnectionContext(new(3, IPAddress.Loopback, stream, stop), owner, session, sender);
+            using var log = new ServerLog(root);
+            await using var projection = new ServerEventProjection(context, events, town, log, clock);
+            context.ServerEvents = projection;
+            await town.ServerEventsAsync(context);
+            await CheckAsync(false);
+            await clock.WaitForOneShotTimerAsync(start.AddSeconds(1));
+            clock.Advance(TimeSpan.FromSeconds(1)); await CheckAsync(true);
+            await clock.WaitForOneShotTimerAsync(start.AddSeconds(2));
+            clock.Advance(TimeSpan.FromSeconds(1)); await CheckAsync(false);
+            events.Override(64, true); await CheckAsync(true);
+            events.Override(64, false); await CheckAsync(false);
+
+            async Task CheckAsync(bool active)
+            {
+                TestCheck.That(await updated.WaitAsync(TimeSpan.FromSeconds(5)), "日历时间或GM状态变化主动发布108");
+                ActivityCalendarWireChecks.LegacyDirectory(latest, doubleGold: active);
+            }
+        }
 
         async Task Scenario(bool reselect)
         {
@@ -279,19 +325,19 @@ internal static class TownTravelPublicationTests
             using var expected = new MemoryStream();
             using (var writer = new BinaryWriter(expected, System.Text.Encoding.UTF8, leaveOpen: true))
             {
-                ushort[] ids = active ? [2037, 2378, 2395, 333, 2514, 2532, 266, 2520] : [2037, 2378, 2395, 333, 2514, 2532, 266];
+                ushort[] ids = active ? [2037, 2378, 2395, 333, 2522, 2514, 2532, 266, 2520] : [2037, 2378, 2395, 333, 2522, 2514, 2532, 266];
                 writer.Write(checked((ushort)ids.Length));
                 foreach (ushort id in ids) { writer.Write(id); writer.Write(1u); writer.Write(0u); writer.Write(0u); writer.Write((byte)0); }
-                writer.Write((byte)(active ? 4 : 3));
-                foreach (ushort id in active ? new ushort[] { 2037, 2395, 2514, 2520 } : new ushort[] { 2037, 2395, 2514 })
+                writer.Write((byte)(active ? 5 : 4));
+                foreach (ushort id in active ? new ushort[] { 2037, 2522, 2395, 2514, 2520 } : new ushort[] { 2037, 2522, 2395, 2514 })
                 {
                     writer.Write(id);
                     uint first = id == 2037 ? 8u : id == 2520 ? battlePassEnd : 0u;
                     for (int index = 0; index < 12; index++) writer.Write(index == 0 ? first : 0u);
                 }
             }
-            TestCheck.That(zlib.ReadByte() == -1 && bounded.AsSpan(0, size).SequenceEqual(expected.ToArray()),
-                "独立完整108逐字节保留原目录及原24个active数值，活动期另含2520季末时间及11个零值");
+            TestCheck.That(zlib.ReadByte() == -1 && ActivityCalendarWireChecks.LegacyDirectory(bounded[..size]).AsSpan().SequenceEqual(expected.ToArray()),
+                "独立完整108逐字节保留原目录及原24个active数值，含2522的12个零值及活动期2520季末时间和11个零值");
         }
     }
 

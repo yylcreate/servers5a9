@@ -141,6 +141,19 @@ internal static class GuildContributionTests
                 Number("SELECT count(*) FROM guild_contribution_settlements WHERE guild_id=2") == 0 &&
                 repository.List(other).Single(character => character.Id == capped.Id).Inventory.Find(new(InventoryListType.Main, 121))!.Core.Count == 9900,
                 "持有上限不足保留整周待结算资格，不吞币、不超发也不调用发币规划");
+            foreach (var (starting, offset) in new[] { (100, 1), (int.MaxValue - 100, 2), (int.MaxValue - 1, 3), (int.MaxValue, 4) })
+            {
+                Sql($"UPDATE guild_members SET contribution={starting} WHERE character_id={capped.Id}");
+                long now = boundary + offset * 86400;
+                var credit = repository.ObserveGuildContribution(cappedActor, GuildContributionSource.Login, now);
+                That(credit is { Success: true, Points: 100 } &&
+                    Number($"SELECT contribution FROM guild_members WHERE character_id={capped.Id}") == Math.Min((long)starting + 100, int.MaxValue) &&
+                    Number($"SELECT count(*) FROM guild_contribution_events WHERE character_id={capped.Id} AND business_day_unix={now} AND points=100") == 1,
+                    "累计贡献容量边界仍记真实每日积分: " + starting);
+                That(repository.ObserveGuildContribution(cappedActor, GuildContributionSource.Login, now + 1).Points == 0 &&
+                    Number($"SELECT count(*) FROM guild_contribution_events WHERE character_id={capped.Id} AND business_day_unix={now}") == 1,
+                    "累计贡献封顶后每日重放仍只记一次: " + starting);
+            }
             var currentMember = repository.LoadCharacter(owner, member.Slot);
             var frozenEntry = repository.ReserveDungeonEntry(owner, currentMember, 65536);
             That(frozenEntry.GuildMembership == new GuildDungeonMembership(member.Id, 1, boundary - 90),

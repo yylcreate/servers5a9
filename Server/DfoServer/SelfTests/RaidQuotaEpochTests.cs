@@ -185,6 +185,7 @@ internal static class RaidQuotaEpochTests
             That(f.Query("SELECT (SELECT count(*) FROM account_weekly_attendance)+(SELECT count(*) FROM weekly_attendance_season)") is 0L,
                 "团本旧库夹具只移除未来空周签到表");
             // 从完整191形态升级：仅退回本次新增结构，不动历史行或其它迁移。
+            DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(f.Path);
             f.Execute("""
                 DROP TABLE account_weekly_attendance;
                 DROP TABLE weekly_attendance_season;
@@ -203,7 +204,10 @@ internal static class RaidQuotaEpochTests
                 PRAGMA user_version=191;
                 """);
             if (endlessPreview)
-                f.Execute("PRAGMA user_version=192; INSERT INTO account_endless_adventure_days VALUES('other',739923,147);");
+                {
+                    DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(f.Path);
+                    f.Execute("PRAGMA user_version=192; INSERT INTO account_endless_adventure_days VALUES('other',739923,147);");
+                }
             string assets = Assets(f);
             string history = Rows(f, "SELECT * FROM character_raid_runs") + Rows(f, "SELECT * FROM character_raid_reward_receipts");
             if (conflict)

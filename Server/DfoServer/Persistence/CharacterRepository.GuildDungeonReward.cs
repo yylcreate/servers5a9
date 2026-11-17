@@ -32,12 +32,12 @@ internal sealed partial class CharacterRepository
         return checked((uint)row.GetInt64(4));
     }
 
-    (uint? Mail, int Contribution) CommitGuildDungeonReward(SqliteConnection db, SqliteTransaction tx,
+    (uint? Mail, int Contribution, ClearRewardDelivery? Delivery) CommitGuildDungeonReward(SqliteConnection db, SqliteTransaction tx,
         AccountOwners.Lease owner, Character expected, PreparedDungeonSettlement prepared, long now)
     {
-        if (prepared.GuildDungeonCatalog?.Find(prepared.Fact.DungeonId) is not { } definition) return (null, 0);
+        if (prepared.GuildDungeonCatalog?.Find(prepared.Fact.DungeonId) is not { } definition) return (null, 0, null);
         var frozen = prepared.GuildMemberships.SingleOrDefault(row => row.CharacterId == expected.Id);
-        if (frozen is null || frozen.GuildId == 0 || ReadDungeonGuildMembership(db, tx, expected.Id) != frozen) return (null, 0);
+        if (frozen is null || frozen.GuildId == 0 || ReadDungeonGuildMembership(db, tx, expected.Id) != frozen) return (null, 0, null);
         var reward = prepared.GuildDungeonReward;
         if (reward is null || reward.DungeonId != definition.Id || reward.Created <= 0 ||
             reward.RepeatCore is not { IsStackable: true } repeat || repeat.ItemId != prepared.GuildDungeonCatalog.RepeatRewardItem ||
@@ -56,15 +56,11 @@ internal sealed partial class CharacterRepository
             ReadGuildDungeonProgress(db, tx, frozen.GuildId).Counts.FirstOrDefault(row => row.DungeonId == definition.Id)?
                 .Effective(prepared.GuildDungeonCatalog, now).Units ?? 0);
         var grant = reward.Select(ratio);
-        var current = Require(db, tx, owner.Account, expected.Name);
-        var recipient = new MailboxRecipient(expected.Id, owner.Account, expected.Name, expected.Job, expected.GrowType, current.Level);
         var attachments = new List<InventoryItem> { new(0, new(InventoryListType.Main, 9), grant.Choice.Core) };
         if (grant.RepeatCore is { } bonus) attachments.Add(new(0, new(InventoryListType.Main, 10), bonus));
-        var delivery = new MailboxDelivery("guild-dungeon:" + prepared.EventId.ToString("N"), recipient,
-            "公会副本奖励", "真实通关奖励已通过永久邮件保存。", 0,
-            [.. attachments], grant.Created);
-        var (error, mail) = DeliverMailInTransaction(db, tx, delivery);
-        if (error != MailboxError.None || mail == 0) throw new InvalidOperationException("公会副本奖励邮件失败: " + error);
+        var granted = GrantClearRewardInTransaction(db, tx, owner, expected.Id, attachments,
+            "guild-dungeon:" + prepared.EventId.ToString("N"), "公会副本奖励", grant.Created);
+        uint mail = granted.MailId;
         command.Parameters.AddWithValue("$id", expected.Id);
         command.Parameters.AddWithValue("$account", owner.Account);
         command.Parameters.AddWithValue("$event", prepared.EventId.ToString("N"));
@@ -75,6 +71,6 @@ internal sealed partial class CharacterRepository
             VALUES($id,$account,$guild,$instance,$event,$dungeon,$reward,$mail)
             """;
         command.ExecuteNonQuery();
-        return (mail, grant.Choice.Definition.Contribution);
+        return (mail == 0 ? null : mail, grant.Choice.Definition.Contribution, granted);
     }
 }

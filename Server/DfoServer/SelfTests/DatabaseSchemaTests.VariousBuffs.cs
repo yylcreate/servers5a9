@@ -15,6 +15,7 @@ internal static partial class DatabaseSchemaTests
         using (var db = Open(path))
         {
             Execute(db, "INSERT INTO characters(account,slot,name,revision,town,area,x,y,direction,gold) VALUES('various',0,'Various',7,38,1,450,234,0,777)");
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, "DROP TABLE character_various_buffs; PRAGMA user_version=203");
         }
         _ = new CharacterRepository(path);
@@ -31,7 +32,10 @@ internal static partial class DatabaseSchemaTests
         string before = Snapshot(path);
         _ = new CharacterRepository(path);
         Check(Snapshot(path) == before, "重开新Buff库不重建状态、改期限或重新抽选");
-        using (var db = Open(path)) Execute(db, "DROP TABLE character_various_buffs; CREATE TABLE character_various_buffs(character_id INTEGER PRIMARY KEY,account TEXT,buffs TEXT); PRAGMA user_version=203");
+        using (var db = Open(path)) {
+            RemoveEmptyAuctionGoldFixtureSchema(db);
+            Execute(db, "DROP TABLE character_various_buffs; CREATE TABLE character_various_buffs(character_id INTEGER PRIMARY KEY,account TEXT,buffs TEXT); PRAGMA user_version=203");
+        }
         before = Snapshot(path);
         Reject<InvalidDataException>(() => _ = new CharacterRepository(path), "未知同名Buff表不被CREATE IF NOT EXISTS冒充迁移成功");
         Check(Snapshot(path) == before, "Buff迁移末段拒绝整体回滚DDL和版本，不改原角色数据");

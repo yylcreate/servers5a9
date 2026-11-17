@@ -91,12 +91,14 @@ internal static class PremiumContractTcpTests
             Use(peer, uint.MaxValue); Accepted(peer, uint.MaxValue);
             firstExpiry = Contracts().GetValueOrDefault(22);
             AssertPremium(peer.Expect(0, 1760).Body, firstExpiry);
+            AssertContractNotice(peer.Expect(0, 66).Body, firstExpiry, 22);
             peer.Barrier();
             That(CountSource() == 2 && Contracts().Count == 1 && firstExpiry >= started + duration && firstExpiry <= DateTimeOffset.UtcNow.ToUnixTimeSeconds() + duration,
                 "普通44只扣遗留源一件并激活真实霸王契约资源期限；完整u32令牌原样回显，无源14重复扣减或其他假效果");
             Use(peer, uint.MaxValue); Accepted(peer, uint.MaxValue);
             renewedExpiry = Contracts().GetValueOrDefault(22);
             AssertPremium(peer.Expect(0, 1760).Body, renewedExpiry);
+            AssertContractNotice(peer.Expect(0, 66).Body, renewedExpiry, 22);
             peer.Barrier();
             That(CountSource() == 1 && renewedExpiry == firstExpiry + duration,
                 "同正文有剩余源时是下一次合法消费，无伪造冷却或永久token去重，每次精确续期");
@@ -109,6 +111,7 @@ internal static class PremiumContractTcpTests
             Accepted(peer, 0);
             finalExpiry = Contracts().GetValueOrDefault(22);
             AssertPremium(peer.Expect(0, 1760).Body, finalExpiry);
+            AssertContractNotice(peer.Expect(0, 66).Body, finalExpiry, 22);
             peer.Barrier();
             That(CountSource() == 0 && finalExpiry == renewedExpiry + duration,
                 "契约10B入口与15B共享单件消费和账号事务，重连后最后一件清槽且精确续期");
@@ -147,7 +150,7 @@ internal static class PremiumContractTcpTests
             var premiumInfo = peer.Expect(0, 1760).Body;
             That(premiumInfo.Length == 19 && premiumInfo[0] == 2 && premiumInfo[1] == 22 && premiumInfo[10] == 27,
                 "达人真实使用ACK后列表包含本账号已提交的27和既有22，不重复发送源14");
-            AssertExpertNotice(peer.Expect(0, 66).Body, expertExpiry);
+            AssertContractNotice(peer.Expect(0, 66).Body, expertExpiry);
             string beforeAutomatic = fixture.Snapshot("SELECT context,skill_id,level FROM character_skill_bindings WHERE character_id=$p0 AND skill_id<>5 ORDER BY context,skill_id", peer.Id);
             peer.Send(29, [0, 1, 5, 0, 0, 3, 0]);
             That(SkillPacketsTests.DecodeSuccess(peer.Expect(1, 29).Body).Skills.Single() is { Id: 5, Level: 4 },
@@ -157,7 +160,7 @@ internal static class PremiumContractTcpTests
             peer.Barrier();
             peer.Send(7); peer.Expect(1, 7, [1]); peer.Expect(0, 2);
             peer.Select(expert.PeerSlot, premiumContracts: true, expertContract: true);
-            AssertExpertNotice(peer.ExpertContract, expertExpiry);
+            AssertContractNotice(peer.ExpertContract, expertExpiry);
             That(SkillPacketsTests.DecodeInitialized(peer.SkillInfo)[0].Skills.Single(skill => skill.Id == 5).Level == 1,
                 "换角色复用同一账号达人期限，角色已学等级保持独立，不复制付费技能");
         }
@@ -201,8 +204,8 @@ internal static class PremiumContractTcpTests
             for (int index = 0; index < body[0]; index++)
                 That(entries.TryAdd(body[1 + index * 9], BinaryPrimitives.ReadInt64LittleEndian(body.AsSpan(2 + index * 9))),
                     "统一1760目录没有重复服务类型");
-            That(entries.ContainsKey(22) && entries.All(pair => pair.Key == 22 || (pair.Key is 56 or 58 && pair.Value == 0)),
-                "已提交霸王资格保持完整；附加56/58只清除旧状态，不伪造契约");
+            That(entries.Count == 1 && entries.ContainsKey(22),
+                "已提交霸王资格保持完整，未持有56/58不进入登录目录");
             long duration = entries[22];
             long remaining = expiry - DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             That(duration >= remaining && duration <= remaining + 5, "1760投影同一账号已提交到期时间的剩余期限");
@@ -256,7 +259,7 @@ internal static class PremiumContractTcpTests
             if (lateRetained)
             {
                 AssertExactPremium(failed.PremiumInfo);
-                if (type == 27) AssertExpertNotice(failed.ExpertContract, expectedExpiry);
+                if (type == 27) AssertContractNotice(failed.ExpertContract, expectedExpiry);
             }
             long characterRevision = Scalar("SELECT revision FROM characters WHERE id=$p0", sourceCharacter);
             long walletRevision = Scalar("SELECT revision FROM account_wallets WHERE account=$p0", fixture.Options.DevelopmentAccount);
@@ -295,7 +298,7 @@ internal static class PremiumContractTcpTests
             {
                 peer.Select(sourceRosterSlot, inventoryNotices: [(1, 713)], premiumContracts: true, expertContract: type == 27);
                 AssertExactPremium(peer.PremiumInfo);
-                if (type == 27) AssertExpertNotice(peer.ExpertContract, expectedExpiry);
+                if (type == 27) AssertContractNotice(peer.ExpertContract, expectedExpiry);
                 That(Contracts().GetValueOrDefault(type) == long.MaxValue &&
                     fixture.Query("SELECT item_core FROM character_inventory_items WHERE item_uid=$p0", sourceUid) is [[string overflowCore]] &&
                     overflowCore == JsonSerializer.Serialize(originalCore), "C09溢出前真实旧期限为long.MaxValue，保有原UID两件完整Core");
@@ -310,14 +313,14 @@ internal static class PremiumContractTcpTests
             {
                 peer.Select(sourceRosterSlot, inventoryNotices: [(1, 713)], premiumContracts: true, expertContract: type == 27);
                 AssertExactPremium(peer.PremiumInfo);
-                if (type == 27) AssertExpertNotice(peer.ExpertContract, expectedExpiry);
+                if (type == 27) AssertContractNotice(peer.ExpertContract, expectedExpiry);
                 string before = AllAssets();
                 Send(peer); Reply(peer, false); peer.Barrier();
                 That(AllAssets() == before, "C09溢出拒绝后真实重连同正文仍拒绝，不借重连消耗源或截断期限");
                 peer.Send(7); peer.Expect(1, 7, [1]); peer.Expect(0, 2);
                 peer.Select(siblingRosterSlot, premiumContracts: true, expertContract: type == 27);
                 AssertExactPremium(peer.PremiumInfo);
-                if (type == 27) AssertExpertNotice(peer.ExpertContract, expectedExpiry);
+                if (type == 27) AssertContractNotice(peer.ExpertContract, expectedExpiry);
                 That(Contracts() is var contracts && contracts.Count == 1 && contracts.GetValueOrDefault(type) == long.MaxValue &&
                     fixture.Query("SELECT item_core FROM character_inventory_items WHERE item_uid=$p0", sourceUid) is [[string switchedCore]] &&
                     switchedCore == JsonSerializer.Serialize(originalCore), "C09溢出拒绝后同账号换角仍为原期限，原UID两件完整Core未消耗或复制");
@@ -328,7 +331,7 @@ internal static class PremiumContractTcpTests
             {
                 peer.Select(sourceRosterSlot, inventoryNotices: [(1, 713)], premiumContracts: true, expertContract: type == 27);
                 AssertExactPremium(peer.PremiumInfo);
-                if (type == 27) AssertExpertNotice(peer.ExpertContract, expectedExpiry);
+                if (type == 27) AssertContractNotice(peer.ExpertContract, expectedExpiry);
                 string before = AllAssets();
                 Send(peer); Reply(peer, false); peer.Barrier();
                 That(AllAssets() == before && Contracts().GetValueOrDefault(type) == long.MaxValue &&
@@ -347,7 +350,7 @@ internal static class PremiumContractTcpTests
                 if (lateRetained)
                 {
                     AssertExactPremium(peer.PremiumInfo);
-                    if (type == 27) AssertExpertNotice(peer.ExpertContract, expectedExpiry);
+                    if (type == 27) AssertContractNotice(peer.ExpertContract, expectedExpiry);
                 }
                 That(fixture.Query("SELECT item_core FROM character_inventory_items WHERE item_uid=$p0", sourceUid) is [[string restored]] &&
                     restored == JsonSerializer.Serialize(originalCore), $"C09晚SQL后新连接恢复原UID及{originalCore.Value}件完整Core再重试同正文");
@@ -357,10 +360,10 @@ internal static class PremiumContractTcpTests
             if (expiredExhausted)
             {
                 That(Contracts() is var expired && expired.Count == 1 && expired.GetValueOrDefault(type) == now - 1 &&
-                    peer.PremiumServices.Count == 2 && peer.PremiumServices.All(row => row.Key is 56 or 58 && row.Value == 0) &&
+                    peer.PremiumServices.Count == 0 &&
                     fixture.Query("SELECT item_core FROM character_inventory_items WHERE item_uid=$p0", sourceUid) is [[string expiredCore]] &&
                     expiredCore == JsonSerializer.Serialize(originalCore),
-                    "C09旧账号期限已过仍保留原值和原UID一件完整Core，选角1760仅56/58清除项且未激活22/27");
+                    "C09旧账号期限已过仍保留原值和原UID一件完整Core，选角1760为空，不伪造任何契约");
                 if (type == 27) That(peer.ExpertContract is [2, 0, 27, 0, 0, 0, 0, 0, 0, 0, 0],
                     "C09已过期达人66完整清零，不将持有源实体冒成有效资格");
             }
@@ -374,13 +377,10 @@ internal static class PremiumContractTcpTests
                 string stable = StableAssets();
                 Send(peer); Reply(peer, true);
                 AssertExactPremium(peer.Expect(0, 1760).Body);
-                if (type == 27)
-                {
-                    var notice = peer.Expect(0, 66).Body;
-                    That(notice.Length == 11 && U16(notice, 0) == 2 && notice[2] == 27 &&
-                        BinaryPrimitives.ReadInt64LittleEndian(notice.AsSpan(3)) == expectedExpiry - now,
-                        "C09同连接66按注入时钟投影同一已提交27期限");
-                }
+                var notice = peer.Expect(0, 66).Body;
+                That(notice.Length == 11 && U16(notice, 0) == 2 && notice[2] == type &&
+                    BinaryPrimitives.ReadInt64LittleEndian(notice.AsSpan(3)) == expectedExpiry - now,
+                    "C09同连接66按注入时钟投影同一已提交真实契约期限");
                 peer.Barrier(); // 默认屏障不吞未知包，额外源14会使本例失败。
                 That(Scalar("SELECT revision FROM characters WHERE id=$p0", sourceCharacter) == characterRevision + 1 &&
                     Scalar("SELECT revision FROM account_wallets WHERE account=$p0", fixture.Options.DevelopmentAccount) == walletRevision + 1 &&
@@ -406,14 +406,14 @@ internal static class PremiumContractTcpTests
         {
             peer.Select(sourceRosterSlot, premiumContracts: true, expertContract: type == 27);
             AssertExactPremium(peer.PremiumInfo);
-            if (type == 27) AssertExpertNotice(peer.ExpertContract, expectedExpiry);
+            if (type == 27) AssertContractNotice(peer.ExpertContract, expectedExpiry);
             string before = AllAssets();
             Send(peer); Reply(peer, false); peer.Barrier();
             That(AllAssets() == before, "C09真实重连不恢复已耗尽实体或重复续期");
             peer.Send(7); peer.Expect(1, 7, [1]); peer.Expect(0, 2);
             peer.Select(siblingRosterSlot, premiumContracts: true, expertContract: type == 27);
             AssertExactPremium(peer.PremiumInfo);
-            if (type == 27) AssertExpertNotice(peer.ExpertContract, expectedExpiry);
+            if (type == 27) AssertContractNotice(peer.ExpertContract, expectedExpiry);
             That(Contracts().Count == 1 && Contracts().GetValueOrDefault(type) == expectedExpiry &&
                 Scalar("SELECT count(*) FROM character_inventory_items WHERE item_uid=$p0", sourceUid) == 0,
                 "C09同账号换角复用同一期限，不复制实体");
@@ -429,7 +429,7 @@ internal static class PremiumContractTcpTests
         {
             peer.Select(sourceRosterSlot, premiumContracts: true, expertContract: type == 27);
             AssertExactPremium(peer.PremiumInfo);
-            if (type == 27) AssertExpertNotice(peer.ExpertContract, expectedExpiry);
+            if (type == 27) AssertContractNotice(peer.ExpertContract, expectedExpiry);
             That(Contracts().Count == 1 && Contracts().GetValueOrDefault(type) == expectedExpiry &&
                 Scalar("SELECT count(*) FROM character_inventory_items WHERE item_uid=$p0", sourceUid) == 0 &&
                 fixture.Query("PRAGMA foreign_key_check").Length == 0, "C09重启恢复已提交期限及耗尽状态");
@@ -455,8 +455,8 @@ internal static class PremiumContractTcpTests
             for (int i = 0; i < body[0]; i++)
                 That(entries.TryAdd(body[1 + i * 9], BinaryPrimitives.ReadInt64LittleEndian(body.AsSpan(2 + i * 9))), "C09目录不重复");
             That(entries.GetValueOrDefault((byte)type) == expectedExpiry - now && entries.ContainsKey((byte)type) &&
-                entries.All(row => row.Key == type || row.Key is 56 or 58 && row.Value == 0),
-                "C09目录对应同一已提交精确类型，附加56/58只清除旧状态");
+                entries.Count == 1,
+                "C09目录仅对应同一已提交精确类型，不附加未购买的56/58");
         }
         string StableAssets() => string.Concat(fixture.Query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT IN " +
             "('characters','character_inventory_items','character_inventory_slots','account_wallets','inventory_audit_log','sqlite_sequence') ORDER BY name")
@@ -471,9 +471,50 @@ internal static class PremiumContractTcpTests
             .Select(row => JsonSerializer.Serialize(row)).Order(StringComparer.Ordinal).ToArray());
     }
 
-    static void AssertExpertNotice(byte[] body, long expiry)
+    public static async Task RunLoginBannersAsync(ServerOptions options, string root, TcpTestResources resources)
     {
-        That(body.Length == 11 && U16(body, 0) == 2 && body[2] == 27, "达人沿NOTI66已确认type2/effect27布局");
+        await using var fixture = new TcpTestFixture(options, Path.Combine(root, "premium-login"), resources: resources);
+        var repository = new CharacterRepository(fixture.Database);
+        ushort first, second;
+        using (var owner = new AccountOwners().Acquire(fixture.Options.DevelopmentAccount, () => { }))
+        {
+            var seed = CharacterCreation.Prepare("BannerA", resources.Characters.Get(0), resources.Towns.Room,
+                resources.Towns.InitialReturn, resources.Learning.Get);
+            var created = repository.Create(owner, seed);
+            first = created.Slot;
+            second = repository.Create(owner, seed with { Name = "BannerB" }).Slot;
+            var now = DateTimeOffset.UtcNow;
+            repository.CommitInventory(owner, created, new(created.Inventory, created.Inventory with
+            {
+                AccountWallet = created.Inventory.AccountWallet.ActivateContract(22, 86400, now)
+                    .ActivateContract(56, 86400, now)
+            }, "premium_login_qualification_fixture"));
+        }
+        await fixture.StartAsync();
+        string before = fixture.Snapshot("SELECT premium_contracts FROM account_wallets");
+        using var peer = Open(fixture);
+        AssertBlackDiamondActor(peer.Select(first)[2].Body, active: true);
+        CheckRights();
+        peer.Send(63); peer.Expect(0, 53); peer.Barrier();
+        peer.Send(7); peer.Expect(1, 7, [1]); peer.Expect(0, 2);
+        peer.Select(second); CheckRights();
+        peer.Send(7); peer.Expect(1, 7, [1]); peer.Expect(0, 2);
+        peer.Select(first); CheckRights();
+        That(fixture.Snapshot("SELECT premium_contracts FROM account_wallets") == before,
+            "反复登录和换角只恢复既有霸王/黑钻横幅，不新增魔王、不续期或改写账号资格");
+
+        void CheckRights()
+        {
+            That(peer.PremiumServices.Keys.Order().SequenceEqual(new byte[] { 22, 56 }) &&
+                peer.DevilService0.AsSpan(3).IndexOfAnyExcept((byte)0) == -1,
+                "仅霸王和黑钻的真实账号，1760后实际收到22/56各一次66；不依赖84/97或错误58触发横幅");
+            peer.Barrier();
+        }
+    }
+
+    static void AssertContractNotice(byte[] body, long expiry, int type = 27)
+    {
+        That(body.Length == 11 && U16(body, 0) == 2 && body[2] == type, "有效契约沿NOTI66已确认type2/实际服务类型布局");
         long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         long remaining = BinaryPrimitives.ReadInt64LittleEndian(body.AsSpan(3));
         That(remaining >= Math.Max(0, expiry - now) && remaining <= Math.Max(0, expiry - now) + 5,

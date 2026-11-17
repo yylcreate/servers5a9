@@ -144,7 +144,7 @@ internal sealed class CreatureCatalog
             script.EvolutionSpecies ?? 0, Integer(item, "output index", 0),
             script.SkillRecoveryTime ?? 0, script.OverSkillRecoveryTime ?? 0, script.OverSkillLevel ?? 0)
         {
-            // 显式空名表示不显示实体名称，只有未声明时才使用装备名称兜底。
+            // 保留资源名称元数据及显式空声明，不把它作为实例自定义名。
             Name = script.Name ?? item.Section("name").Trim('`', ' ', '\r', '\n'),
             UsesExperienceItems = script.SelectiveGrowth is { UsingExperienceItem: not (null or 0) } growth &&
                 (growth.ItemA is >= 0 || growth.ItemB is >= 0 || growth.ExperienceItem is >= 0),

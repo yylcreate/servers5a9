@@ -23,8 +23,14 @@ internal static partial class DatabaseSchemaTests
             _ = new CharacterRepository(path);
             using (var db = Open(path))
             {
-                if (scenario == "precreated") Execute(db, "PRAGMA user_version=147; CREATE TRIGGER daily_preserve BEFORE INSERT ON character_pvp_daily_missions BEGIN SELECT RAISE(ABORT,'preserved'); END");
-                else Execute(db, "DROP TABLE character_pvp_daily_missions; PRAGMA user_version=147");
+                if (scenario == "precreated") {
+                    RemoveEmptyAuctionGoldFixtureSchema(db);
+                    Execute(db, "PRAGMA user_version=147; CREATE TRIGGER daily_preserve BEFORE INSERT ON character_pvp_daily_missions BEGIN SELECT RAISE(ABORT,'preserved'); END");
+                }
+                else {
+                    RemoveEmptyAuctionGoldFixtureSchema(db);
+                    Execute(db, "DROP TABLE character_pvp_daily_missions; PRAGMA user_version=147");
+                }
                 if (scenario == "conflict") Execute(db, "CREATE TABLE character_pvp_daily_missions(unknown INTEGER)");
                 if (scenario == "late-failure") Execute(db, "ALTER TABLE accounts DROP COLUMN disabled");
             }
@@ -58,6 +64,7 @@ internal static partial class DatabaseSchemaTests
             _ = new CharacterRepository(path);
             using (var db = Open(path))
             {
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, "DROP TABLE character_pvp_daily_missions; DROP TABLE character_pvp_mission_rewards; DROP TABLE character_pvp_mission_facts; PRAGMA user_version=146");
                 if (scenario == "fact-conflict") Execute(db, "CREATE TABLE character_pvp_mission_facts(unknown INTEGER)");
                 if (scenario == "claim-conflict") Execute(db, "CREATE TABLE character_pvp_mission_rewards(unknown INTEGER)");

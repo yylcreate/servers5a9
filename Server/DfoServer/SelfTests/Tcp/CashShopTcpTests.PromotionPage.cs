@@ -157,7 +157,7 @@ internal static partial class CashShopTcpTests
     static void AssertPromotionNativeUnavailableRefresh(WirePacket packet, long count, IReadOnlyList<ushort> extraEvents)
         => AssertPromotionNativeEvents(ReadPromotionNativeRefresh(packet), null, null, extraEvents, count);
 
-    static byte[] ReadPromotionNativeRefresh(WirePacket packet)
+    internal static byte[] ReadPromotionNativeRefresh(WirePacket packet)
     {
         That(packet is { Kind: 0, Opcode: 108, Protected: true }, "购买刷新沿原保护压缩108发布，不重复ACK");
         using var compressed = new MemoryStream(packet.Body);
@@ -180,8 +180,9 @@ internal static partial class CashShopTcpTests
 
     internal static void AssertPromotionNativeEvents(byte[] payload, long? count, bool? disabled, IReadOnlyList<ushort> extraEvents,
         long? unavailableCount = null, IReadOnlyList<ushort>? activeEvents = null, uint? battlePassEnd = null,
-        IReadOnlyDictionary<ushort, IReadOnlyList<uint>>? eventValues = null)
+        IReadOnlyDictionary<ushort, IReadOnlyList<uint>>? eventValues = null, bool calendarValidated = false)
     {
+        if (!calendarValidated) payload = ActivityCalendarWireChecks.LegacyDirectory(payload);
         activeEvents ??= [2395];
         // 333已有固定原生槽位；调用方的完整开放清单也可能含它，不得再作为追加项重复计数。
         extraEvents = extraEvents.Where(id => id != 333).ToArray();

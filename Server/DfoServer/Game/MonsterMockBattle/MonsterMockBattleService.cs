@@ -241,6 +241,15 @@ internal sealed class MonsterMockBattleService(IMonsterMockBattleStore store, Mo
         var at = Now;
         MailboxDelivery? mail = mailRewards.Count == 0 ? null : RewardMail(owner, character, mailRewards,
             "monster-mock-battle:" + identity.InstanceId.ToString("N"), "阿拉德谋略战通关奖励。", at);
-        return new(admission, before, after, mail, CoinChange(character, before, after, at));
+        var inventory = CoinChange(character, before, after, at);
+        if (mail is not null)
+        {
+            var grantResult = InventoryRewardGrantService.TryGrantItems(character with { Inventory = inventory.After }, mail.Items, items, goldLimits, pieces, at, allowOverflowMail: true);
+            if (!grantResult.Accepted) throw new MockBattleRejectedException("通关奖励无法入包");
+            var grant = grantResult.Plan!;
+            inventory = new(character.Inventory, grant.After, "monster_mock_battle_reward");
+            mail = grant.OverflowItems.IsEmpty ? null : mail with { Items = grant.OverflowItems };
+        }
+        return new(admission, before, after, mail, inventory);
     }
 }

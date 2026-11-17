@@ -1,4 +1,5 @@
 using DfoServer.Game.Characters;
+using DfoServer.Game.Inventory.Models;
 using DfoServer.Game.Dungeons;
 using DfoServer.Game.Party;
 using DfoServer.Game.Quests;
@@ -152,12 +153,12 @@ internal sealed partial class GameSession
         return refund.Seats;
     });
 
-    internal ImmutableArray<uint> RecoverEvildomWarRewards(IEvildomWarRewardStore store, EvildomWarRewardPolicy? policy = null, bool recoverHidden = true)
+    internal ClearRewardDelivery? RecoverEvildomWarRewards(IEvildomWarRewardStore store, EvildomWarRewardPolicy? policy = null, bool recoverHidden = true)
     {
         var capture = owner.Execute(() => Ready && Selected is { } character
             ? (Character: character, Epoch: SelectionEpoch) : default);
-        if (capture.Character is not { } selected) return [];
-        var hiddenMails = ImmutableArray.CreateBuilder<uint>();
+        if (capture.Character is not { } selected) return null;
+        var deliveries = ImmutableArray.CreateBuilder<ClearRewardDelivery>();
         if (policy is not null)
         {
             if (recoverHidden)
@@ -171,7 +172,7 @@ internal sealed partial class GameSession
                         if (!Ready || !ReferenceEquals(Selected, selected) || SelectionEpoch != capture.Epoch)
                             throw new InvalidOperationException("魔界实验室领奖恢复的角色上下文已变化");
                         var delivered = store.CommitEvildomWarHiddenReward(owner, selected.Id, snapshot);
-                        if (!delivered.Duplicate) hiddenMails.AddRange(delivered.MailIds);
+                        if (!delivered.Duplicate && delivered.Delivery is { } delivery) deliveries.Add(delivery);
                         return true;
                     });
                 }
@@ -191,8 +192,12 @@ internal sealed partial class GameSession
                 });
             }
         }
-        return owner.Execute(() => Ready && ReferenceEquals(Selected, selected) && SelectionEpoch == capture.Epoch
-            ? hiddenMails.ToImmutable().AddRange(store.RecoverEvildomWarRewards(owner, selected.Id)) : []);
+        return owner.Execute(() =>
+        {
+            if (!Ready || !ReferenceEquals(Selected, selected) || SelectionEpoch != capture.Epoch) return null;
+            deliveries.AddRange(store.RecoverEvildomWarDeliveries(owner, selected.Id));
+            return InstallClearRewards(deliveries, refresh: true);
+        });
     }
 
     internal EvildomWarHiddenRewardReceipt? CommitEvildomWarHiddenReward(EvildomWarRewardPolicy policy, IEvildomWarRewardStore store)
@@ -212,7 +217,12 @@ internal sealed partial class GameSession
         {
             if (!Ready || owner.Generation != capture.Generation || SelectionEpoch != current.Epoch ||
                 !ReferenceEquals(Selected, capture.Character) || !ReferenceEquals(evildomWar, current)) return null;
-            current.HiddenRewardCommit ??= store.CommitEvildomWarHiddenReward(owner, current.CharacterId, snapshot);
+            if (current.HiddenRewardCommit is null)
+            {
+                current.HiddenRewardCommit = store.CommitEvildomWarHiddenReward(owner, current.CharacterId, snapshot);
+                current.HiddenRewardCommit = current.HiddenRewardCommit with { Delivery = InstallClearRewards(
+                    current.HiddenRewardCommit.Delivery is { } delivery ? [delivery] : [], current.HiddenRewardCommit.Duplicate) };
+            }
             return new EvildomWarHiddenRewardReceipt(current, owner.Generation, current.HiddenRewardCommit);
         });
     }
@@ -267,8 +277,14 @@ internal sealed partial class GameSession
                 if (!Current()) return null;
                 current.RewardPlan = planned;
                 current.RewardCommit ??= store.CommitEvildomWarReward(owner, current.RewardPlan);
-                if (current.RewardCommit.Character is { } updated)
-                    Selected = updated;
+                if (current.RewardCommit.Duplicate)
+                {
+                    var restored = InstallClearRewards([], refresh: true);
+                    if (restored is not null) current.RewardCommit = current.RewardCommit with
+                        { Character = restored.Character, ChangedSlots = restored.Inventory.ChangedSlots };
+                }
+                else if (current.RewardCommit.Character is { } updated)
+                    Selected = updated with { WeddingHall = capture.Character.WeddingHall, Disguise = capture.Character.Disguise };
                 return new EvildomWarRewardReceipt(current, owner.Generation, current.RewardCommit);
             });
         }

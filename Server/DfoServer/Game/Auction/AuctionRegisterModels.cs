@@ -107,6 +107,8 @@ internal sealed record AuctionRegisterPlan(
     /// 落库后成为「这一行到期该退多少」的唯一依据（见 <see cref="AuctionListing.DepositGold"/>）。
     /// </summary>
     public int DepositGold { get; init; }
+    public AuctionCustodySource CustodySource { get; init; }
+    public AuctionPriceCurrency PriceCurrency { get; init; }
 }
 
 /// <summary>

@@ -390,7 +390,8 @@ internal static partial class LukeRaidRunTcpTests
                             if (phase == 0) ProductionFacility(peers.ToArray(), leader,
                                 definition.Resources.LukeObjects!, facilityRules, dungeon,
                                 entered[0].Single(packet => packet.Opcode == 28).Body[7], room, facilityCounts,
-                                phaseClears % 3, catalog.Script);
+                                catalog.Script.Phases[0].Dungeons.Single(row => row.Id == dungeon).HpRaw - phaseClears % 3,
+                                catalog.Script);
                             else
                             {
                                 foreach (var monster in SelfTestCatalogs.Rooms(resources.Archive).Get(room,

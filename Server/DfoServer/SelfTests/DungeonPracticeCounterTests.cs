@@ -131,6 +131,7 @@ internal static class DungeonPracticeCounterTests
             using var db = new SqliteConnection("Data Source=" + path); db.Open();
             void Execute(string sql) { using var command = db.CreateCommand(); command.CommandText = sql; command.ExecuteNonQuery(); }
             long Value(string sql) { using var command = db.CreateCommand(); command.CommandText = sql; return Convert.ToInt64(command.ExecuteScalar()); }
+            DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute("ALTER TABLE character_dungeon_state DROP COLUMN practice_used; ALTER TABLE character_dungeon_state DROP COLUMN practice_day; PRAGMA user_version=211;");
             if (scenario == "conflict") Execute("ALTER TABLE character_dungeon_state ADD COLUMN practice_used INTEGER NOT NULL DEFAULT 9;");
             if (scenario == "late-failure") Execute("ALTER TABLE accounts DROP COLUMN disabled;");

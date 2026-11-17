@@ -29,6 +29,7 @@ internal sealed record MailboxEntry(uint Id, long Revision, ushort RecipientId, 
     string Text, uint Gold, long Created, long? Expires, ushort State, bool System,
     ImmutableArray<MailboxAttachment> Attachments)
 {
+    public AuctionGoldMailSource? GoldSource { get; init; }
     public bool Available(long now) => State != 0 && (State == 3 || Expires is null || Expires > now);
     public int RemainingSeconds(long now) => Expires is null || State == 3 ? 0 : (int)Math.Clamp(Expires.Value - now, 0, int.MaxValue);
 }
@@ -37,7 +38,12 @@ internal sealed record MailboxSendPlan(MailboxRecipient Recipient, MailboxSendRe
     ImmutableArray<InventoryItem> Attachments, uint Fee, int Day, long Created);
 internal sealed record MailboxClaim(uint ClaimId, MailboxEntry Mail, MailboxAttachment? Attachment);
 internal sealed record MailboxClaimPlan(InventoryPlan Inventory, ImmutableArray<MailboxClaim> Claims,
-    ImmutableArray<InventoryItem> Items, ImmutableArray<uint> GoldMails, long Now, ImmutableArray<MailboxClaimChange> Results);
+    ImmutableArray<InventoryItem> Items, ImmutableArray<uint> GoldMails, long Now, ImmutableArray<MailboxClaimChange> Results)
+{
+    public int GoldChunkLimit { get; init; }
+}
+// 邮件仅投影当前封；剩余本金由稳定来源保存，不在一次领取中预建全部封数。
+internal sealed record AuctionGoldMailSource(string Key, long Revision, long Total, long Claimed, long Pending, long Remaining);
 internal readonly record struct MailboxStateChange(uint Id, ushort State);
 internal readonly record struct MailboxClaimChange(uint MailId, uint ClaimId, MailboxError Error = MailboxError.None);
 internal sealed record MailboxDelivery(string Key, MailboxRecipient Recipient, string SenderName, string Text, uint Gold,

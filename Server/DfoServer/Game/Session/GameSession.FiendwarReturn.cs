@@ -6,6 +6,10 @@ namespace DfoServer.Game.Session;
 
 internal sealed partial class GameSession
 {
+    internal bool CanReturnFiendwarDefeat(Guid run) => owner.Execute(() => Ready &&
+        formalDungeon?.Run.Snapshot.Identity.InstanceId == run && raidCombat is { } raid &&
+        raid.Battle.CanReturnFiendwarDefeat(raid.Actor, run));
+
     Location FiendwarReturnPosition(int area) => Selected is { Position.Town: 57 } character &&
         towns.Spawn(character.Position with { Area = checked((byte)area) }, completed) is { } position
             ? position : throw new InvalidDataException("漩涡系统退场缺少有效城镇落点");

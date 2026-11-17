@@ -119,6 +119,7 @@ internal static class DailyAttendanceTests
             finally { tx.Rollback(); }
             That(complete && read.GetAwaiter().GetResult().Total == 28, "外部writer不阻塞纯状态读取");
         }
+        DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(f.Path);
         f.Sql("DROP TABLE account_daily_attendance_claims;DROP TABLE account_daily_attendance_days;PRAGMA user_version=194");
         snapshot = f.Snapshot();
         f.Repository = new(f.Path);

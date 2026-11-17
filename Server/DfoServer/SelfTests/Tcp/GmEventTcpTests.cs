@@ -73,7 +73,7 @@ internal static partial class GmEventTcpTests
             !string.IsNullOrWhiteSpace(row.GetProperty("conditions").GetString())),
             "当前活动目录提供GM面板所需名称、用途和条件");
         foreach (var (id, defaultActive) in new[] { (64, true), (266, true), (312, true), (2520, true), (2037, true), (2378, true), (2395, true), (2514, true),
-            (2532, true), (2257, true), (228, true), (2370, true), (2208, true), (10005, true) })
+            (2532, true), (2257, true), (228, true), (2370, true), (2208, true), (10005, true), (2522, true) })
         {
             await State(id, "auto", defaultActive);
             foreach (string op in new[] { "on", "off", "auto" })

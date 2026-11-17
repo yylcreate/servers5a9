@@ -29,6 +29,7 @@ internal static partial class DatabaseSchemaTests
             RemoveEmptyPromotionFixtureSchema(db);
             RewindZeroExperience(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, "PRAGMA user_version=77");
         }
         string previous = Snapshot(path);
@@ -60,6 +61,7 @@ internal static partial class DatabaseSchemaTests
             RemoveEmptyPromotionFixtureSchema(db);
             RewindZeroExperience(db);
             RewindRaidLifecycle(db);
+            RemoveEmptyAuctionGoldFixtureSchema(db);
             Execute(db, "ALTER TABLE character_dungeon_settlement_receipts ADD COLUMN unexpected INTEGER;PRAGMA user_version=77");
         }
         string malformed = Snapshot(path);

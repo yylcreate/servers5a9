@@ -54,6 +54,7 @@ internal sealed record DungeonEntryPlan(
     public ImmutableArray<int> CompanionMapRows { get; init; } = [];
     // 按本次档次抽取的完整套装模板；入场、共享成员与复验沿用同一结果，不再重新随机。
     public ImmutableArray<SupportCompanionProfile> CompanionProfiles { get; init; } = [];
+    public ImmutableArray<AccountSupportCharacter> AccountSupports { get; init; } = [];
     // 资源侧准入：祭坛、塔与亡者峡谷不注入伴侣（DungeonDefinition.AllowsCompanionAi）；
     // 地图自带原生 [ai character] 行的房间照常叠加伴侣行。
     public bool AllowsCompanionAi { get; init; } = true;

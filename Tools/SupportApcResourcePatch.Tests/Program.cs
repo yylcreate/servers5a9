@@ -1,6 +1,36 @@
 using System.Text.Json;
 using PvfLib;
 
+if (args is ["--behavior-decisions", var decisionReport])
+{
+    SupportBehaviorTests.Run(null, decisionReport);
+    return;
+}
+
+if (args is ["--account-support-ai", var accountDelta, var accountReport])
+{
+    AccountSupportAiTests.Run(accountDelta, accountReport);
+    return;
+}
+
+if (args is ["--nen-utilities", var utilitiesBefore, var utilitiesAfter, var utilitiesReport])
+{
+    NenEmperorUtilityTests.Run(utilitiesBefore, utilitiesAfter, utilitiesReport);
+    return;
+}
+
+if (args is ["--nen-damage", var damageBefore, var damageAfter, var damageReport])
+{
+    NenEmperorCooldownTests.Run(damageBefore, damageAfter, damageReport, boostDamage: true);
+    return;
+}
+
+if (args is ["--nen-cooldowns", var cooldownBefore, var cooldownAfter, var cooldownReport])
+{
+    NenEmperorCooldownTests.Run(cooldownBefore, cooldownAfter, cooldownReport);
+    return;
+}
+
 if (args is ["--buff-boost", var buffBefore, var buffAfter, var buffReport])
 {
     SupportBuffBoostTests.Run(buffBefore, buffAfter, buffReport);
@@ -164,7 +194,7 @@ internal sealed class DecisionReplay(Dictionary<string, List<ScriptToken>> progr
     public int Run() => Evaluate("action.ai", 0);
     int Evaluate(string name, int depth)
     {
-        if (depth > 64) throw new InvalidDataException("Unbounded AI import chain");
+        if (depth >= programs.Count) throw new InvalidDataException("Unbounded AI import chain");
         int offset = 1;
         return Parse(programs[name], ref offset).Run(this, depth);
     }
@@ -210,7 +240,7 @@ internal sealed class DecisionReplay(Dictionary<string, List<ScriptToken>> progr
             case "[set party member]": return Party && args[0].Value == -1;
             case "[check use skill]": return Skills.Contains(args[0].Value);
             case "[check party buff on]": return Buffs.Contains(args[1].Value);
-            case "[check skill on]": return Active.Contains(args[0].Value) && (args[0].Value != 42 || definition.Id == 9986);
+            case "[check skill on]": return Active.Contains(args[0].Value) && (args[0].Value != 42 || definition.Id is 9986 or 36900);
             case "[party member hp]": return args[0].Text == "%<" && Hp < Number(1);
             case "[last result]": return args[0].Text == ">=" && lastResult >= Number(1);
             case "[void]":

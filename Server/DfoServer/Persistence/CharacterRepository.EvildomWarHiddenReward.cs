@@ -73,22 +73,10 @@ internal sealed partial class CharacterRepository
         bool accounted = command.ExecuteScalar() is string finalJson &&
             ReadWarJson<EvildomWarRewardSnapshot>(finalJson) is { } final &&
             final.Reward.Items.Any(item => item.Group == 1);
-        var mails = ImmutableArray.CreateBuilder<uint>();
-        if (!accounted)
-        {
-            var recipient = FindMailRecipientById(db, tx, characterId);
-            if (recipient is null || recipient.Account != owner.Account) throw new InvalidOperationException("魔界实验室收件归属变化");
-            foreach (var batch in snapshot.Items.Chunk(10))
-            {
-                var delivery = new MailboxDelivery($"evildom-war-hidden:{snapshot.Completion.BattleId:N}:{characterId}:{mails.Count}",
-                    recipient, "魔界大战实验室", "实验室额外奖励已永久保存，请领取附件。", 0, [..batch],
-                    snapshot.Completion.Created.ToUnixTimeSeconds());
-                var (error, mailId) = DeliverMailInTransaction(db, tx, delivery);
-                if (error != MailboxError.None || mailId == 0) throw new InvalidOperationException("魔界实验室奖励邮件失败: " + error);
-                mails.Add(mailId);
-            }
-        }
-        var result = mails.ToImmutable();
+        var granted = accounted ? null : GrantClearRewardInTransaction(db, tx, owner, characterId, snapshot.Items,
+            $"evildom-war-hidden:{snapshot.Completion.BattleId:N}:{characterId}", "魔界大战实验室",
+            snapshot.Completion.Created.ToUnixTimeSeconds());
+        var result = granted?.MailIds ?? [];
         command.Parameters.AddWithValue("$reward", content);
         command.Parameters.AddWithValue("$mails", JsonSerializer.Serialize(result));
         command.CommandText = """
@@ -96,7 +84,7 @@ internal sealed partial class CharacterRepository
             VALUES($id,$account,$battle,$reward,$mails)
             """;
         command.ExecuteNonQuery(); tx.Commit();
-        return new EvildomWarHiddenRewardCommit(result, accounted);
+        return new EvildomWarHiddenRewardCommit(result, accounted) { Delivery = granted };
     });
 
     static EvildomWarHiddenRewardCommit? ReadEvildomWarHiddenReward(SqliteConnection db, SqliteTransaction tx, string account,

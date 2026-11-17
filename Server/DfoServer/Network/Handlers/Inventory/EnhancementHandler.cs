@@ -1,6 +1,7 @@
 using DfoServer.Game.Inventory.Models;
 using DfoServer.Game.Inventory.Services;
 using DfoServer.Game.Guild;
+using DfoServer.Game.Events;
 using DfoServer.GameWorld.Items;
 using DfoServer.Infrastructure;
 using DfoServer.Network.Builders.Inventory;
@@ -11,7 +12,8 @@ using DfoServer.Network.Protocol;
 namespace DfoServer.Network.Handlers.Inventory;
 
 internal sealed class EnhancementHandler(InventoryEnhancementService service, InventoryProjection projection, ServerLog log,
-    GuildNpcBenefitService? guildBenefits = null, EquipmentUpgradeAnnouncementProjection? announcements = null) : IGameCommandModule
+    GuildNpcBenefitService? guildBenefits = null, EquipmentUpgradeAnnouncementProjection? announcements = null,
+    ServerEventService? events = null) : IGameCommandModule
 {
     public void Register(GameCommandRegistry commands) => commands.Register(CmdPacketType.UPGRADE_ITEM, Handle, nameof(EnhancementHandler));
     async Task<CommandResult> Handle(GameConnectionContext context, Packet packet)
@@ -41,8 +43,7 @@ internal sealed class EnhancementHandler(InventoryEnhancementService service, In
         }
         catch (Exception error) when (error is InvalidDataException or FileNotFoundException or KeyNotFoundException or OverflowException)
         { resourceInvalid = true; }
-        var result = resourceInvalid || context.Activity?.BlocksTownActions == true ? InventoryResult.Reject(InventoryEnhancementService.Rejection) :
-            context.Session.PlanAndCommitInventory(character =>
+        InventoryResult Plan(DfoServer.Game.Characters.Character character, InventoryEventPrecondition? required = null)
             {
                 if (!ReferenceEquals(character, capture.Selected)) return InventoryResult.Reject(InventoryEnhancementService.Rejection);
                 try
@@ -51,15 +52,21 @@ internal sealed class EnhancementHandler(InventoryEnhancementService service, In
                         request.Mode == EnhancementMode.Amplify ? "equip amplify upgrade buff" : "equip upgrade buff",
                         (character.Inventory.Find(request.Target)?.Core.Upgrade ?? 0) + 1) ?? 0;
                     return service.Plan(character, request, out receipt, guildSuccessPercent: bonus,
-                        canUseSource: id => context.Session.CanUseStackableItem(character, id, automatic: true));
+                        canUseSource: id => context.Session.CanUseStackableItem(character, id, automatic: true), requiredEvent: required);
                 }
                 catch (Exception error) when (error is InvalidDataException or FileNotFoundException or KeyNotFoundException or OverflowException)
                 {
                     resourceInvalid = true;
                     return InventoryResult.Reject(InventoryEnhancementService.Rejection);
                 }
-            }, InventoryEnhancementService.Rejection,
-                effectItem: effectSource);
+            }
+        bool special = capture.Selected?.Inventory.Find(new(InventoryListType.Main, request.MaterialSlot))?.Core.ItemId ==
+            PumpkinballAmplifierPolicy.MaterialId;
+        var result = resourceInvalid || context.Activity?.BlocksTownActions == true ? InventoryResult.Reject(InventoryEnhancementService.Rejection) :
+            special ? events is null ? InventoryResult.Reject(InventoryEnhancementService.Rejection) :
+                context.Session.PlanAndCommitPumpkinballInventory(events, (character, required) => Plan(character, required),
+                    InventoryEnhancementService.Rejection) :
+                context.Session.PlanAndCommitInventory(character => Plan(character), InventoryEnhancementService.Rejection, effectItem: effectSource);
         bool Guard() => result.Receipt is { } committed ? context.Session.CanPublishInventory(committed) : SameSelection();
         log.Write("enhancement", new { Connection = context.Id, request.Mode, TargetList = request.Target.List,
             TargetSlot = request.Target.Index, request.MaterialSlot, result.Accepted, result.Error,

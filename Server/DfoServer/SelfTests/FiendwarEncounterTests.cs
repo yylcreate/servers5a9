@@ -28,6 +28,18 @@ internal static class FiendwarEncounterTests
         Reject<ArgumentException>(() => new FiendwarCombatScale([]), "零参与者不得创建遭遇");
         Reject<ArgumentException>(() => new FiendwarCombatScale([1, 1]), "重复身份不能虚增倍率");
         Reject<ArgumentException>(() => new FiendwarCombatScale([1, 2, 3, 4, 5]), "普通遭遇最多四人");
+        foreach (int grade in new[] { 1, 2, 3 })
+            foreach (int count in new[] { 1, 2, 3, 4 })
+            {
+                var scale = new FiendwarCombatScale(Enumerable.Range(1, count).Select(n => (ushort)n), grade: grade);
+                That(scale.ScaleHp(1200) == (ulong)(count * 100 * (grade + 2)) &&
+                    scale.ScaleDefense(300) == (ulong)(100 * (grade + 2)) &&
+                    scale.ScaleAttack(100) == (ulong)(40 + count * 15), "Grade按Lv1线性加HP和防御，攻击不随Grade变化");
+            }
+        That(new FiendwarCombatScale([1, 2, 3, 4], grade: 3).ScaleHp(ulong.MaxValue) == ulong.MaxValue,
+            "升级大生命值在ulong上限钳制，不回绕成小血量");
+        Reject<ArgumentException>(() => new FiendwarCombatScale([1], grade: 4), "军团Grade超过三级拒绝");
+        Reject<ArgumentException>(() => new FiendwarCombatScale([1], original: true, grade: 2), "原引导不套动态军团升级");
         var clock = DateTimeOffset.FromUnixTimeSeconds(1793410200);
         var instance = Guid.NewGuid();
         var identity = new DungeonRunIdentity(1, 0, 0, instance, 2);

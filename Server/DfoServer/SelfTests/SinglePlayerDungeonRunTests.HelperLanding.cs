@@ -45,6 +45,22 @@ internal static partial class SinglePlayerDungeonRunTests
         That(doors.Select(door => door.Exit).SequenceEqual(new byte[] { 4, 1, 2, 8 }) &&
             doors[0].Point == new DungeonLanding(88, 152) && doors[1].Point == new DungeonLanding(136, 152),
             "从完整八整数门坐标生成方向各异的安全落点");
+        var habitatRoom = room with { Map = map with { Id = 60085 } };
+        var habitatDoors = new List<DungeonDoorLanding>();
+        var habitatFallback = HelperHellLanding.Read(habitatRoom, gateTokens, Resolve, Read, null, habitatDoors);
+        That(habitatDoors.Count == 4 && habitatDoors[0] == new DungeonDoorLanding(4, new(104, 152)) &&
+            habitatDoors.Skip(1).SequenceEqual(doors.Skip(1)) && habitatFallback == fallback,
+            "恐怖栖息地仅左门向右多退一格，其余方向、普通地图和柱旁回退保持");
+        PvfToken[] BlockedHabitat(string path) => path == "map/tile/base.til"
+            ? [new(3, 2), .. Enumerable.Range(0, 14 * 20).Select(index => new PvfToken(0, index % 14 == 7 ? 2 : 0))] : [];
+        habitatDoors.Clear();
+        HelperHellLanding.Read(habitatRoom, gateTokens, Resolve, BlockedHabitat, null, habitatDoors);
+        That(habitatDoors.Single(door => door.Exit == 4).Point == new DungeonLanding(152, 152),
+            "右移候选的相邻格阻挡时继续寻找九格安全点，不直接平移或退回旧点");
+        habitatDoors.Clear();
+        HelperHellLanding.Read(habitatRoom, gateTokens, Resolve,
+            _ => [new(3, 2), .. Enumerable.Repeat(new PvfToken(0, 2), 14 * 20)], null, habitatDoors);
+        That(habitatDoors.Count == 0, "恐怖栖息地没有九格安全区时不发布门口坐标");
         var doorwayRoom = room with { HelperLanding = fallback, HelperDoorLandings = doors };
         var gateMaze = new DungeonMaze(0, 2, 1, "BB EE", [new(0, 0)], [new(1, 0)], [], []);
         That(HelperHellLanding.Select(doorwayRoom, gateMaze) == doors[1].Point,

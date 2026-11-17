@@ -144,6 +144,7 @@ internal static partial class SinglePlayerDungeonRunTests
                 "MAI3保留身份和HP字段并将冻结攻击倍率送到第七参数");
             That(ReferenceEquals(scaled.MonsterAiRooms.Freeze(3, start), actual), "同房共享快照不重算遭遇人数");
         }
+        VerifyFiendwarGradeMonsterAi(entry, route, authority, settings);
         VerifyMonsterAiFile();
         Console.WriteLine($"PASS monster ai: {Count-before} checks");
 
@@ -153,6 +154,46 @@ internal static partial class SinglePlayerDungeonRunTests
                 monsterAi: settings, sharedMonsterAi: shared), "AI配置不影响资源路线准入:" + reason);
             return created!;
         }
+    }
+
+    internal static void RunFiendwarGradeMonsterAi()
+    {
+        var start = new DungeonMap("map", new(0, 0), 1, "map/ai-start.map");
+        var boss = new DungeonMap("boss", new(1, 0), 2, "map/ai-boss.map");
+        var maze = new DungeonMaze(0, 2, 1, "fiendwar-grade", [start.Position], [boss.Position], [start, boss], []);
+        var entry = new DungeonEntryPlan(99, 17, 3, 3145, 0, 0, maze, start, boss);
+        var route = new DungeonFixedRoute([Plan(start, 10), BossPlan(boss, 11)], [new(start.Position, boss.Position)]);
+        VerifyFiendwarGradeMonsterAi(entry, route, new FixtureCombatAuthority(), new DungeonMonsterAiSettings());
+    }
+
+    static void VerifyFiendwarGradeMonsterAi(DungeonEntryPlan entry, DungeonFixedRoute route,
+        FixtureCombatAuthority authority, DungeonMonsterAiSettings settings)
+    {
+        foreach (int grade in new[] { 1, 2, 3 })
+            foreach (int count in new[] { 1, 2, 3, 4 })
+            {
+                settings.Replace([new(3, null, HitPoints: new() { Multiplier = 2 }, Defense: new() { Multiplier = 3 })], true);
+                var scale = new Game.Raids.FiendwarCombatScale(Enumerable.Range(1, count).Select(n => (ushort)n), grade: grade);
+                That(SinglePlayerDungeonRun.TryCreate(entry with { FiendwarScale = scale }, 1, 100, route, authority,
+                    out var graded, out var reason, monsterAi: settings), "配置与军团等级进入同一真实Run:" + reason);
+                var actual = graded!.CurrentMonsterAi!;
+                That(Math.Abs(actual.HitPoints.Number - count * (grade + 2) / 6f) < 0.000001f &&
+                    Math.Abs(actual.Defense.Number - (grade + 2)) < 0.000001f &&
+                    (count == 4 ? actual.AttackPower.Mode == MonsterAiMode.Native :
+                        actual.AttackPower == new MonsterAiValue(MonsterAiMode.Multiplier, (40 + count * 15) / 100f)),
+                    "HP合配置和人数再乘Grade，防御合配置再乘Grade，攻击仅人数倍率");
+                var packet = MonsterAiPackets.Encode(6, 3, 1, 9, new(0, 0), actual);
+                That(BinaryPrimitives.ReadUInt32LittleEndian(packet.AsSpan(56)) == 2 &&
+                    BinaryPrimitives.ReadUInt32LittleEndian(packet.AsSpan(64)) == 2 &&
+                    BinaryPrimitives.ReadSingleLittleEndian(packet.AsSpan(60)) == actual.HitPoints.Number &&
+                    BinaryPrimitives.ReadSingleLittleEndian(packet.AsSpan(68)) == actual.Defense.Number,
+                    "Grade继续使用既有MAI的HP和防御倍率字段，不新增猜测导航字节");
+            }
+        settings.Replace([], false);
+        That(SinglePlayerDungeonRun.TryCreate(entry with { FiendwarScale = new([1, 2, 3, 4], grade: 2) },
+            1, 100, route, authority, out var fullGrade, out _) && fullGrade!.CurrentMonsterAi is
+            { HitPoints.Mode: MonsterAiMode.Multiplier, Defense.Mode: MonsterAiMode.Multiplier, AttackPower.Mode: MonsterAiMode.Native },
+            "四人升级军团在GM配置关闭时仍发送HP和防御倍率");
     }
 
     static void VerifyMonsterAiFile()

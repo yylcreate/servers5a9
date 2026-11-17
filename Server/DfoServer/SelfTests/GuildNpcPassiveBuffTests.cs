@@ -68,6 +68,36 @@ internal static class GuildNpcPassiveBuffTests
             var reselected = Plan();
             That(reselected.Added is [{ Value: 1277 }] && !forced.IsCurrent(),
                 "同角色重新选角按新epoch恢复永久属性");
+            var alt = repository.Create(owner, new("GuardianAlt", location, location));
+            const long now = 1700000000;
+            Sql($"""
+                INSERT INTO guilds(guild_id,name,address,master_character_id,created_at_unix)
+                VALUES(2,'小号公会','guardian-alt',{alt.Id},1000);
+                INSERT INTO guild_members(guild_id,character_id,grade,joined_at_unix) VALUES(2,{alt.Id},1,1000);
+                INSERT INTO guild_benefits(guild_id,type,value,expires_unix) VALUES
+                    (1,3,167,0),(2,1,10,0),(2,3,168,{now + 1}),(2,5,169,0);
+                """);
+            var selectedBefore = session.Selected;
+            var epochBefore = session.SelectionEpoch;
+            var captured = economy.CaptureCombatBenefits(owner, alt.Id, now, npcs);
+            That(captured.Select(row => row.Value).SequenceEqual(new uint[] { 168, 169, 1276 }) &&
+                captured[0].ExpiresUnix == now + 1 && captured[1].ExpiresUnix == 0,
+                "未选中小号按自己的会籍冻结限时/永久属性及一级守护神，不继承主号二级档位或经验福利");
+            That(ReferenceEquals(session.Selected, selectedBefore) && session.SelectionEpoch == epochBefore &&
+                repository.LoadCharacter(owner, alt.Slot).Revision == alt.Revision,
+                "小号公会来源查询不切换Selected、不改epoch或小号资产版本");
+            That(economy.CaptureCombatBenefits(owner, alt.Id, now + 1, npcs).Select(row => row.Value)
+                    .SequenceEqual(new uint[] { 169, 1276 }) && captured[0].Value == 168,
+                "限时福利到期不再授予，新查询不修改已经冻结的本局来源");
+            That(Plan().Added.Select(row => row.Value).SequenceEqual(new uint[] { 167, 1277 }),
+                "小号读取后主号正常福利投影仍使用主号自己的公会和守护神等级");
+            using (var stranger = owners.Acquire("guardian-stranger", static () => { }))
+                That(repository.ReadGuildNpcs(stranger, alt.Id, GuildNpcTests.Synthetic(), now) is null &&
+                    economy.CaptureCombatBenefits(stranger, alt.Id, now, npcs).IsEmpty,
+                    "稳定角色ID不能越过账号owner读取其他账号的小号公会福利");
+            Sql($"DELETE FROM guild_members WHERE character_id={alt.Id}");
+            That(economy.CaptureCombatBenefits(owner, alt.Id, now, npcs).IsEmpty && captured.Length == 3,
+                "无会籍小号没有公会增益，退会不回写本局已冻结来源");
             Sql($"DELETE FROM guild_members WHERE character_id={character.Id}");
             var left = Plan();
             That(left.Removed.Contains(1277u) && left.Added.Length == 0 && !reselected.IsCurrent() &&

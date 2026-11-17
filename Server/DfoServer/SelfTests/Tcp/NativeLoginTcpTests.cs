@@ -46,6 +46,7 @@ internal static class NativeLoginTcpTests
         {
             peer.Send(1, NativeLoginWire.Login(account));
             peer.Expect(1, 1);
+            TestCheck.That(peer.Expect(0, 1643).Body.Length == 496, "首次角色名册前先填充完整礼遇资格缓存");
             return (peer, peer.Expect(0, 2).Body);
         }
         catch

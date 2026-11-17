@@ -160,9 +160,18 @@ internal static class PromotionNativeDesignPageTests
         foreach (int[] ids in new int[][] { [0], [-1], [101, 101] })
             Reject<InvalidDataException>(() => SeriaLuckPackets.EventInfoCompressed(extra, active,
                 [page with { ShowItemIds = ids }]), "日历展示道具拒绝无效或重复模板");
-        foreach (ushort id in new ushort[] { 0, 9, 2037, 2532 })
+        foreach (ushort id in new ushort[] { 0, 9 })
             Reject<InvalidDataException>(() => SeriaLuckPackets.EventInfoCompressed(extra, active, [page with { EventId = id }]),
-                "设计页不能覆盖保留或既有目录ID");
+                "设计页不能使用原生保留ID");
+        foreach (ushort id in new ushort[] { 2037, 2532 })
+        {
+            byte[] replaced = Inflate(SeriaLuckPackets.EventInfoCompressed(extra, active, [page with { EventId = id }]));
+            That(System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(replaced) == 4 &&
+                replaced.AsSpan().IndexOf(CharacterName.Encoding.GetBytes(page.Title)) >= 0,
+                "既有活动补齐日历扩展正文，仍只保留原四项目录");
+        }
+        Reject<InvalidDataException>(() => SeriaLuckPackets.EventInfoCompressed(extra, active,
+            [page with { EventId = 2037 }], includeSeriaLuck: false), "禁用赛丽亚目录时不能偷偷补回");
         Reject<InvalidDataException>(() => SeriaLuckPackets.EventInfoCompressed(extra, active, [page, page]), "同页不能重复入目录");
     }
 

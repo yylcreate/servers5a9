@@ -20,6 +20,7 @@ internal sealed record PartyDungeonNotice(PartyDungeonNoticeKind Kind, PartyMemb
 {
     public ImmutableArray<ushort> AntonRejoinDeaths { get; init; } = [];
     public ImmutableArray<EvildomWarPartyReward> EvildomWarRewards { get; init; } = [];
+    internal (string Error, int Code)? FiendwarClearFailure { get; init; }
 }
 
 internal sealed record AntonHpDisplay(ushort Squad, ImmutableArray<ushort> Members, uint UsedCoins, uint Context, ImmutableArray<uint> Values);
@@ -416,9 +417,26 @@ internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party,
 
     void AppendBattleNotices(PartyMember[] current, List<PartyDungeonNotice> notices)
     {
-        if (GameSession.CompleteRaidPartyDungeon(current, Id, out var change))
-            // 仅传播已提交事实；重复死亡可重同步当前view，但绝不再次推进阶段。
-            notices.Add(new(PartyDungeonNoticeKind.RaidBattleSync, current[0], current, current[0].Actor.Session.CurrentFormalDungeonScene(), RaidBattleChange: change));
+        try
+        {
+            if (GameSession.CompleteRaidPartyDungeon(current, Id, out var change))
+            {
+                for (int index = 0; index < notices.Count; index++)
+                    if (notices[index] is { Kind: PartyDungeonNoticeKind.Death, Death: { } death } notice)
+                    {
+                        var refreshed = notice.Recipient.Actor.Session.RefreshFiendwarClearDeath(death);
+                        notices[index] = notice with { Death = refreshed, Scene = refreshed.Receipt };
+                    }
+                // 仅传播已提交事实；重复死亡可重同步当前view，但绝不再次推进阶段。
+                notices.Add(new(PartyDungeonNoticeKind.RaidBattleSync, current[0], current, current[0].Actor.Session.CurrentFormalDungeonScene(), RaidBattleChange: change));
+            }
+        }
+        catch (System.Data.Common.DbException error) when (current[0].Actor.Session.CurrentFormalDungeonScene()?.Entry.RaidEntry?.Kind == RaidKind.Fiendwar)
+        {
+            // 个人死亡账本已经提交，位置批次独立回滚；保留原ClearFact供原共享完成入口重放。
+            notices.Add(new(PartyDungeonNoticeKind.RaidBattleSync, current[0], current,
+                current[0].Actor.Session.CurrentFormalDungeonScene()) { FiendwarClearFailure = (error.GetType().Name, error.ErrorCode) });
+        }
         AppendEvildomWarNotices(current, notices);
     }
 
@@ -522,7 +540,7 @@ internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party,
     });
 
     // 恢复退场已由同一固定owner组整体提交，不能逐人Detach后再以缩小的组合重入Execute。
-    internal void CompleteFiendwarKeyRecovery(PartyMember[] exited)
+    internal void CompleteFiendwarReturn(PartyMember[] exited)
     {
         if (!IsExecuting || exited.Any(member => !members.Contains(member) ||
             member.Actor.Session.Phase != SessionPhase.Town))

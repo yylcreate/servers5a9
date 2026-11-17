@@ -29,7 +29,7 @@ internal static partial class PartyDungeonTcpTests
         }
         string before = fixture.Snapshot();
         alpha.Send(16,Coop.Selection(400000046,0,2));
-        That(group.All()[0].Any(packet => packet is { Kind:1,Opcode:16,Body:[0,9,0,0] }) && fixture.Snapshot() == before,
+        That(group.All()[0].Any(packet => packet is { Kind:1,Opcode:16,Body:[0,9,0,1] }) && fixture.Snapshot() == before,
             "队员未完成前序则整队不扣疲劳、不建立尝试");
         fixture.Sql("INSERT INTO character_prey_normal_progress VALUES($p0,'preynorm1',$p1,$p2,4)",beta.Id,day,branch);
         alpha.Send(16,Coop.Selection(400000046,0,2)); group.ReadEntry(group.All()); group.Load();

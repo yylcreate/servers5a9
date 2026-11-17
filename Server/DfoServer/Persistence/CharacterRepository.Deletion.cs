@@ -88,7 +88,11 @@ internal sealed partial class CharacterRepository
         if (expected.MarriageBusy) throw new InvalidDataException("角色存在有效婚约或未结清婚礼礼金，不能删除");
         RequireDeletionDependencies(db, tx);
         RemoveTagEvildomCharacter(db, tx, owner.Account, expected.Id);
-        RemoveImperialArenaCharacter(db, tx, owner.Account, expected.Id);
+        RemoveImperialArenaCharacter(db, tx, owner, expected.Id);
+        // 同一删角事务内结清困难奖励可能递增库存版本；身份与占用仍须保持最初核验结果。
+        var afterRewards = ReadDeletionTarget(db, tx, owner.Account, expected.Slot);
+        if (afterRewards with { Revision = expected.Revision } != expected)
+            throw new InvalidOperationException("Character deletion identity changed during reward settlement");
         RemovePvpTotalCharacter(db, tx, owner.Account, expected.Id);
         using var command = db.CreateCommand();
         command.Transaction = tx;
@@ -166,6 +170,8 @@ internal sealed partial class CharacterRepository
         command.CommandText = "DELETE FROM item_purchase_counts WHERE account=$account AND character_id=$id";
         command.ExecuteNonQuery();
         // 发给其他角色的邮件保留发送者快照；本角色收件邮箱连同历史和托管资产一并清理。
+        command.CommandText = "DELETE FROM auction_gold_deliveries WHERE recipient_id=$id AND recipient_account=$account";
+        command.ExecuteNonQuery();
         command.CommandText = "DELETE FROM mailbox_audit_log WHERE mail_id IN (SELECT mail_id FROM mailbox_messages WHERE recipient_id=$id AND recipient_account=$account)";
         command.ExecuteNonQuery();
         command.CommandText = "DELETE FROM mailbox_attachments WHERE mail_id IN (SELECT mail_id FROM mailbox_messages WHERE recipient_id=$id AND recipient_account=$account)";
@@ -187,7 +193,7 @@ internal sealed partial class CharacterRepository
         command.CommandText = "DELETE FROM characters WHERE id=$id AND account=$account AND slot=$slot AND name=$name AND revision=$revision";
         command.Parameters.AddWithValue("$slot", expected.Slot);
         command.Parameters.AddWithValue("$name", expected.Name);
-        command.Parameters.AddWithValue("$revision", expected.Revision);
+        command.Parameters.AddWithValue("$revision", afterRewards.Revision);
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("Character deletion identity or revision changed");
         tx.Commit();
         return expected;
@@ -196,7 +202,7 @@ internal sealed partial class CharacterRepository
     static void RequireDeletionDependencies(SqliteConnection db, SqliteTransaction tx)
     {
         var affected = DeletionTables.Concat(["characters", "cube_premium", "item_making_skill_info", "character_inventory_items", "character_inventory_slots",
-            "inventory_avatar_details", "inventory_creature_details", "mailbox_messages", "mailbox_attachments", "mailbox_audit_log",
+            "inventory_avatar_details", "inventory_creature_details", "mailbox_messages", "mailbox_attachments", "mailbox_audit_log", "auction_gold_deliveries",
             "shop_purchase_counts", "item_purchase_counts", "account_completed_quests", "account_pvp_private_characters", "account_adventure_representatives",
             // ON DELETE SET NULL保留眩惑本周名额，不能加入按角色删除的表清单。
             "account_dazzlement_tower_bindings",

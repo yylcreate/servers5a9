@@ -9,7 +9,11 @@ internal readonly record struct AmplificationLevel(byte Level, long Weight);
 internal readonly record struct AmplificationDropOption(byte Type, int Weight);
 internal sealed record AmplificationMaterial(AmplificationOperation Operation, int Count, byte Option,
     ImmutableArray<AmplificationLevel> Levels, int MinimumItemLevel = 0, int MaximumItemLevel = 255,
-    bool Village = true, bool SeriaRoom = true);
+    bool Village = true, bool SeriaRoom = true)
+{
+    public ImmutableHashSet<byte>? EquipmentSlots { get; init; }
+    public ImmutableHashSet<int> ExcludedRarities { get; init; } = [];
+}
 internal sealed record AmplificationRules(int MinimumLevel, ImmutableDictionary<byte, int> BaseValues,
     ImmutableDictionary<int, float> RarityWeights, ImmutableDictionary<int, int> GradeCorrections,
     ImmutableDictionary<(AmplificationOperation Operation, int ItemId), AmplificationMaterial> Materials)
@@ -88,6 +92,26 @@ internal sealed class AmplificationCatalog
             if (rows.IsEmpty || rows.Any(row => row.Level is < 0 or > 31 || row.Weight < 0) || !rows.Any(row => row.Weight > 0))
                 throw new InvalidDataException("黄金增幅书等级权重无效");
             result = result with { Levels = rows.Select(row => new AmplificationLevel((byte)row.Level, row.Weight)).ToImmutableArray() };
+        }
+        if (document.Sections.Any(section => section.Name == "check usable equip type"))
+            result = result with { EquipmentSlots = AmplifyUpgradeCatalog.EquipmentSlots(One(document.Sections, "check usable equip type"), resolve) };
+        if (document.Sections.Any(section => section.Name == "unable use rarity"))
+        {
+            var section = One(document.Sections, "unable use rarity");
+            string[] names = ["common", "uncommon", "rare", "unique", "epic", "chronicle", "legendary"];
+            if (!section.Children.IsEmpty || section.Values.Any(token => token.Type != 6))
+                throw new InvalidDataException("增幅道具禁用稀有度无效");
+            var rarities = ImmutableHashSet.CreateBuilder<int>();
+            for (int i = 0; i < section.Values.Length; i++)
+            {
+                string name = resolve(section.Values[i].Value);
+                // 新版书以rare normal声明普通稀有子类；normal不能脱离rare单独出现。
+                if (name == "normal" && i > 0 && resolve(section.Values[i - 1].Value) == "rare") continue;
+                int rarity = Array.IndexOf(names, name);
+                if (rarity < 0) throw new InvalidDataException("增幅道具禁用稀有度无效");
+                rarities.Add(rarity);
+            }
+            result = result with { ExcludedRarities = rarities.ToImmutable() };
         }
         return result;
     }

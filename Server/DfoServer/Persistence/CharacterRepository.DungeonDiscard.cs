@@ -15,7 +15,11 @@ internal sealed partial class CharacterRepository
         var ground = prepared.Ground;
         var identity = ground.DeathIdentity;
         var state = expected.DungeonState ?? throw new InvalidDataException("地面丢弃缺少副本owner");
-        uint key = state.NextObjectKey == expected.Id ? state.NextObjectKey + 1 : state.NextObjectKey;
+        var allocation = prepared.Allocation;
+        if (allocation is not null && !allocation.Matches(expected, ground))
+            throw new InvalidDataException("地面丢弃分配凭证与原角色、Run、epoch或冻结占用不符");
+        uint key = allocation?.Key ?? (state.NextObjectKey == expected.Id ? state.NextObjectKey + 1 : state.NextObjectKey);
+        uint reservedThrough = allocation?.ReservedThrough ?? key + 1;
         var source = plan.Inventory.BeforeIndex.Find(plan.Source.Position);
         var remaining = plan.Inventory.AfterIndex.Find(plan.Source.Position);
         if (ground.InventoryOrigin != new DungeonInventoryDiscardOrigin(plan.Source, plan.Request.Count, expected.Revision) ||
@@ -43,7 +47,7 @@ internal sealed partial class CharacterRepository
         if (current.Revision != expected.Revision && HasInventoryGroundCommit(db, tx, owner, expected.Id, action))
         {
             if (current.Id != expected.Id || current.Revision != expected.Revision + 1 ||
-                current.DungeonState != (state with { NextObjectKey = key + 1 }) ||
+                current.DungeonState != (state with { NextObjectKey = reservedThrough }) ||
                 current.CloneTitleItemId != (plan.Inventory.CloneTitleItemIdAfter ?? expected.CloneTitleItemId) ||
                 !SameInventory(current.Inventory, new(plan.Inventory.After, plan.Inventory.After, "discard-replay")))
                 throw new InvalidDataException("地面丢弃恢复版本或完整结果改变");
@@ -59,7 +63,7 @@ internal sealed partial class CharacterRepository
         command.Transaction = tx;
         command.Parameters.AddWithValue("$id", expected.Id);
         command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$next", key + 1);
+        command.Parameters.AddWithValue("$next", reservedThrough);
         command.Parameters.AddWithValue("$oldKey", state.NextObjectKey);
         command.Parameters.AddWithValue("$attempt", state.LastAttempt);
         command.CommandText = "UPDATE character_dungeon_state SET next_object_key=$next WHERE character_id=$id AND account=$account AND next_object_key=$oldKey AND last_attempt=$attempt";
@@ -68,7 +72,7 @@ internal sealed partial class CharacterRepository
         tx.Commit();
         RememberInventoryItems(committed.Inventory, itemRead);
         // 地面对象只属于原Run内存；已有对象key高水位与库存仍同事务保存。
-        return committed with { DungeonState = state with { NextObjectKey = key + 1 } };
+        return committed with { DungeonState = state with { NextObjectKey = reservedThrough } };
     });
 
     static string InventoryGroundAction(string kind, DungeonGroundObject ground) =>

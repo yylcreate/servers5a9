@@ -62,10 +62,11 @@ internal sealed partial class GameSession
                 if (!Ready || Selected is not { } character) return null;
                 long now = service.Now;
                 var state = service.Store.ReadGuildEconomy(owner, character.Id, now);
-                var desired = state?.Benefits.Where(benefit => benefit.Type is 3 or 5 && benefit.Active(now)).ToArray() ?? [];
+                GuildBenefit? guardian = null;
                 if (state is not null && npcs is not null && CaptureGuildManagement(requireTown: false) is { } actor &&
-                    npcs.GuardianBuff(actor) is { } guardian)
-                    desired = [.. desired, guardian];
+                    npcs.GuardianBuff(actor) is { } buff)
+                    guardian = buff;
+                var desired = GuildEconomyService.CombatBenefits(state, now, guardian);
                 long? deadline = state?.Benefits.Where(benefit => benefit.ExpiresUnix > now)
                     .Select(benefit => (long?)benefit.ExpiresUnix).Min();
                 long epoch = SelectionEpoch;

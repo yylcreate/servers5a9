@@ -110,8 +110,10 @@ internal static class HelperHellLanding
                 for (int i = 0; i < directions.Length; i++)
                 {
                     var direction = directions[i];
+                    // 恐怖栖息地左门边缘再向房内退让一格，仍逐候选校验通行。
+                    int minimumDistance = room.Map.Id == 60085 && direction.Exit == 4 ? 112 : 96;
                     if (PickDoor(gates[i * 2].Value, gates[i * 2 + 1].Value, direction.X, direction.Y,
-                        gridColumns, gridRows, pass) is { } point)
+                        gridColumns, gridRows, pass, minimumDistance) is { } point)
                         doors.Add(new(direction.Exit, point));
                 }
             }
@@ -150,11 +152,11 @@ internal static class HelperHellLanding
     }
 
     internal static DungeonLanding? PickDoor(int gateX, int gateY, int inwardX, int inwardY,
-        int columns, int rows, byte[] grid)
+        int columns, int rows, byte[] grid, int minimumDistance = 96)
     {
         if (columns < 1 || rows < 1 || (long)columns * rows != grid.Length) return null;
         // 门的触发区可能在地图外；向内退让后再检查，不夹取到墙边，也不将阻挡格当可走区。
-        for (int distance = 96; distance <= 160; distance += 16)
+        for (int distance = minimumDistance; distance <= 160; distance += 16)
             foreach (int sideways in new[] { 0, -16, 16, -32, 32 })
             {
                 int worldX = gateX + inwardX * distance - inwardY * sideways;

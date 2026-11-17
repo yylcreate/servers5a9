@@ -59,6 +59,17 @@ internal sealed class GuildEconomyService(IGuildEconomyStore store, GuildContent
     public long Now => Clock.GetUtcNow().ToUnixTimeSeconds();
     public GuildEconomyState? Read(GuildManagementIdentity actor) =>
         actor.IsCurrent() ? store.ReadGuildEconomy(actor.Owner, actor.CharacterId, Now) : null;
+    internal static GuildBenefit[] CombatBenefits(GuildEconomyState? state, long now, GuildBenefit? guardian = null)
+    {
+        var active = state?.Benefits.Where(benefit => benefit.Type is 3 or 5 && benefit.Active(now)).ToArray() ?? [];
+        return state is not null && guardian is not null ? [.. active, guardian] : active;
+    }
+    internal ImmutableArray<GuildBenefit> CaptureCombatBenefits(AccountOwners.Lease owner, ushort characterId,
+        long now, GuildNpcService npcs) => owner.Execute(() =>
+    {
+        var state = store.ReadGuildEconomy(owner, characterId, now);
+        return CombatBenefits(state, now, state is null ? null : npcs.GuardianBuff(owner, characterId, now)).ToImmutableArray();
+    });
     public GuildEconomyCommit Buy(GuildManagementIdentity actor, uint content, string requestId)
     {
         if (catalog.Find(content) is not { } definition) return new(14);

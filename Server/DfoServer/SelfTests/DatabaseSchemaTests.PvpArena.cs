@@ -17,6 +17,7 @@ internal static partial class DatabaseSchemaTests
             {
                 RemovePcRoomSchema(db);
                 // 回退点 132 高于团本生命周期 109，该步不会重跑，团本表须保持当前结构。
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, """
                     INSERT INTO characters(account,slot,name,revision,town,area,x,y,direction,gold)
                     VALUES('rating-old',0,'RatingOld',7,38,1,450,234,0,123);
@@ -74,6 +75,7 @@ internal static partial class DatabaseSchemaTests
             {
                 RemovePcRoomSchema(db);
                 // 回退点 131 高于团本生命周期 109，该步不会重跑，团本表须保持当前结构。
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, """
                     INSERT INTO characters(account,slot,name,revision,town,area,x,y,direction,gold)
                     VALUES('arena-old',0,'ArenaOld',7,38,1,450,234,0,123);

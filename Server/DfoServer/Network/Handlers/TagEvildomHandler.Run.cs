@@ -1,5 +1,6 @@
 using DfoServer.Game.Dungeons;
 using DfoServer.Network.Builders;
+using DfoServer.Network.Projection;
 using DfoServer.Network.Parsers;
 using DfoServer.Network.Protocol;
 
@@ -41,7 +42,8 @@ internal sealed partial class TagEvildomHandler
         else if (receipt.Result.SwitchTo is not null)
             await context.Notify(NotiPacketType.TAG_TOURNAMENT_CHARACTER_TAG_IN,
                 TagEvildomRunPackets.SwitchNotification(receipt.Result), "tag_evildom_death_switch", Guard);
-        if (!receipt.ImperialArenaMails.IsEmpty)
+        await ClearRewardProjection.PublishAsync(context, receipt.ImperialArenaDelivery, Guard);
+        if (!receipt.ImperialArenaMails.IsEmpty && receipt.ImperialArenaDelivery is null)
             await context.Notify(NotiPacketType.MAILBOX_ALARM, MailboxPackets.Alarm(), "imperial_arena_defeat_mail", Guard);
         return CommandResult.Handled;
     }

@@ -184,6 +184,7 @@ internal static class GuildHongbaoTests
                 db.Open();
                 void Sql(string sql) { using var command = db.CreateCommand(); command.CommandText = sql; command.ExecuteNonQuery(); }
                 long Number(string sql) { using var command = db.CreateCommand(); command.CommandText = sql; return Convert.ToInt64(command.ExecuteScalar()); }
+                DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(path);
                 Sql("DROP TABLE guild_hongbao_claims; DROP TABLE guild_hongbao_records; PRAGMA user_version=139");
                 if (collision)
                 {

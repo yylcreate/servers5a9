@@ -89,7 +89,7 @@ internal static class ImperialArenaSchema
             command.Parameters.AddWithValue("$table", table);
             var actual = command.ExecuteScalar();
             if (actual is null) SqliteMigrations.Execute(db, tx, definition);
-            else if (actual is not string sql || SqliteMigrations.NormalizeTable(sql, table) != SqliteMigrations.NormalizeTable(definition, table))
+            else if (actual is not string sql || SqliteMigrations.NormalizeTable(sql, table) != SqliteMigrations.NormalizeTable(definition, table) && SqliteMigrations.NormalizeTable(sql, table) != SqliteMigrations.NormalizeTable(ClearRewardDeliverySchema.Definition(definition, table), table))
                 throw new InvalidDataException("帝国竞技场持久结构不兼容: " + table);
         }
     }

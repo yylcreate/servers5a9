@@ -34,6 +34,7 @@ internal sealed record FiendwarScript(RaidScript Script, ImmutableDictionary<int
     int MinimumClears, int RadarBonus, int BatteryDebuff)
 {
     public bool Guide { get; init; }
+    public ImmutableArray<int> DieImprisonSeconds { get; init; } = [];
 
     public static FiendwarScript Parse(string path, IReadOnlyList<PvfToken> tokens,
         IReadOnlyList<PvfToken> symbolTokens, Func<int, string> resolve) => ParseMode(path, tokens, symbolTokens, resolve, false);
@@ -211,11 +212,13 @@ internal sealed record FiendwarScript(RaidScript Script, ImmutableDictionary<int
         int total = Scalar(guide ? "[single raid time over]" : "[phase time over]", 1), disconnect = Scalar("[disconn member wait time]", 1),
             daily = Scalar("[daily account enter limit]", 1), weekly = Scalar("[weekly clear count]", 1),
             radar = Scalar("[radar skill attack bonus buff rate]"), battery = Scalar("[battery defence debuff rate]");
+        var imprison = Rows("[die imprison time]", 1).Select(row => row[0]).ToImmutableArray();
+        if (imprison.IsEmpty || imprison.Any(seconds => seconds <= 0)) Issue("imprison-time-invalid", 0, "[die imprison time]");
         var script = new RaidScript(path, room, entry, retry, symbols.ToImmutable(),
             [new(name, dungeons.Values.OrderBy(d => d.Id).ToImmutableArray(), [], rewards.ToImmutable()) { Declarations = phase }],
             headers.ToImmutable(), issues.ToImmutableArray());
         return new(script, areas.ToImmutable(), rules.ToImmutable(), guides, enemies, merchants, positions,
-            maximum, minimum, total, disconnect, daily, weekly, minimumClears, radar, battery) { Guide = guide };
+            maximum, minimum, total, disconnect, daily, weekly, minimumClears, radar, battery) { Guide = guide, DieImprisonSeconds = imprison };
 
         bool Ints(RaidField field, int count) => field.Values.Length == count && field.Values.All(v => v.Type == 0);
         ImmutableArray<RaidField> Block(ImmutableArray<RaidField> source, ref int at, string end)

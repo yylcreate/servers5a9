@@ -27,7 +27,10 @@ internal sealed record Strongway2019RewardPlan(Character Expected, SinglePlayerD
     public Strongway2019Terminal? Terminal { get; init; }
 }
 internal sealed record Strongway2019RewardState(int DailyUsed, int WeeklyUsed);
-internal sealed record Strongway2019RewardCommit(uint MailId, bool Duplicate, bool Granted);
+internal sealed record Strongway2019RewardCommit(uint MailId, bool Duplicate, bool Granted)
+{
+    public DfoServer.Game.Inventory.Models.ClearRewardDelivery? Delivery { get; init; }
+}
 
 internal interface IStrongway2019RewardStore
 {

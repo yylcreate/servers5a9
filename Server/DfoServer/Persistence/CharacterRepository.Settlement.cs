@@ -93,7 +93,8 @@ internal sealed partial class CharacterRepository
                     Inventory = rush.Delivery.Inventory.Changed
                         ? new(expected.Inventory,current.Inventory,"boss_rush_reward") : restored.Inventory };
             if (ReadGuildDungeonReward(db, tx, owner, prepared) is { } guildMail)
-                restored = restored with { MailId = guildMail };
+                restored = restored with { MailId = guildMail == 0 ? null : guildMail,
+                    Inventory = new(expected.Inventory, current.Inventory, "guild_dungeon_reward") };
             if (ReadMockBattleVictoryMail(db, tx, prepared) is { } mockMail)
                 restored = restored with { MailId = mockMail };
             if (prepared.MockBattle?.Inventory.Changed == true)
@@ -251,7 +252,7 @@ internal sealed partial class CharacterRepository
         CommitGuildRankingParty(db, tx, prepared);
         int endlessAdventureAmount = GrantEndlessAdventure(db, tx, owner, expected, prepared);
         var committed = Require(db, tx, owner.Account, expected.Name);
-        if (committed.Level != plan.TargetLevel || committed.Revision != plan.Revision + 1 || !SameLearning(committed.Learning, plan.Learning))
+        if (committed.Level != plan.TargetLevel || committed.Revision != plan.Revision + 1 + (guildReward.Delivery?.Inventory.Changed == true ? 1 : 0) || !SameLearning(committed.Learning, plan.Learning))
             throw new InvalidOperationException("持久通关成长结果与候选不一致");
         if (prepared.Card is { } frozen)
         {
@@ -304,7 +305,7 @@ internal sealed partial class CharacterRepository
             GriefReward = prepared.Grief?.Reward, MailId = guildReward.Mail ?? griefMail ?? bossRushMail ?? (mockBattle.Mail == 0 ? null : mockBattle.Mail),
             BossRushReward = prepared.BossRush,
             BlackDiamond = prepared.Options?.BlackDiamond,
-            Inventory = prepared.MockBattle?.Inventory.Changed == true || prepared.AncientGate is not null || prepared.Grief?.Delivery.Inventory.Changed == true ||
+            Inventory = guildReward.Delivery?.Inventory.Changed == true || prepared.MockBattle?.Inventory.Changed == true || prepared.AncientGate is not null || prepared.Grief?.Delivery.Inventory.Changed == true ||
                 prepared.BossRush?.Delivery.Inventory.Changed == true || creatureInventory is { Changed: true } || endlessAdventureAmount > 0
                 ? new(expected.Inventory, committed.Inventory, prepared.MockBattle is not null ? "monster_mock_battle_reward" : prepared.Grief is not null ? "grief_tower_reward" :
                     prepared.BossRush is not null ? "boss_rush_reward" : endlessAdventureAmount > 0 ? "endless_adventure" : "creature_experience") : null

@@ -39,7 +39,7 @@ internal static class TagEvildomRunSchema
         command.Parameters.AddWithValue("$table", Table);
         var actual = command.ExecuteScalar();
         if (actual is null) SqliteMigrations.Execute(db, tx, Definition);
-        else if (actual is not string sql || SqliteMigrations.NormalizeTable(sql, Table) != SqliteMigrations.NormalizeTable(Definition, Table))
+        else if (actual is not string sql || SqliteMigrations.NormalizeTable(sql, Table) != SqliteMigrations.NormalizeTable(Definition, Table) && SqliteMigrations.NormalizeTable(sql, Table) != SqliteMigrations.NormalizeTable(ClearRewardDeliverySchema.Definition(Definition, Table), Table))
             throw new InvalidDataException("再战准入与领奖回执结构不兼容");
     }
 }

@@ -14,21 +14,12 @@ using PvfLib;
 
 namespace DfoServer;
 
-// 移植自独立GM工具的扩展命令：真实资源下的搜索、货币、发放、删除、邮箱、任务链与在线路由。
+// 移植自独立GM工具的扩展命令：真实资源下的目录退役、货币、发放、删除、邮箱、任务链与在线路由。
 internal static class DevelopmentGmExtendedTests
 {
     public static void RunResources(TownCatalog towns, ItemResources resources, PvfArchive pvf, QuestCatalog quests, DfoServer.GameWorld.Characters.CharacterCatalog characters)
     {
         int before = TestCheck.Count;
-        var stopping = new DevelopmentCatalog(pvf, resources, quests);
-        stopping.StartWarmup(attributesToo: false);
-        Task stopWarmup = stopping.StopWarmupAsync();
-        TestCheck.That(ReferenceEquals(stopWarmup, stopping.StopWarmupAsync()), "并发停机等待同一个索引退出屏障");
-        stopWarmup.GetAwaiter().GetResult();
-        bool rejected = false;
-        try { stopping.WarmAttributes(TimeSpan.FromSeconds(1)); }
-        catch (ObjectDisposedException) { rejected = true; }
-        TestCheck.That(rejected && !stopping.AttributesReady, "停机后拒绝启动尚未建立的属性索引，不再借用PVF");
         using var f = new MailboxPersistenceTests.Fixture();
         f.OtherOwner.Dispose();
         var mailbox = new MailboxService(f.Repository, resources.Items, resources.GoldLimits, resources.EpicPieces);
@@ -55,54 +46,14 @@ internal static class DevelopmentGmExtendedTests
         long favorRevision = Load().Revision;
         _ = Json(Answer("npc-favor-max Other"));
         TestCheck.That(Load().Revision == favorRevision, "真实GM重复命令不重复写入");
-        string first = Answer("item-search 0 0 0 * * 18400");
-        TestCheck.That(first.StartsWith("OK ") || first.Contains("后台构建", StringComparison.Ordinal), "索引首次查询不阻塞GM端口");
-        catalog.Warm(true, true, TimeSpan.FromMinutes(10));
+        foreach (string retired in new[] { "item-categories", "item-search 0 0 0 * *", "item-filter 0 0 0 * * * * *", "item-stat-counts", "index-status" })
+            TestCheck.That(Answer(retired).Contains("已迁至独立 GM", StringComparison.Ordinal), "旧展示命令明确退役，不触发全表构建：" + retired);
 
         foreach (string invalid in new[] { "item-search", "currency Other gold set 1", "currency Other cera mul 1",
             "currency Other cera set -1", "grant Other 18400 1 32 0 direct", "grant Other 18400 1 0 0 bag", "grant Other 18400 0 0 0 direct",
             "item-delete Other 0:9", "item-clear Other 3", "quest-batch Other 10100,10100", "quest-batch Other 0", "mail-delete Other x",
             "set-grant Other 0 0 0 direct", "wallet", "quest-chain Other 999999" })
             TestCheck.That(Answer(invalid).StartsWith("ERR "), "扩展GM参数严格拒绝: " + invalid);
-
-        var search = Json(Answer("item-search 0 0 0 * * 18400"));
-        TestCheck.That(search.GetProperty("items").EnumerateArray().Any(row => row.GetProperty("id").GetInt32() == 18400),
-            "物品索引按ID命中真实模板");
-        string name = resources.Items.Get(18400).Name;
-        TestCheck.That(Json(Answer("item-search 0 0 0 * * " + name)).GetProperty("total").GetInt32() >= 1, "物品索引按名称检索");
-        // 高级筛选：词条 / 期限 / 技能职业，索引首次使用时后台构建；这里等待构建完成后逐项核对。
-        foreach (string bad in new[] { "item-filter 0 0 0 * * nope * *", "item-filter 0 0 0 * * * sometimes *", "item-filter 0 0 0 * * * * nojob", "item-filter 0 0 0 * * *" })
-            TestCheck.That(Answer(bad).StartsWith("ERR "), "高级筛选严格拒绝: " + bad);
-        _ = Answer("item-filter 0 0 0 * * physical_attack * *"); // 首次可能提示后台构建，但不得阻塞
-        catalog.WarmAttributes(TimeSpan.FromMinutes(10));
-        var attributes = catalog.Attributes;
-        var withStat = Json(Answer("item-filter 0 0 0 * * physical_attack * *"));
-        TestCheck.That(withStat.GetProperty("total").GetInt32() > 0 && withStat.GetProperty("items").EnumerateArray().All(row => attributes[row.GetProperty("id").GetInt32()].Stats.Contains("physical attack")),
-            "词条筛选命中的物品都含该词条");
-        var absolute = Json(Answer("item-filter 0 0 0 * * * abs *"));
-        TestCheck.That(absolute.GetProperty("total").GetInt32() > 0 && absolute.GetProperty("items").EnumerateArray().All(row => attributes[row.GetProperty("id").GetInt32()].Period == 2), "绝对到期日筛选");
-        var skillJobs = Json(Answer("item-filter 0 0 0 * * * * swordman"));
-        TestCheck.That(skillJobs.GetProperty("total").GetInt32() > 0 && skillJobs.GetProperty("items").EnumerateArray().All(row =>
-            attributes[row.GetProperty("id").GetInt32()] is { } attrs && (attrs.AllSkill || attrs.SkillJobs.Contains("swordman"))), "技能职业筛选");
-        TestCheck.That(Json(Answer("item-filter 0 0 0 * * * none *")).GetProperty("total").GetInt32() > absolute.GetProperty("total").GetInt32(), "无期限筛选");
-        // 预览：附魔、时装属性、技能加成、套装效果与绝对到期日都来自已加载 PVF。
-        var extras = new DfoServer.Network.Management.GmItemExtras(pvf, null);
-        JsonElement Preview(int id) => JsonSerializer.SerializeToElement(extras.Preview(id));
-        var firstSetItem = catalog.Items.Where(row => row.Equipment && row.SetIndex > 0).Select(row => Preview(row.Id)).FirstOrDefault(value =>
-            value.TryGetProperty("setBonus", out var set) && set.ValueKind == JsonValueKind.Object && set.GetProperty("tiers").GetArrayLength() > 0);
-        TestCheck.That(firstSetItem.ValueKind == JsonValueKind.Object, "套装物品预览带有套装件数效果");
-        var previewSample = catalog.Items.Where(row => !row.Equipment).Select(row => Preview(row.Id)).FirstOrDefault(value => value.GetProperty("enchant").GetArrayLength() > 0);
-        TestCheck.That(previewSample.ValueKind == JsonValueKind.Object, "附魔物品预览带有附魔属性行");
-        var avatarSample = catalog.Items.Where(row => row.Equipment && row.Tag.EndsWith("avatar", StringComparison.Ordinal)).Take(3000).Select(row => Preview(row.Id)).FirstOrDefault(value => value.GetProperty("avatarAbility").GetArrayLength() > 0);
-        TestCheck.That(avatarSample.ValueKind == JsonValueKind.Object, "时装预览带有可选属性行");
-        var skillSample = catalog.Items.Where(row => row.Equipment).Take(20000).Select(row => Preview(row.Id)).FirstOrDefault(value => value.GetProperty("skillBonus").GetArrayLength() > 0);
-        TestCheck.That(skillSample.ValueKind == JsonValueKind.Object, "装备预览带有技能加成行");
-        // 更新后的 PVF 只剩 stackable/event/chn_event_20141230_sheep_puzzle 的 10004550 保留 [expiration date]，不再按前200项扫描。
-        var dated = catalog.Items.Where(row => row.Id == 10004550).Select(row => Preview(row.Id)).FirstOrDefault(value => value.GetProperty("expiration").GetProperty("absoluteExpireDate").GetString()!.Length > 0);
-        TestCheck.That(dated.ValueKind == JsonValueKind.Object && DateTime.TryParse(dated.GetProperty("expiration").GetProperty("absoluteExpireDate").GetString(), out _), "绝对到期日按文本日期读取");
-        var categories = Json(Answer("item-categories"));
-        TestCheck.That(categories.GetProperty("categories").GetArrayLength() > 1 && categories.GetProperty("maxRefinement").GetInt32() > 0, "分类与锻造上限来自资源");
-        RunSearchOptions(Answer, Json, catalog, extras, categories);
 
         TestCheck.That(Json(Answer("currency Other cera set 500")).GetProperty("currencies").EnumerateArray()
             .Single(row => row.GetProperty("key").GetString() == "cera").GetProperty("amount").GetInt64() == 500, "账号点券按设置提交");
@@ -193,14 +144,11 @@ internal static class DevelopmentGmExtendedTests
         var granted = Load().Inventory.Items.Where(item => item.Core.ItemId == 18400).ToArray();
         TestCheck.That(granted.Length == 2 && granted.All(item => (item.Core.Attr & 31) == 5 && item.Uid > 0), "直接入包保留强化和独立UID");
         var medalInfo = Json(Answer("item-info 100380058"));
-        var medalEdit = Preview(100380058).GetProperty("edit");
         TestCheck.That(medalInfo.GetProperty("kind").GetString() == "GuildMedal" &&
             medalInfo.GetProperty("upgradable").GetBoolean() && medalInfo.GetProperty("maxUpgrade").GetInt32() == 20 &&
             !medalInfo.GetProperty("amplifiable").GetBoolean() && !medalInfo.GetProperty("refinable").GetBoolean() &&
-            medalEdit.GetProperty("reinforce").GetBoolean() && medalEdit.GetProperty("maxUpgrade").GetInt32() == 20 &&
-            !medalEdit.GetProperty("amplify").GetBoolean() && !medalEdit.GetProperty("refine").GetBoolean() &&
             Json(Answer("item-info 18400")).GetProperty("maxUpgrade").GetInt32() == 31,
-            "勋章真实模板与预览能力统一最高20，仅强化，不借普通装备的增幅和锻造能力");
+            "勋章真实业务模板最高20，仅强化，不借普通装备的增幅和锻造能力");
         foreach (int level in new[] { 0, 1, 20 })
             TestCheck.That(Answer($"grant Other 100380058 1 {level} 0 direct").StartsWith("OK ") &&
                 Load().Inventory.Items.Any(item => item.Core.ItemId == 100380058 && item.Core.Upgrade == level),
@@ -239,7 +187,7 @@ internal static class DevelopmentGmExtendedTests
             .Single(mail => mail.GetProperty("id").GetUInt32() == medalMail).GetProperty("attachments")[0].GetProperty("upgrade").GetInt32() == 20,
             "GM勋章邮件投影保留强化20");
         // 封印：[sealing] 封装装备默认带封装标记；seal:open 直接发为已解封，对其他物品拒绝。
-        var sealing = catalog.Items.Where(row => row.Equipment).Select(row => resources.Items.Get(row.Id))
+        var sealing = EquipmentTemplates(pvf, resources.Items)
             .FirstOrDefault(value => value.Kind == ItemKind.Equipment && value.AttachType.Contains("[sealing]", StringComparison.OrdinalIgnoreCase));
         if (sealing is not null)
         {
@@ -318,16 +266,22 @@ internal static class DevelopmentGmExtendedTests
             "增幅、品级与期限可同时指定");
         TestCheck.That(Answer("item-clear Other 0").StartsWith("OK "), "品级用例后清理物品栏");
 
-        var set = catalog.Items.Where(row => row.Equipment && row.SetIndex > 0 && (row.Jobs & 1) != 0).GroupBy(row => row.SetIndex)
-            .FirstOrDefault(group => group.Select(row => resources.Items.Get(row.Id).EquipmentSlot).Distinct().Count() is >= 2 and <= 10);
+        var set = EquipmentTemplates(pvf, resources.Items).Where(template => !template.PartSetIds.IsDefaultOrEmpty && (template.Jobs & 1) != 0)
+            .SelectMany(template => template.PartSetIds.Select(setId => (SetId: setId, Template: template))).GroupBy(row => row.SetId)
+            .FirstOrDefault(group => group.Select(row => row.Template.EquipmentSlot).Distinct().Count() is >= 2 and <= 10);
         if (set is not null)
         {
-            var result = Json(Answer("set-grant Other " + set.Key + " 3 0 direct"));
+            var selected = set.Select(row => row.Template).GroupBy(template => template.EquipmentSlot).Select(group => group.OrderBy(template => template.Id).First()).ToArray();
+            string members = " members:" + string.Join(',', selected.Select(template => template.Id));
+            string unchanged = f.Snapshot();
+            foreach (string invalid in new[] { "", " members:18400,18400", " members:18400,3175", members + ",2147483647" })
+                TestCheck.That(Answer("set-grant Other " + set.Key + " 3 0 direct" + invalid).StartsWith("ERR ") && f.Snapshot() == unchanged, "套装成员缺失、重复、错属或未知时整套拒绝且资产保持");
+            var result = Json(Answer("set-grant Other " + set.Key + " 3 0 direct" + members));
             var pieces = result.GetProperty("items").EnumerateArray().Select(row => row.GetProperty("id").GetInt32()).ToArray();
             var bag = Load().Inventory.Items;
             TestCheck.That(pieces.Length >= 2 && pieces.All(id => bag.Count(item => item.Core.ItemId == id) == 1) &&
                 bag.Where(item => pieces.Contains(item.Core.ItemId) && item.Core.Kind == ItemKind.Equipment).All(item => (item.Core.Attr & 31) == 3), "整套直接入包每部位一件，强化只作用于普通装备");
-            var setMail = Json(Answer("set-grant Other " + set.Key + " 0 0 mail amp:1:40"));
+            var setMail = Json(Answer("set-grant Other " + set.Key + " 0 0 mail amp:1:40" + members));
             TestCheck.That(setMail.GetProperty("mails").GetArrayLength() == (pieces.Length + 9) / 10 && !setMail.GetProperty("partial").GetBoolean(), "整套邮件发放（每封至多10件）");
         }
         else TestCheck.That(false, "资源中应存在可发放的套装");
@@ -450,7 +404,7 @@ internal static class DevelopmentGmExtendedTests
             var goldMailbox = new MailboxService(g.Repository, resources.Items, resources.GoldLimits, resources.EpicPieces);
             var goldData = new DfoServer.Infrastructure.GmWebData(new ServerOptions(), DateTimeOffset.UtcNow, new OnlineSessionDirectory(),
                 new DfoServer.Persistence.GmAccountDirectory(Path.Combine(Path.GetTempPath(), "gm-gold-" + Guid.NewGuid().ToString("N"), "game.db")), _ => "", goldMailbox,
-                resources.GoldLimits, extras, new DfoServer.Network.Management.GmAudit(Path.Combine(Path.GetTempPath(), "gm-gold-" + Guid.NewGuid().ToString("N") + ".jsonl")));
+                resources.GoldLimits, new DfoServer.Network.Management.GmAudit(Path.Combine(Path.GetTempPath(), "gm-gold-" + Guid.NewGuid().ToString("N") + ".jsonl")));
             int recipientLevel = g.Repository.FindMailRecipient("Other")!.Level;
             long carry = resources.GoldLimits.CarryLimit(recipientLevel);
             TestCheck.That(goldData.DeliverGoldMail("other", "Other", (uint)(carry + 1), "上限").StartsWith("ERR 超过 Lv" + recipientLevel, StringComparison.Ordinal), "金币邮件超过携带上限被拒绝并说明等级与上限");
@@ -472,79 +426,14 @@ internal static class DevelopmentGmExtendedTests
             TestCheck.That(stats.GetProperty("scope").GetString() == "base" && stats.GetProperty("stats").GetProperty("maxHp").GetDouble() > 0 &&
                 Skill("stats Nobody").StartsWith("ERR "), "stats 只读返回服务端基础属性，未知角色拒绝");
         }
-        Console.WriteLine($"PASS {TestCheck.Count - before} GM扩展命令：搜索、货币、发放、删除、邮箱、任务链与在线路由断言");
+        Console.WriteLine($"PASS {TestCheck.Count - before} GM扩展命令：目录退役、货币、发放、删除、邮箱、任务链与在线路由断言");
     }
 
-    // item-search 扩展选项（tags/kind/sub/real/sort）与关键字 ID 匹配修正；不带选项时结果与旧版一致。
-    static void RunSearchOptions(Func<string, Game.Session.GameSession?, string> answer, Func<string, JsonElement> json, DevelopmentCatalog catalog,
-        DfoServer.Network.Management.GmItemExtras extras, JsonElement categories)
+    // 仅验证夹具按需查找真实样本；生产管理路径不枚举全表。
+    static IEnumerable<ItemTemplate> EquipmentTemplates(PvfArchive pvf, ItemCatalog items)
     {
-        string Answer(string line) => answer(line, null);
-        int Total(string line) => json(Answer(line)).GetProperty("total").GetInt32();
-        JsonElement[] All(string line)
-        {
-            var rows = new List<JsonElement>();
-            for (int offset = 0; ; offset += 200)
-            {
-                var page = json(Answer(line.Replace("{o}", offset + "/200", StringComparison.Ordinal)));
-                rows.AddRange(page.GetProperty("items").EnumerateArray().Select(row => row.Clone()));
-                if (offset + 200 >= page.GetProperty("total").GetInt32()) return [.. rows];
-            }
-        }
-        int Category(string tag, bool? equipment = null, string field = "count") => categories.GetProperty("categories").EnumerateArray()
-            .Where(row => row.GetProperty("tag").GetString() == tag && (equipment is null || row.GetProperty("equipment").GetBoolean() == equipment)).Sum(row => row.GetProperty(field).GetInt32());
-
-        // 关键字：不是正整数时不按 ID 匹配（以前 TryParse 失败的 0 会命中 ID 0 金币）。
-        TestCheck.That(Total("item-search 0 0 0 * * 不存在的物品名zz") == 0, "非数字关键字不再按 ID 0 命中金币");
-        TestCheck.That(json(Answer("item-search 0 0 0 * * 0")).GetProperty("items").EnumerateArray().All(row => row.GetProperty("name").GetString()!.Contains('0')),
-            "关键字 0 只按名称匹配");
-        // 旧参数不变：单分类总数等于分类表数量，回显 options 为空选项。
-        var old = json(Answer("item-search 0 0 0 * coat"));
-        TestCheck.That(old.GetProperty("total").GetInt32() == Category("coat") && old.GetProperty("options").GetProperty("tags").ValueKind == JsonValueKind.Null &&
-            !old.GetProperty("options").GetProperty("real").GetBoolean(), "不带扩展选项时单分类结果与旧版一致");
-        TestCheck.That(Total("item-search 0 0 0 * * tags:coat,pants") == Category("coat") + Category("pants"), "tags 多分类取并集");
-        TestCheck.That(Total("item-search 0 0 0 * * tags:coat_avatar,hat_avatar") == Category("coat avatar") + Category("hat avatar"), "tags 中空格写作 _");
-        var creatures = All("item-search {o} 0 0 * * tags:creature@e");
-        TestCheck.That(creatures.Length == Category("creature", true) && creatures.All(row => row.GetProperty("equipment").GetBoolean()), "tags 的 @e 只要装备");
-        TestCheck.That(Total("item-search 0 0 0 * * tags:creature@s") == Category("creature", false), "tags 的 @s 只要道具");
-        TestCheck.That(Total("item-search 0 0 0 * * tags:g:peteq") == Category("artifact red") + Category("artifact blue") + Category("artifact green"), "tags 可写分组");
-        TestCheck.That(json(Answer("item-search 0/200 0 0 * * kind:s 药")).GetProperty("items").EnumerateArray().All(row => !row.GetProperty("equipment").GetBoolean()), "kind:s 只要道具");
-        int weapons = Category("weapon"), realWeapons = Category("weapon", null, "real");
-        TestCheck.That(Total("item-search 0 0 0 * weapon real:1") == realWeapons && realWeapons <= weapons, "real:1 与分类表 real 数一致");
-        TestCheck.That(All("item-search {o} 0 0 * * tags:title_name real:1").All(row => !DevelopmentCatalog.IsPlaceholderName(row.GetProperty("name").GetString())), "real:1 不含占位名");
-        var subs = categories.GetProperty("weaponSubs").EnumerateArray().ToArray();
-        TestCheck.That(subs.Length > 3 && subs.Sum(row => row.GetProperty("count").GetInt32()) <= weapons, "武器子类来自 PVF 路径");
-        var sub = subs.OrderByDescending(row => row.GetProperty("count").GetInt32()).First();
-        string subKey = sub.GetProperty("sub").GetString()!;
-        var subRows = All("item-search {o} 0 0 * * sub:" + subKey.Replace(' ', '_'));
-        TestCheck.That(subRows.Length == sub.GetProperty("count").GetInt32() && subRows.All(row => row.GetProperty("sub").GetString() == subKey && row.GetProperty("tag").GetString() == "weapon"),
-            "sub 只返回该武器子类: " + subKey);
-        var sorted = json(Answer("item-search 0/200 0 0 * * tags:coat,pants sort:id")).GetProperty("items").EnumerateArray().Select(row => row.GetProperty("id").GetInt32()).ToArray();
-        TestCheck.That(sorted.Length > 1 && sorted.SequenceEqual(sorted.Order()), "sort:id 按 ID 升序");
-        var levels = json(Answer("item-search 0/200 0 0 * * tags:coat sort:-level")).GetProperty("items").EnumerateArray().Select(row => row.GetProperty("minLevel").GetInt32()).ToArray();
-        TestCheck.That(levels.Length > 1 && levels.SequenceEqual(levels.OrderDescending()), "sort:-level 按等级降序");
-        TestCheck.That(Total("item-filter 0 0 0 * * * * * tags:coat,pants") == Category("coat") + Category("pants"), "item-filter 同样支持 tags");
-        foreach (string bad in new[] { "item-search 0 0 0 * coat tags:pants", "item-search 0 0 0 * * sort:price", "item-search 0 0 0 * * kind:x",
-            "item-search 0 0 0 * * tags:g:nope", "item-search 0 0 0 * * real:2", "item-search 0 0 0 * * tags:coat tags:pants", "item-search 0 0 0 * sets tags:coat" })
-            TestCheck.That(Answer(bad).StartsWith("ERR "), "扩展选项严格拒绝: " + bad);
-        // 网页参数转命令选项。
-        TestCheck.That(DfoServer.Network.Management.GmWebServer.SearchOptionTokens("coat avatar,creature@e", "e", "katana", "1", "id", out string extra) is null &&
-            extra == " tags:coat_avatar,creature@e kind:e sub:katana real:1 sort:id", "网页扩展参数转换: " + extra);
-        TestCheck.That(DfoServer.Network.Management.GmWebServer.SearchOptionTokens(null, null, null, null, null, out string none) is null && none.Length == 0, "网页不带扩展参数时不追加选项");
-        TestCheck.That(DfoServer.Network.Management.GmWebServer.SearchOptionTokens(null, null, null, null, "price", out _) is not null &&
-            DfoServer.Network.Management.GmWebServer.SearchOptionTokens(null, null, "Katana!", null, null, out _) is not null &&
-            DfoServer.Network.Management.GmWebServer.SearchOptionTokens(null, "x", null, null, null, out _) is not null, "网页扩展参数严格校验");
-        // 预览补充：交易限制、价格、武器子类、礼包内容。
-        JsonElement Preview(int id) => JsonSerializer.SerializeToElement(extras.Preview(id));
-        var weapon = Preview(subRows[0].GetProperty("id").GetInt32());
-        TestCheck.That(weapon.GetProperty("weaponSub").GetString() == subKey && weapon.TryGetProperty("price", out _) && weapon.TryGetProperty("trade", out _), "武器预览带子类、价格与交易限制");
-        var traded = catalog.Items.Where(row => row.Equipment && !row.Placeholder).Take(3000).Select(row => Preview(row.Id)).FirstOrDefault(value => value.GetProperty("attachType").GetString()!.Length > 0);
-        TestCheck.That(traded.ValueKind == JsonValueKind.Object && traded.GetProperty("trade").GetString()!.Length > 0, "交易类型有中文说明");
-        var box = catalog.Items.Where(row => !row.Equipment && row.Tag == "booster").Take(500).Select(row => Preview(row.Id))
-            .FirstOrDefault(value => value.GetProperty("booster").ValueKind == JsonValueKind.Object && value.GetProperty("booster").GetProperty("items").GetArrayLength() > 0);
-        TestCheck.That(box.ValueKind == JsonValueKind.Object && box.GetProperty("booster").GetProperty("items").EnumerateArray().All(row => row.GetProperty("min").GetInt32() > 0),
-            "礼包预览列出内容物品与数量");
-        TestCheck.That(DfoServer.Network.Management.GmItemExtras.TradeLabel("sealing") == "封装（解封后不可交易）" && DfoServer.Network.Management.GmItemExtras.TradeLabel("free") == "可交易" &&
-            DfoServer.Network.Management.GmItemExtras.TradeLabel("account") == "账号绑定（不可交易）", "交易类型中文说明");
+        foreach (var (id, _) in PvfScript.List(pvf.ReadText("equipment/equipment.lst")))
+            if (items.TryGet(id, out var template)) yield return template;
     }
+
 }

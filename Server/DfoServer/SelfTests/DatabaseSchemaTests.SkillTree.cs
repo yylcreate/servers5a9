@@ -34,6 +34,7 @@ internal static partial class DatabaseSchemaTests
                 Execute(db, "INSERT INTO character_skill_points VALUES(1,0,205,0),(1,1,13000,46)");
                 Execute(db, "INSERT INTO character_skill_bindings VALUES(1,0,0,5,1),(1,1,7,5,2)");
                 RemoveSkillTreeExpansionSchema(db);
+                RemoveEmptyAuctionGoldFixtureSchema(db);
                 Execute(db, "PRAGMA user_version=99");
                 if (scenario == "conflict") Execute(db, "ALTER TABLE characters ADD COLUMN selected_skill_tree TEXT NOT NULL DEFAULT '-1'");
                 if (scenario == "late-failure") Execute(db, "ALTER TABLE accounts DROP COLUMN disabled");

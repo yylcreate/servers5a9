@@ -54,6 +54,7 @@ internal static class DevilContractTcpTests
         // 恢复真实v48缺列结构，验证本次权益迁移。
         fixture.Sql("DROP TABLE character_skill_switch_inventory_items; DROP TABLE character_skill_switch_inventory; DROP TABLE character_quest_stage_claims; DROP TABLE character_quest_stage_witnesses");
         DatabaseSchemaTests.RewindRaidLifecycle(fixture.Database);
+        DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(fixture.Database);
         fixture.Sql(DatabaseSchemaTests.GuildExtensionFixtureRewindSql + "ALTER TABLE characters DROP COLUMN devil_usage; ALTER TABLE characters DROP COLUMN stamina_until; ALTER TABLE characters DROP COLUMN daily_booster_usage; ALTER TABLE characters DROP COLUMN selected_skill_tree; PRAGMA user_version=48");
         That(fixture.Query("PRAGMA user_version") is [[48L]] &&
             fixture.Query("SELECT count(*) FROM sqlite_schema WHERE name IN('character_quest_stage_claims','character_quest_stage_witnesses')") is [[0L]] &&
@@ -89,10 +90,12 @@ internal static class DevilContractTcpTests
                 balance -= price;
                 That(U32(peer.Expect(0, 53).Body, 1) == balance, "按PVF价格扣券");
                 MileageAfter(peer, fixture, mileage);
-                var overview = peer.Expect(0, 1760).Body;
+                var overviewPacket = peer.Expect(0, 1760);
+                var overview = overviewPacket.Body;
                 That(overview.Length == 10 && overview[0] == 1 && overview[1] == 58,
                     "原生概览只发送58，不把内部580系列账本键发给客户端");
-                var services = peer.Expect(1, 905).Body;
+                peer.ReadCardMembershipState(overviewPacket);
+                var services = peer.DevilService0;
                 That(services.Length == 77 && services[0] == 1, "八项状态严格77字节");
                 uint expiry = U32(services, 9 + slot * 9);
                 That(expiry > DateTimeOffset.UtcNow.ToUnixTimeSeconds(), "CMD905对应槽位有效期已下发");
@@ -117,8 +120,8 @@ internal static class DevilContractTcpTests
             peer.Expect(0, 14);
             That(U32(peer.Expect(0, 53).Body, 1) == balance - 3880, "套餐扣款采用实际PVF价格");
             MileageAfter(peer, fixture, packageMileage);
-            peer.Expect(0, 1760);
-            var all = peer.Expect(1, 905).Body;
+            peer.ReadCardMembershipState();
+            var all = peer.DevilService0;
             That(Enumerable.Range(0, 8).All(slot => U32(all, 9 + slot * 9) > DateTimeOffset.UtcNow.ToUnixTimeSeconds()), "套餐激活八项期限");
             peer.Barrier();
         }
@@ -187,6 +190,7 @@ internal static class DevilContractTcpTests
             That(State() == repairedState, "迟到23不再次消费次数、不写库或重发背包");
         }
         VerifyStaminaExemptions(fixture, clock);
+        FormalDungeonTcpTests.VerifyBlackDiamondHellRetreat(fixture, resources, clock.GetUtcNow());
         await fixture.StopAsync();
         await VerifyNaturalRepair(source, root, resources);
 
@@ -391,18 +395,22 @@ internal static class DevilContractTcpTests
             AssertBlackDiamondActor(peer.Select()[2].Body, active: true);
             peer.Barrier();
             long expiry = (long)fixture.Query("SELECT json_extract(premium_contracts,'$.56') FROM account_wallets")[0][0];
-            string contractsBeforeReselect = fixture.Snapshot("SELECT premium_contracts FROM account_wallets");
             // 隔离跨30天日切与最后一秒的权益到期；跨日在线推送由fatigue-daily单独核验。
             peer.Send(7); peer.Expect(1, 7, [1]); peer.Expect(0, 2);
+            // 未选角时固定既有魔王子服务与黑钻同刻到期，下一次选角先恢复最后一秒的真实有效资格。
+            fixture.Sql("UPDATE account_wallets SET premium_contracts=(SELECT json_group_object(key, " +
+                "CASE WHEN CAST(key AS INTEGER) BETWEEN 580 AND 587 OR key='58' THEN $p0 ELSE value END) FROM json_each(premium_contracts))", expiry);
+            string contractsBeforeReselect = fixture.Snapshot("SELECT premium_contracts FROM account_wallets");
             clock.Set(expiry - 1);
             AssertBlackDiamondActor(peer.Select()[2].Body, active: true);
+            That(peer.PremiumServices.ContainsKey(58), "最后一秒已发布真实魔王资格，随后自然到期才需要发送撤销");
             peer.Barrier();
             That(fixture.Snapshot("SELECT premium_contracts FROM account_wallets") == contractsBeforeReselect,
                 "跨周重新选角只初始化材料周状态，不改写完整契约期限");
             // 正常选角完成材料周初始化后，再隔离最后一秒的自然到期刷新。
             string beforeExpiry = fixture.Snapshot("SELECT revision,premium_contracts FROM account_wallets");
             clock.Set(expiry);
-            peer.CheckBlackDiamondRefresh(active: false, allowDailyReset: true);
+            peer.CheckBlackDiamondRefresh(active: false, allowDailyReset: true, devilExpired: true);
             peer.Barrier();
             That(fixture.Snapshot("SELECT revision,premium_contracts FROM account_wallets") == beforeExpiry,
                 "自然到期刷新只更新已发视图，不改写期限或重复写库");
@@ -428,7 +436,8 @@ internal static class DevilContractTcpTests
         using (var peer = Open(fixture))
         {
             AssertBlackDiamondActor(peer.Select()[2].Body, active: false);
-            That(peer.PremiumServices[56] == 0, "到期后重连不恢复黑钻外观，已关闭的网吧身份独立保持关闭");
+            That(!peer.PremiumServices.ContainsKey(56) && !peer.PremiumServices.ContainsKey(58),
+                "到期后重连不恢复黑钻或魔王资格，已关闭的网吧身份独立保持关闭");
             peer.Barrier();
         }
 

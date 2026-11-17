@@ -1039,6 +1039,7 @@ internal static partial class FormalDungeonSessionTests
             f.Sql("DROP TABLE character_dungeon_loot_receipts");
             f.Sql("DROP TABLE character_dungeon_state");
             DatabaseSchemaTests.RewindRaidLifecycle(f.Path);
+            DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(f.Path);
             f.Sql("PRAGMA user_version=7");
             var legacy = new CharacterRepository(f.Path).LoadCharacter(f.Owner, f.Created.Slot);
             Check(legacy.DungeonState is null &&
