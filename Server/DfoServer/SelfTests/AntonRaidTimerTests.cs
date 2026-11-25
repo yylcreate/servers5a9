@@ -32,6 +32,7 @@ internal static class AntonRaidTimerTests
         var session = new GameSession(repository, resources.Towns, owner);
         session.Select(created.Slot); session.MarkReady();
         var actor = new RaidActor(session, owner, session.SelectionEpoch, created.Id, created.Name, new(2, 19));
+        var clearAnnouncements = new Dictionary<Guid, List<RaidClearAnnouncement>>();
         var main = SelfTestCatalogs.Dungeons(resources.Archive);
         var definition = RaidCatalog.Load(resources.Archive).PrepareResources(resources.Archive, main, resources.ItemResources.Items,
             antonMapPath: AntonRaidMapPaths.Bind(main.MapPath), antonMapPoolPaths: AntonRaidMapPaths.Paths).Find(0)!;
@@ -471,6 +472,8 @@ internal static class AntonRaidTimerTests
                 clock.Advance(600);
                 That(store.Seen.Count == 2 && battle.View.State == AntonRaidBattleState.Fighting,
                     "UNIMPLEMENTED：失败无Reward、自动休息或重开，不发送猜测失败状态");
+                battle.PublishClearAnnouncement();
+                That(clearAnnouncements[battle.Instance].Count == 0, "超时失败及SQL重试不产生胜利公告");
             }
             finally { service.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
         }
@@ -480,10 +483,19 @@ internal static class AntonRaidTimerTests
             var battle = new AntonRaidBattle(script, clock: clock, antonPhaseProgress: true, antonHatcheryRandom: hatchery is { } id ? new HatcheryRandom(id) : null,
                 antonRewards: new(script, resources.ItemResources.Items, resources.ItemResources.Boosters),
                 phaseTimeout: timeout ? new("fixture/anton-local-seconds", [2400, 2400]) : null);
-            That(battle.JoinStart(actor), "计时领域测试绑定当前actor和资源奖励"); return battle;
+            That(battle.JoinStart(actor), "计时领域测试绑定当前actor和资源奖励");
+            var notices = new List<RaidClearAnnouncement>();
+            clearAnnouncements.Add(battle.Instance, notices);
+            battle.ConfigureClearAnnouncement(new(1, 0, "Timer Team", "Timer Team"u8.ToArray(), actor.Channel,
+                actor.Character, [new(actor, 0)], 20, 1), notices.Add);
+            return battle;
         }
         void Rewards(AntonRaidBattle battle, LukeRaidClockTests.Clock clock)
         {
+            battle.PublishClearAnnouncement();
+            battle.PublishClearAnnouncement();
+            That(clearAnnouncements[battle.Instance].Count == battle.View.Phase,
+                "安徒恩一阶段不公告，末阶段持久确认后翻牌前仅广播一次");
             battle.CompleteAntonMovie(actor, battle.View);
             var view = battle.View; var policy = battle.RewardPolicy(actor, view.Phase)!;
             foreach (var offer in policy.Offers)

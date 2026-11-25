@@ -38,6 +38,11 @@ internal static class GmWebTests
             Reject(invalid.Validate, "启用GM的所有端口须有效且不重复");
         (old with { GmPort = old.GamePort, GmWebPort = old.GamePort }).Validate();
         Check(true, "关闭GM时不增加无关的端口占用限制");
+        (old with { GmPort = 23104, GmWebPort = 23104 }).Validate();
+        (enabled with { GmWebPort = 23104 }).Validate();
+        Check(true, "未启用GM或仅GmWebPort为23104时不拦截；启用GM的WebPort可与默认23104共存检查留给服务端启动配置");
+        foreach (var conflict in new[] { old with { ChannelPort = 23104 }, old with { GamePort = 23104 }, enabled with { GmPort = 23104 } })
+            Reject(conflict.Validate, "频道、游戏与已启用GM命令端口拒绝冲突默认充值端口23104");
 
         Check(ServerProcess.GmArguments(enabled).SequenceEqual(["--server-ip", "127.0.0.1", "--channel-port", "23100",
             "--game-port", "23101", "--gm-port", "24002", "--gm-web-port", "24003"]), "启用GM时向服务端传入 --gm-web-port");

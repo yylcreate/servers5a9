@@ -9,7 +9,8 @@ internal static class TownDungeonMapTests
     public static void Run()
     {
         int checks = Count;
-        string[] tags = ["[dungeon]", "[/dungeon]", "[in progress]", "[is clear quest]", "[extra map]", "[future condition]"];
+        string[] tags = ["[dungeon]", "[/dungeon]", "[in progress]", "[is clear quest]", "[extra map]", "[future condition]",
+            "[hell dungeon]", "[inferno freepass item]", "[/inferno freepass item]"];
         PvfToken Tag(int index) => new(3,index);
         PvfToken Number(int value) => new(0,value);
         TownDungeonMap Read(params PvfToken[] rows) => TownDungeonMap.Read(7,"synthetic.wdm",rows,id => tags[id]);
@@ -30,6 +31,12 @@ internal static class TownDungeonMapTests
             Reject<NotSupportedException>(() => Read(Tag(0),Number(7146),Tag(marker),Tag(1)),"条件标记缺少任务编号仍拒绝");
         }
         Reject<NotSupportedException>(() => Read(Tag(0),Number(7146),Tag(5),Number(3351),Tag(1)),"未知条件不转为无条件入口");
+        var infernoMap = TownDungeonMap.Read(39, "synthetic-metro.wdm",
+            [Tag(0), Number(7539), Number(-1), Tag(1), Tag(6), Number(1), Tag(7), Number(0), Number(1), Number(490010749), Number(1), Number(490701702), Number(1), Tag(8)],
+            id => tags[id]);
+        That(infernoMap.HellDungeon &&
+            infernoMap.InfernoFreePasses.SequenceEqual([new InfernoFreePassCost(490010749, 1), new InfernoFreePassCost(490701702, 1)]),
+            "世界地图[inferno freepass item]解析成对时空裂缝通行证并忽略非正条目");
         LostLandEntrance();
         Console.WriteLine($"PASS {Count-checks} 世界地图任务条件解析断言");
     }

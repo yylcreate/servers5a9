@@ -77,7 +77,7 @@ internal sealed class QuestCatalog
         var catalog = LoadDefinitions(paths, (id,path) =>
         {
             var tokens = pvf.ReadTokens(path);
-            var definition = QuestDefinitionReader.Read(id, path, tokens, pvf.ResolveString);
+            var definition = QuestDefinitionReader.Read(id, path, tokens, pvf.ResolveString, pvf.ResolveTokenString);
             if (definition.Condition == "[look cinematic]" && definition.IntData is [> 0] &&
                 cinematics.TryGetValue(definition.IntData[0],out string? cinematicPath))
             {

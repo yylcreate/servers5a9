@@ -42,7 +42,7 @@ internal sealed partial class GameSession
             {
                 if (CaptureGuildCargo(service) is not { } actor) return (8, null);
                 if (requireLoaded && (guildCargoLoaded is not { } loaded || !loaded.IsCurrent() || loaded.View.GuildId != expectedGuild)) return (196, null);
-                var read = service.Store.ReadGuildCargo(actor, initialize);
+                var read = service.Store.ReadGuildCargo(actor, initialize, service.MaxCapacity);
                 if (read.Error != 0 || read.View is not { } view) return (read.Error, null);
                 if (expectedGuild != 0 && view.GuildId != expectedGuild) return (100, null);
                 return (0, MakeGuildCargoReceipt(service, view));

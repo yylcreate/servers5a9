@@ -30,7 +30,7 @@ internal static partial class Strongway2019HandlerTests
         var growth = global::DfoServer.Testing.SelfTestCatalogs.Growth(archive, learning);
         var initialLearning = DfoServer.Game.Skills.SkillLearning.Initialize(0, characters.Get(0).Skills, learning).State!
             with { Experience = growth.GetLevelStartExperience(95) };
-        using var f = new Strongway2019MatchingTests.Fixture(towns, activity, growth, initialLearning);
+        using var f = new Strongway2019MatchingTests.Fixture(towns, activity, growth, initialLearning, rewardItems: resources.Items);
         var first = f.Team(); var second = f.Team(); var oldSessions = first.Concat(second).ToArray();
         var actors = oldSessions.Select(session => session.CaptureSocialActor()!).ToArray();
         var matching = new Strongway2019MatchingService(f.Parties, activity, f.Clock, completionRecovery: true);
@@ -144,9 +144,10 @@ internal static partial class Strongway2019HandlerTests
             var earlyHistory = f.Repository.ReadStrongway2019Statistics(replacements[4], actors[4].Character.Id);
             That(earlyHistory.MatchingWins == 1 && earlyFrames.Count(row => row.Opcode == 1491) == 2 &&
                 earlyFrames.Count(row => row.Opcode == 1753) == 2 &&
-                earlyFrames.Count(row => row.Opcode == (ushort)NotiPacketType.MAILBOX_ALARM) == 1 &&
+                earlyFrames.All(row => row.Opcode != (ushort)NotiPacketType.MAILBOX_ALARM) &&
+                HeldReward(f.Repository, replacements[4], actors[4].Character.Id, 490012737) is [1] &&
                 earlyFrames.Last(row => row.Opcode == 1491).Body.SequenceEqual(Strongway2019ProfilePackets.CharacterData(earlyHistory, activity.DungeonStartDelay)),
-                "维护恢复只为真实变化追加一次1491/1753和邮件提示，原新Session立即看见一胜");
+                "维护恢复只为真实变化追加一次1491/1753，737直接入包不另发邮件提示，原新Session立即看见一胜");
             earlySession.ReturnToRoster();
             callback?.SetValue(earlySession, null);
 
@@ -172,20 +173,20 @@ internal static partial class Strongway2019HandlerTests
                     await sender.DrainAsync();
                     var history = f.Repository.ReadStrongway2019Statistics(replacements[i], actors[i].Character.Id);
                     var mails = f.Repository.LoadMailbox(replacements[i], actors[i].Character.Id, f.Clock.GetUtcNow().ToUnixTimeSeconds());
+                    var held = HeldReward(f.Repository, replacements[i], actors[i].Character.Id, 490012737);
                     That(session.Ready && session.CurrentStrongway2019Match is null && session.PartyDungeon is null &&
-                        history.MatchingWins == (i < 4 ? 0U : 1U) && mails.Entries.Length == (i < 4 ? 0 : 1),
+                        history.MatchingWins == (i < 4 ? 0U : 1U) && mails.Entries.IsEmpty && held.Length == (i < 4 ? 0 : 1),
                         "新Session自然Ready恢复原胜者一份统计和737，败方无奖，不复活旧Match");
                     That(frames.Last(row => row.Opcode == 1491).Body.SequenceEqual(Strongway2019ProfilePackets.CharacterData(history, activity.DungeonStartDelay)),
                         "Ready完成恢复后1491实际发送恢复后的持久胜场");
-                    if (i >= 4) That(mails.Entries.Single().Attachments is [{ Item.Core: { ItemId: 490012737, Count: 1 } }],
-                        "真实Ready邮箱保留完整737附件，重复选角不重新发奖");
+                    if (i >= 4) That(held is [1], "真实Ready背包保留完整737一个实例，重复选角不重新发奖");
                     int histories = (selection + 1) + (i < 4 || i == 4 ? 0 : 1);
                     That(frames.Count(row => row.Opcode == 1491) == histories && frames.Count(row => row.Opcode == 1753) == histories,
                         "无pending选角只发送原1491/1753各一次；仅首次真实恢复追加一次，重复Ready不多发");
                     if (selection == 0) session.ReturnToRoster();
                 }
-                That(frames.Count(row => row.Opcode == (ushort)NotiPacketType.MAILBOX_ALARM) == (i < 4 || i == 4 ? 0 : 1),
-                    "两次真实Ready只对尚未恢复邮件通知一次，维护已通知者不重复");
+                That(frames.All(row => row.Opcode != (ushort)NotiPacketType.MAILBOX_ALARM),
+                    "两次真实Ready恢复的737直接入包，不发邮件提示，维护已恢复者不重复");
             }
             That(Scalar("SELECT count(*) FROM account_strongway2019_rewards") is 4L &&
                 Scalar("SELECT count(*) FROM character_strongway2019_statistics") is 4L,

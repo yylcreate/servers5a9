@@ -230,7 +230,8 @@ internal static class SpecialContainerTests
         {
             That(reader.ReadInt32() == 30 && reader.ReadUInt16() == 1 && reader.ReadInt32() == 3001, "avatar RAW first socket");
             reader.ReadBytes(18);
-            That(reader.ReadUInt16() == 0xFFEF && reader.ReadInt32() == -1, "avatar RAW fifth socket preserves sentinel");
+            // 存档保留-1空孔哨兵；线上按 9b7e1c591 统一投影为0，客户端才绘制“暂未镶嵌徽章”。
+            That(reader.ReadUInt16() == 0xFFEF && reader.ReadInt32() == 0, "avatar RAW fifth socket projects empty sentinel as 0");
         }
     }
 

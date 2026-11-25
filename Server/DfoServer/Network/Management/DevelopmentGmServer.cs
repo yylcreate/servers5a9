@@ -42,6 +42,12 @@ internal static class DevelopmentGmServer
                     // Windows 取消待接入操作时可能返回 995，而非 OperationCanceledException。
                     break;
                 }
+                catch (SocketException) when (!stop.IsCancellationRequested)
+                {
+                    try { await Task.Delay(50, stop); }
+                    catch (OperationCanceledException) when (stop.IsCancellationRequested) { break; }
+                    continue;
+                }
 
                 using (client)
                 {

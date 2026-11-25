@@ -34,6 +34,10 @@ internal static class RaidEntryScheduleTests
         That(again.IsOpen("luke", At(DayOfWeek.Tuesday, 18, 0)) && !again.IsOpen("luke", At(DayOfWeek.Tuesday, 22, 0)), "重新打开后卢克时段仍在");
         That(!again.IsOpen("hyperspace", At(DayOfWeek.Tuesday, 19, 0)) && again.IsOpen("prey", At(DayOfWeek.Saturday, 12, 0)) && !again.IsOpen("prey", At(DayOfWeek.Saturday, 0, 0)),
             "超时空与普雷的时段互不影响");
+        File.WriteAllText(Path.Combine(directory, "gm-raid-windows.json"), "{corrupt");
+        Reject<System.Text.Json.JsonException>(() => again.Reload(), "损坏的团本时段文件必须拒绝而非静默全关");
+        That(again.IsOpen("luke", At(DayOfWeek.Tuesday, 18, 0)) && again.IsOpen("prey", At(DayOfWeek.Saturday, 12, 0)),
+            "重载失败时保留先前有效团本时段表");
         TestFiles.DeleteDirectory(directory, true);
         Console.WriteLine($"PASS {Count - before} 团本每周入场时段断言");
     }

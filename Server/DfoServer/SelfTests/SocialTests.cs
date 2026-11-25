@@ -301,6 +301,24 @@ internal static class SocialTests
             That(repo.AccountFriends(a.Account) is [{ Person.Id: 0, Person.Adventure: "TeamB" }] &&
                 repo.ResolveAccountFriend(sa.CaptureSocialActor()!, "TeamB", false, true, false).Accepted && repo.AccountFriends(a.Account).Length == 0,
                 "对方删尽角色后冒险团好友仍可展示并删除");
+
+            auth.Create("socialuninit", "fixture-password");
+            using var cu = owners.Acquire("socialuninit", () => { });
+            var suRole = repo.Create(cu, new("UninitSoc", new(1, 0, 10, 10), null));
+            repo.InitializeAdventure(cu, AdventureCoreTests.SyntheticCatalog(), now);
+            Execute("UPDATE account_adventures SET name='HiddenTeam',name_initialized=0 WHERE account='socialuninit'");
+            var uninitAdd = repo.ChangeCharacterLink(sa.CaptureSocialActor()!, "UninitSoc", false, false, "", now);
+            That(uninitAdd.Accepted && uninitAdd.Person is { Adventure: "" } &&
+                !repo.RequestAccountFriend(sa.CaptureSocialActor()!, "HiddenTeam", "申请", 0, "", now).Accepted,
+                "未初始化冒险团名不在角色社交返回也不允许按该名发起冒险团好友申请");
+            Execute("UPDATE account_adventures SET name_initialized=1 WHERE account='socialuninit'");
+            var suSession = new GameSession(repo, towns, cu); suSession.Select(suRole.Slot); suSession.MarkReady();
+            var suActor = suSession.CaptureSocialActor()!;
+            That(repo.RequestAccountFriend(sa.CaptureSocialActor()!, "hiddenteam", "申请", 0, "", now).Accepted &&
+                repo.ResolveAccountFriend(suActor, "teama", true, false, false, "互加", 1).Accepted &&
+                repo.UpdateSocialMemo(sa.CaptureSocialActor()!, "HIDDENTEAM", "大小写备注", false, 2).Accepted &&
+                repo.AccountFriends(a.Account).Single(f => f.Person.Account == "socialuninit") is { Memo: "大小写备注", Group: 2 },
+                "已初始化冒险团名支持COLLATE NOCASE查找、加友与更新备注");
             Execute("DROP TABLE character_epic_production; DROP TABLE quest_eligibility_mail_dispatches; DROP TABLE character_pvp_training_skills; DROP TABLE account_pvp_private_characters; DROP TABLE character_operation_hope_reward_receipts");
             Execute("DROP TABLE account_social_requests");
             Execute(SocialSchema.LegacyRequestSql);

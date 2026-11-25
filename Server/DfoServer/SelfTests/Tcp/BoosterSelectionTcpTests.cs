@@ -618,6 +618,11 @@ internal static class BoosterSelectionTcpTests
             return state;
         }
         string Snapshot() => JsonSerializer.Serialize(SqlState());
+        static (string Account, long Seen) PresenceRow(string json)
+        {
+            var values = JsonSerializer.Deserialize<JsonElement[]>(json)!;
+            return (values[0].GetString()!, values[1].GetInt64());
+        }
         string OtherAssets(ushort id) => JsonSerializer.Serialize(fixture.Query("SELECT * FROM characters WHERE id<>$p0 ORDER BY id", id)) +
             JsonSerializer.Serialize(fixture.Query("SELECT * FROM character_inventory_items WHERE character_id<>$p0 ORDER BY item_uid", id)) +
             JsonSerializer.Serialize(fixture.Query("SELECT * FROM character_inventory_slots WHERE character_id<>$p0 ORDER BY character_id,list_type,slot_index", id));
@@ -655,7 +660,20 @@ internal static class BoosterSelectionTcpTests
             peer.Barrier(); That(Snapshot() == before, "非法坐标、非本分类ID、重复和超额选择不改变任何SQL资产");
             fixture.Sql("CREATE TRIGGER fail_progressive_category BEFORE INSERT ON inventory_audit_log BEGIN SELECT RAISE(ABORT,'progressive category late rollback'); END");
             SendSelect(peer, 65, [405044], 6); peer.Closed();
-            That(Snapshot() == before && JsonSerializer.Serialize(Read(selectedSlot)) == JsonSerializer.Serialize(beforeCharacter),
+            var afterState = SqlState();
+            var beforeState = JsonSerializer.Deserialize<SortedDictionary<string, string[]>>(before)!;
+            // account_social_presence 的在线观察时刻是断线收尾按owner单调写入的会话生命周期事实（44ed6c301引入，
+            // 城镇同屏.md），不在请求事务回滚范围；只允许同一账号集合的时间戳前进，其余表逐字节相同。
+            var presenceBefore = (beforeState.GetValueOrDefault("account_social_presence") ?? []).Select(PresenceRow).ToArray();
+            var presenceAfter = (afterState.GetValueOrDefault("account_social_presence") ?? []).Select(PresenceRow).ToArray();
+            That(presenceBefore.Length == presenceAfter.Length &&
+                presenceBefore.Zip(presenceAfter).All(pair => pair.First.Account == pair.Second.Account &&
+                    pair.Second.Seen >= pair.First.Seen),
+                "断线收尾只允许account_social_presence在线时刻按同账号单调前进");
+            That(afterState.Keys.SequenceEqual(beforeState.Keys) &&
+                afterState.All(row => row.Key == "account_social_presence" ||
+                    row.Value.SequenceEqual(beforeState[row.Key])) &&
+                JsonSerializer.Serialize(Read(selectedSlot)) == JsonSerializer.Serialize(beforeCharacter),
                 "后定义分类在源与奖励已写入后的晚审计失败无ACK，整批回滚完整SQL/UID/钱包/revision");
             fixture.Sql("DROP TRIGGER fail_progressive_category");
         }

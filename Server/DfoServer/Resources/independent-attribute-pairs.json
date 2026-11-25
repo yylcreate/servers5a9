@@ -1,7 +1,7 @@
 [
   {
     "Family": "golden-pet-bead",
-    "PolicyIdentity": "golden-pet-bead.11x11.v1",
+    "PolicyIdentity": "golden-pet-bead.11x11.v2",
     "Enabled": true,
     "Sources": [
       {
@@ -563,7 +563,9 @@
       400990444,
       400990445,
       400990446,
-      400990447
+      400990447,
+      400990454,
+      400990455
     ]
   }
 ]

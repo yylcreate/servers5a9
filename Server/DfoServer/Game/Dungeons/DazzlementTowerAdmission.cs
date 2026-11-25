@@ -1,12 +1,18 @@
 using System.Collections.Immutable;
+using DfoServer.Game.Characters;
 using DfoServer.Game.Inventory.Models;
+using DfoServer.GameWorld.Dungeons;
 
 namespace DfoServer.Game.Dungeons;
 
 internal sealed record DazzlementTowerBinding(int Slot, ushort? CharacterId, int LastEntryDay, string Name = "", byte Job = 0);
 internal sealed record DazzlementTowerBindingNotice(DazzlementTowerAdmission Period, ImmutableArray<DazzlementTowerBinding> Bindings);
-internal sealed record DazzlementTowerNotice(long Generation, long Epoch, Game.Characters.Character Character,
-    DazzlementTowerBindingNotice Binding, byte UsedToday);
+internal sealed record DazzlementTowerNotice(long Generation, long Epoch, Character Character,
+    DazzlementTowerBindingNotice Binding, DazzlementProgressView Progress)
+{
+    public byte UsedToday => Progress.UsedToday;
+}
+
 internal sealed record DazzlementTowerState(int Week, ImmutableArray<DazzlementTowerBinding> Bindings)
 {
     // 国服2019-05规格：每账号每服务器每周最多绑定5个角色，每角色每天入场一次。
@@ -32,82 +38,279 @@ internal sealed record DazzlementTowerAdmission(int Week, int Day)
         new(WeeklyDungeonPolicy.WeekKey(now), ShopPurchaseCount.Today(now));
 }
 
-internal sealed record DazzlementStashCard(byte Slot, int ItemId, int Count, bool Selected = false);
-
-internal sealed record DazzlementTowerProgress(int Week, byte Floor, bool Cleared, byte NormalKeys, byte SpecialKeys,
-    ImmutableArray<DazzlementStashCard> StashBox, bool RewardClaimed = false)
+internal sealed record DazzlementStashEntry(int ItemId, int Count)
 {
-    public const byte MaxFloors = 7;
-    public const int MaxStashCards = 7;
-    public const int MaxSelectionLimit = 3;
+    public bool IsEmpty => ItemId <= 0 || Count <= 0;
+    public static DazzlementStashEntry Empty { get; } = new(-1, 0);
+}
 
-    public static DazzlementTowerProgress Initial(int week) => new(week, 0, false, 0, 0, []);
+internal sealed record DazzlementSelectSlot(bool Unlocked, bool Claimed, int ItemId, int ItemCount);
 
-    public int AllowedSelectionCount => Math.Clamp((NormalKeys > 0 ? 1 : 0) + Math.Min((int)SpecialKeys, 2), 0, MaxSelectionLimit);
+internal sealed record DazzlementSelectSlotView(bool Claimed, bool Unlocked, int ItemId, int ItemCount);
 
-    public DazzlementTowerProgress AdvanceFloor(int itemId = 0, int itemCount = 0, bool dropSpecialKey = false)
+internal sealed record DazzlementProgressView(
+    int ClearedFloors,
+    bool AllCleared,
+    byte UsedToday,
+    bool HasUnclaimedWeeklySettlement,
+    ImmutableArray<DazzlementSelectSlotView> Slots,
+    ImmutableArray<DazzlementStashEntry> Stash);
+
+internal sealed record DazzlementFloorClear(
+    DazzlementTowerAdmission Admission,
+    int DungeonId,
+    int Grade,
+    byte ClearedFloor,
+    int BasicRewardCount,
+    int? UnlockedSlot,
+    ImmutableArray<(int ItemId, int Count)> StashDrops,
+    ImmutableArray<(int ItemId, int Count)> DisplayItems,
+    DazzlementTowerProgress Before,
+    DazzlementTowerProgress After)
+{
+    public bool Equals(DazzlementFloorClear? other) => other is not null &&
+        Admission == other.Admission &&
+        DungeonId == other.DungeonId &&
+        Grade == other.Grade &&
+        ClearedFloor == other.ClearedFloor &&
+        BasicRewardCount == other.BasicRewardCount &&
+        UnlockedSlot == other.UnlockedSlot &&
+        StashDrops.AsSpan().SequenceEqual(other.StashDrops.AsSpan()) &&
+        DisplayItems.AsSpan().SequenceEqual(other.DisplayItems.AsSpan()) &&
+        Before == other.Before &&
+        After == other.After;
+
+    public override int GetHashCode()
     {
-        if (Floor >= MaxFloors || Cleared || RewardClaimed)
-            throw new InvalidOperationException("眩惑之塔本周7层已通关或已领奖");
-        byte nextFloor = checked((byte)(Floor + 1));
-        bool cleared = nextFloor >= MaxFloors;
-        byte normalKeys = checked((byte)Math.Min(MaxFloors, NormalKeys + 1));
-        byte specialKeys = dropSpecialKey ? checked((byte)Math.Min(2, SpecialKeys + 1)) : SpecialKeys;
-        var stash = StashBox;
-        if (itemId > 0 && itemCount > 0 && stash.Length < MaxStashCards)
+        var hash = new HashCode();
+        hash.Add(Admission);
+        hash.Add(DungeonId);
+        hash.Add(Grade);
+        hash.Add(ClearedFloor);
+        hash.Add(BasicRewardCount);
+        hash.Add(UnlockedSlot);
+        foreach (var item in StashDrops) hash.Add(item);
+        foreach (var item in DisplayItems) hash.Add(item);
+        hash.Add(Before);
+        hash.Add(After);
+        return hash.ToHashCode();
+    }
+}
+
+internal readonly record struct DazzlementRewardSelection(int StashSlotIndex, int ItemId);
+
+internal sealed record DazzlementClaimResult(
+    bool Accepted,
+    ushort Error,
+    Character Character,
+    InventoryPlan? Inventory,
+    DazzlementTowerProgress Progress,
+    ImmutableArray<int> ClaimedSlots);
+
+internal sealed record DazzlementTowerProgress(
+    int Week,
+    byte ClearedFloors,
+    int BasicRewardCount,
+    bool BasicRewardClaimed,
+    ImmutableArray<DazzlementSelectSlot> Slots,
+    ImmutableArray<DazzlementStashEntry> Stash)
+{
+    public const int SelectableSlotCount = 3;
+
+    public bool Equals(DazzlementTowerProgress? other) => other is not null &&
+        Week == other.Week &&
+        ClearedFloors == other.ClearedFloors &&
+        BasicRewardCount == other.BasicRewardCount &&
+        BasicRewardClaimed == other.BasicRewardClaimed &&
+        (Slots.IsDefault ? other.Slots.IsDefault : !other.Slots.IsDefault && Slots.AsSpan().SequenceEqual(other.Slots.AsSpan())) &&
+        (Stash.IsDefault ? other.Stash.IsDefault : !other.Stash.IsDefault && Stash.AsSpan().SequenceEqual(other.Stash.AsSpan()));
+
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(Week);
+        hash.Add(ClearedFloors);
+        hash.Add(BasicRewardCount);
+        hash.Add(BasicRewardClaimed);
+        if (!Slots.IsDefault) foreach (var slot in Slots) hash.Add(slot);
+        if (!Stash.IsDefault) foreach (var entry in Stash) hash.Add(entry);
+        return hash.ToHashCode();
+    }
+
+    public static ImmutableArray<DazzlementSelectSlot> EmptySlots { get; } =
+        [new(false, false, 0, 0), new(false, false, 0, 0), new(false, false, 0, 0)];
+
+    public static DazzlementTowerProgress Initial(int week) =>
+        new(week, 0, 0, false, EmptySlots, []);
+
+    public bool HasAnyUnlockedReward => BasicRewardCount > 0 || Slots.Any(slot => slot.Unlocked);
+
+    public bool HasUnclaimedUnlockedReward =>
+        (BasicRewardCount > 0 && !BasicRewardClaimed) ||
+        Slots.Any(slot => slot.Unlocked && !slot.Claimed);
+
+    public DazzlementTowerProgress Normalized()
+    {
+        var normalizedSlots = Slots.IsDefault || Slots.Length != SelectableSlotCount
+            ? EmptySlots
+            : Slots;
+        var normalizedStash = Stash.IsDefault ? [] : Stash;
+        return this with { Slots = normalizedSlots, Stash = normalizedStash };
+    }
+
+    public DazzlementTowerProgress ForPeriod(int currentWeek)
+    {
+        var current = Normalized();
+        if (current.Week == 0) return Initial(currentWeek);
+        if (current.Week == currentWeek) return current;
+        if (current.Week < currentWeek)
+            return current.HasUnclaimedUnlockedReward ? current : Initial(currentWeek);
+        return current;
+    }
+
+    public string? EntryRejection(DazzlementTowerAdmission period, DazzlementTowerCatalog catalog)
+    {
+        var current = Normalized();
+        if (current.Week > period.Week) return "dazzlement-period-rollback";
+        var effective = current.ForPeriod(period.Week);
+        if (effective.Week < period.Week && effective.HasUnclaimedUnlockedReward)
+            return "dazzlement-unclaimed-weekly-reward";
+        if (effective.ClearedFloors >= catalog.MaxLayer)
+            return "dazzlement-weekly-floors-cleared";
+        return null;
+    }
+
+    public DazzlementTowerProgress AdvanceFloor(
+        DazzlementTowerCatalog catalog,
+        int basicCount,
+        IReadOnlyList<(int ItemId, int Count)> drops,
+        out int? unlockedSlot)
+    {
+        var current = Normalized();
+        if (current.ClearedFloors >= catalog.MaxLayer)
+            throw new InvalidOperationException("本周眩惑之塔层数已达上限");
+        if (basicCount <= 0)
+            throw new InvalidDataException("眩惑之塔基础奖励数量须为正整数");
+        byte nextFloor = checked((byte)(current.ClearedFloors + 1));
+        unlockedSlot = catalog.UnlockedSlotForFloor(nextFloor);
+        var slots = current.Slots.ToBuilder();
+        if (unlockedSlot is { } slotIndex)
         {
-            byte nextSlot = checked((byte)stash.Length);
-            stash = stash.Add(new(nextSlot, itemId, itemCount));
+            var existing = slots[slotIndex - 1];
+            slots[slotIndex - 1] = existing with { Unlocked = true };
         }
-        return this with
+        var stash = current.Stash.ToBuilder();
+        foreach (var (itemId, count) in drops)
         {
-            Floor = nextFloor,
-            Cleared = cleared,
-            NormalKeys = normalKeys,
-            SpecialKeys = specialKeys,
-            StashBox = stash
+            if (itemId <= 0 || count <= 0)
+                throw new InvalidDataException("眩惑之塔储物箱掉落物品非法");
+            stash.Add(new(itemId, count));
+        }
+        return current with
+        {
+            ClearedFloors = nextFloor,
+            BasicRewardCount = checked(current.BasicRewardCount + basicCount),
+            Slots = slots.ToImmutable(),
+            Stash = stash.ToImmutable()
         };
     }
 
-    public DazzlementTowerProgress SelectRewards(ReadOnlySpan<byte> slots)
+    public DazzlementProgressView ToView(DazzlementTowerAdmission period, DazzlementTowerCatalog catalog, byte usedToday)
     {
-        if (RewardClaimed)
-            throw new InvalidOperationException("眩惑贮藏箱奖励已领取，不可改选");
-        if (slots.Length > AllowedSelectionCount)
-            throw new InvalidDataException("选择的眩惑贮藏箱奖励数量超过钥匙上限");
-        var chosen = new HashSet<byte>();
-        foreach (byte slot in slots)
-        {
-            if (!chosen.Add(slot) || !StashBox.Any(card => card.Slot == slot))
-                throw new InvalidDataException("选择的眩惑贮藏箱槽位重复或不存在");
-        }
-        var updated = StashBox.Select(card => card with { Selected = chosen.Contains(card.Slot) }).ToImmutableArray();
-        return this with { StashBox = updated };
+        var effective = ForPeriod(period.Week);
+        bool hasUnclaimedWeekly = effective.Week < period.Week && effective.HasUnclaimedUnlockedReward;
+        var slotViews = ImmutableArray.CreateBuilder<DazzlementSelectSlotView>(DazzlementTowerCatalog.SelectSlotCount);
+        slotViews.Add(new(
+            Claimed: effective.BasicRewardClaimed,
+            Unlocked: effective.BasicRewardCount > 0,
+            ItemId: effective.BasicRewardCount > 0 ? catalog.BasicRewardItemId : 0,
+            ItemCount: effective.BasicRewardCount));
+        foreach (var slot in effective.Slots)
+            slotViews.Add(new(slot.Claimed, slot.Unlocked, slot.ItemId, slot.ItemCount));
+        return new(
+            ClearedFloors: effective.ClearedFloors,
+            AllCleared: effective.ClearedFloors >= catalog.MaxLayer,
+            UsedToday: usedToday,
+            HasUnclaimedWeeklySettlement: hasUnclaimedWeekly,
+            Slots: slotViews.MoveToImmutable(),
+            Stash: effective.Stash);
     }
 
-    public bool TryClaimWeeklyRewards(out DazzlementTowerProgress after, out ImmutableArray<DazzlementStashCard> claimed, out string? error)
+    public bool TryPlanClaim(
+        DazzlementTowerAdmission period,
+        DazzlementTowerCatalog catalog,
+        IReadOnlyList<DazzlementRewardSelection> selections,
+        out DazzlementTowerProgress after,
+        out ImmutableArray<(int ItemId, int Count)> grants,
+        out ImmutableArray<int> claimedSlots,
+        out ushort error)
     {
         after = this;
-        claimed = [];
-        if (RewardClaimed)
+        grants = [];
+        claimedSlots = [];
+        error = 19;
+
+        var current = Normalized();
+        if (current.Week > period.Week) return false;
+        var effective = current.ForPeriod(period.Week);
+        if (selections.Count != DazzlementTowerCatalog.SelectSlotCount) return false;
+
+        bool canClaimNow = effective.Week < period.Week
+            ? effective.HasUnclaimedUnlockedReward
+            : effective.ClearedFloors >= catalog.MaxLayer && effective.HasUnclaimedUnlockedReward;
+        if (!canClaimNow) return false;
+
+        var grantBuilder = ImmutableArray.CreateBuilder<(int ItemId, int Count)>();
+        var slotBuilder = ImmutableArray.CreateBuilder<int>();
+        var usedStashSlots = new HashSet<int>();
+        var nextSlots = effective.Slots.ToBuilder();
+        var nextStash = effective.Stash.ToBuilder();
+        bool nextBasicClaimed = effective.BasicRewardClaimed;
+
+        // 0 号位固定为眩惑邪念体基础堆叠奖励，客户端固定发送 stashSlotIndex = -1。
+        var basic = selections[0];
+        if (basic.StashSlotIndex != -1) return false;
+        if (basic.ItemId != 0)
         {
-            error = "dazzlement-weekly-reward-already-claimed";
-            return false;
+            if (basic.ItemId != catalog.BasicRewardItemId || effective.BasicRewardCount <= 0 || effective.BasicRewardClaimed)
+                return false;
+            nextBasicClaimed = true;
+            grantBuilder.Add((catalog.BasicRewardItemId, effective.BasicRewardCount));
+            slotBuilder.Add(0);
         }
-        if (!Cleared || Floor < MaxFloors)
+
+        // 1..3 号位从储物箱中选取已解锁未领取的槽位道具；已领取后将对应储物箱索引置为哨兵 -1。
+        for (int slotIndex = 1; slotIndex < DazzlementTowerCatalog.SelectSlotCount; slotIndex++)
         {
-            error = "dazzlement-weekly-floors-incomplete";
-            return false;
+            var selection = selections[slotIndex];
+            if (selection.StashSlotIndex == -1 && selection.ItemId == 0) continue;
+            var slot = nextSlots[slotIndex - 1];
+            if (!slot.Unlocked || slot.Claimed) return false;
+            if (selection.StashSlotIndex < 0 || selection.StashSlotIndex >= nextStash.Count) return false;
+            if (!usedStashSlots.Add(selection.StashSlotIndex)) return false;
+            var stashItem = nextStash[selection.StashSlotIndex];
+            if (stashItem.IsEmpty || stashItem.ItemId != selection.ItemId) return false;
+            nextStash[selection.StashSlotIndex] = DazzlementStashEntry.Empty;
+            nextSlots[slotIndex - 1] = new(true, true, stashItem.ItemId, stashItem.Count);
+            grantBuilder.Add((stashItem.ItemId, stashItem.Count));
+            slotBuilder.Add(slotIndex);
         }
-        var selected = StashBox.Where(card => card.Selected).ToImmutableArray();
-        if (selected.Length > AllowedSelectionCount)
+
+        if (grantBuilder.Count == 0) return false;
+
+        var updated = effective with
         {
-            error = "dazzlement-weekly-selection-exceeded";
-            return false;
-        }
-        claimed = selected;
-        after = this with { RewardClaimed = true };
-        error = null;
+            BasicRewardClaimed = nextBasicClaimed,
+            Slots = nextSlots.ToImmutable(),
+            Stash = nextStash.ToImmutable()
+        };
+        if (updated.Week < period.Week && !updated.HasUnclaimedUnlockedReward)
+            updated = Initial(period.Week);
+
+        after = updated;
+        grants = grantBuilder.ToImmutable();
+        claimedSlots = slotBuilder.ToImmutable();
+        error = 0;
         return true;
     }
 }

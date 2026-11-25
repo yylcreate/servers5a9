@@ -271,9 +271,11 @@ internal static class AuctionCommitTests
             await sender.DrainAsync();
             That(result == CommandResult.Handled && frames.Count == 2 && alarms.Count == 1 &&
                 frames[0].Body.SequenceEqual<byte>([0x01, 0x00]) && frames[1].Kind == 0 &&
-                frames[1].Opcode == (ushort)NotiPacketType.MAILBOX_ALARM && frames[1].Action == "mailbox_arrived" &&
-                frames[1].Body.SequenceEqual<byte>([0x01, 0x00]),
-                "实际分派184仅发送成功ACK→99邮件提醒两帧，不发库存或金币刷新");
+                frames[1].Opcode == (ushort)NotiPacketType.AUCTION_ALARM && frames[1].Action == "auction_mail_arrived" &&
+                frames[1].Body.Length == 12 && frames[1].Body[0] == 0 && frames[1].Body[1] == 5 &&
+                BitConverter.ToInt32(frames[1].Body, 2) == StackTemplate &&
+                frames[1].Body.AsSpan(6).SequenceEqual<byte>([1, 0, 0, 0, 0, 0]),
+                "实际分派184仅发送成功ACK→169取消提示两帧，不发99、库存或金币刷新");
             That(session.Selected!.Revision == expected.Revision && session.Selected.Inventory.Gold == expected.Inventory.Gold &&
                 session.Selected.Inventory.Items.SequenceEqual(expected.Inventory.Items),
                 "真实Handler取消托管后在线库存、金币和revision均不变");

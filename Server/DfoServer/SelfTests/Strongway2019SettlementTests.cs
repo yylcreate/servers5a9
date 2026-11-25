@@ -45,7 +45,7 @@ internal static class Strongway2019SettlementTests
         var cards = new DungeonCardRewardPolicy(Testing.SelfTestCatalogs.DropRules(pvf), items.DungeonDropItems,
             items.Items, items.GoldLimits, items.EpicPieces, _ => { draws++; return 0; },
             prices: DungeonCardPriceCatalog.Load(pvf));
-        using var f = new Strongway2019MatchingTests.Fixture(towns, new(pvf), growth);
+        using var f = new Strongway2019MatchingTests.Fixture(towns, new(pvf), growth, rewardItems: items.Items);
         var team = f.Team();
         var service = new PartyDungeonService(f.Parties, f.Repository);
         That(service.BeginSelection(team[0]).Length == 4, "首期普通结算使用真实四人选图");
@@ -106,7 +106,7 @@ internal static class Strongway2019SettlementTests
         var stats = new CharacterStatComputer(CharacterCatalog.Load(pvf, items.Items));
         foreach (uint dungeonId in new uint[] { 5359, 5363 })
         {
-            using var f = new Strongway2019MatchingTests.Fixture(towns, new(pvf), growth);
+            using var f = new Strongway2019MatchingTests.Fixture(towns, new(pvf), growth, rewardItems: items.Items);
             var team = f.Team();
             var service = new PartyDungeonService(f.Parties, f.Repository);
             That(service.BeginSelection(team[0]).Length == 4 &&
@@ -116,44 +116,70 @@ internal static class Strongway2019SettlementTests
             var session = team[0];
             var actor = session.CaptureSocialActor()!;
             using var log = new ServerLog(Path.Combine(Path.GetDirectoryName(f.DatabasePath)!, "logs"));
-            using var stop = new CancellationTokenSource();
-            using var output = new MemoryStream();
-            await using var sender = new GameConnectionSender(actor.Owner, output, stop, 0, (_, _, _, _, _) => { });
-            var context = new GameConnectionContext(new(1598, System.Net.IPAddress.Loopback, output, stop), actor.Owner, session, sender);
-            var store = new RewardBusyOnce(f.Repository);
-            var rewards = new Strongway2019RewardProjection(items.Items, store, log,
-                new Strongway2019ProfileProjection(f.Repository, 5, f.Repository));
-            context.Strongway2019 = new Strongway2019Projection(rewards, clock: f.Clock);
-            var selectedBefore = session.Selected!;
-            Reject<SqliteException>(() => rewards.Commit(context),
-                "真实终点后的首份活动奖励遇SQLITE_BUSY，尚未提交且保留原准备");
-            var frozen = store.Last!;
-            That(f.Repository.LoadMailbox(actor.Owner, actor.Character.Id, frozen.Created).Entries.IsEmpty &&
-                session.PrepareStrongway2019Reward() is not null,
-                "奖励忙锁失败无邮件，原Run仍可重试");
-            var commands = new GameCommandRegistry();
-            new DungeonSettlementHandler(log, dungeons, clear, growth, new(towns, stats, null, items.EpicPieces),
-                rooms, drops, items.Items, new(stats), pieces: items.EpicPieces).Register(commands);
-            commands.Seal();
-            var body = DungeonSettlementProtocolTests.Report(team.Select(member => (member.Selected!.Id, (byte)99)).ToArray());
-            That(await commands.DispatchAsync(context, new Packet(1, (ushort)CmdPacketType.SET_PLAY_RESULT, body)) == CommandResult.Handled,
-                "忙锁结束后的正常SET_PLAY_RESULT仍完成本角色结算");
-            var mails = f.Repository.LoadMailbox(actor.Owner, actor.Character.Id, frozen.Created).Entries;
-            Console.WriteLine($"strongway_reward_retry dungeon={dungeonId} calls={store.Calls} selectedChanged={!ReferenceEquals(session.Selected, selectedBefore)} mails={mails.Length}");
-            That(store.Calls == 2 && ReferenceEquals(store.Last, frozen) && mails.Length == 1 &&
-                mails[0].Attachments is [{ Item.Core.Count: 1 }] && mails[0].Attachments[0].Item.Core.ItemId == (dungeonId == 5359 ? 490012735 : 490012736),
-                "正常结算替换Selected之前必须重试原冻结奖励，保留唯一完整735/736邮件");
-            That(!ReferenceEquals(session.Selected, selectedBefore) && session.FormalDungeonResultFocus() is not null,
-                "成功重试不阻断原结算快照更新及正常结果菜单");
-            var restored = new CharacterRepository(f.DatabasePath);
-            var replay = restored.CommitStrongway2019Reward(actor.Owner, frozen);
-            That(replay is { Granted: true, Duplicate: true } && replay.MailId == mails[0].Id &&
-                restored.ReadStrongway2019RewardState(actor.Owner, Strongway2019RewardPeriod.At(DateTimeOffset.FromUnixTimeSeconds(frozen.Created)),
-                    Strongway2019RewardBucket.Challenge) == new Strongway2019RewardState(1, 1),
-                "新Repository恢复原实例唯一奖励及账号日周额度");
-            That(await commands.DispatchAsync(context, new Packet(1, (ushort)CmdPacketType.SET_PLAY_RESULT, body)) == CommandResult.Handled &&
-                store.Calls == 2 && restored.LoadMailbox(actor.Owner, actor.Character.Id, frozen.Created).Entries.Length == 1,
-                "重复正常结果报告不重抽、不重入奖励存储、不重复发邮件");
+            // 共享副本收齐当前全部成员的报告后才逐人走原结算事务；每名成员使用自己的连接与原奖励投影。
+            var stops = team.Select(_ => new CancellationTokenSource()).ToArray();
+            var outputs = team.Select(_ => new MemoryStream()).ToArray();
+            var senders = team.Select((member, i) => new GameConnectionSender(member.CaptureSocialActor()!.Owner,
+                outputs[i], stops[i], 0, (_, _, _, _, _) => { })).ToArray();
+            var contexts = team.Select((member, i) => new GameConnectionContext(new(1598 + i, System.Net.IPAddress.Loopback,
+                outputs[i], stops[i]), member.CaptureSocialActor()!.Owner, member, senders[i])).ToArray();
+            try
+            {
+                var context = contexts[0];
+                var store = new RewardBusyOnce(f.Repository);
+                var rewards = new Strongway2019RewardProjection(items.Items, store, log,
+                    new Strongway2019ProfileProjection(f.Repository, 5, f.Repository));
+                context.Strongway2019 = new Strongway2019Projection(rewards, clock: f.Clock);
+                foreach (var teammate in contexts.Skip(1))
+                    teammate.Strongway2019 = new Strongway2019Projection(new Strongway2019RewardProjection(items.Items, f.Repository, log,
+                        new Strongway2019ProfileProjection(f.Repository, 5, f.Repository)), clock: f.Clock);
+                var selectedBefore = session.Selected!;
+                Reject<SqliteException>(() => rewards.Commit(context),
+                    "真实终点后的首份活动奖励遇SQLITE_BUSY，尚未提交且保留原准备");
+                var frozen = store.Last!;
+                That(f.Repository.LoadMailbox(actor.Owner, actor.Character.Id, frozen.Created).Entries.IsEmpty &&
+                    session.PrepareStrongway2019Reward() is not null,
+                    "奖励忙锁失败无邮件，原Run仍可重试");
+                var commands = new GameCommandRegistry();
+                var handler = new DungeonSettlementHandler(log, dungeons, clear, growth, new(towns, stats, null, items.EpicPieces),
+                    rooms, drops, items.Items, new(stats), pieces: items.EpicPieces);
+                handler.Register(commands);
+                commands.Seal();
+                foreach (var member in contexts) handler.PreparePartyContext(member);
+                // 生产包序：各成员先经115原投影启用结算许可，再上报SET_PLAY_RESULT；不得绕过许可直接释放组队结算。
+                foreach (var member in contexts) await DungeonSettlementProjection.EnableAsync(member);
+                var body = DungeonSettlementProtocolTests.Report(team.Select(member => (member.Selected!.Id, (byte)99)).ToArray());
+                That(await commands.DispatchAsync(context, new Packet(1, (ushort)CmdPacketType.SET_PLAY_RESULT, body)) == CommandResult.Handled &&
+                    store.Calls == 1 && ReferenceEquals(session.Selected, selectedBefore),
+                    "忙锁结束后队长先报只登记本人报告，收齐当前成员前不提前重试奖励或结算");
+                foreach (var teammate in contexts.Skip(1))
+                    That(await commands.DispatchAsync(teammate, new Packet(1, (ushort)CmdPacketType.SET_PLAY_RESULT, body)) == CommandResult.Handled,
+                        "队友的正常SET_PLAY_RESULT登记并在收齐后释放共享结算");
+                await Task.WhenAll(senders.Select(sender => sender.DrainAsync()));
+                var mails = f.Repository.LoadMailbox(actor.Owner, actor.Character.Id, frozen.Created).Entries;
+                int rewardItem = dungeonId == 5359 ? 490012735 : 490012736;
+                int Held(CharacterRepository repository) => repository.List(actor.Owner).Single(role => role.Id == actor.Character.Id)
+                    .Inventory.Items.Where(item => item.Core.ItemId == rewardItem).Sum(item => (int)item.Core.Count);
+                That(store.Calls == 2 && ReferenceEquals(store.Last, frozen) && mails.Length == 0 && Held(f.Repository) == 1,
+                    "正常结算替换Selected之前必须重试原冻结奖励，唯一完整735/736直接入包且不另发邮件");
+                That(!ReferenceEquals(session.Selected, selectedBefore) && session.FormalDungeonResultFocus() is not null,
+                    "成功重试不阻断原结算快照更新及正常结果菜单");
+                var restored = new CharacterRepository(f.DatabasePath, rewardItems: items.Items);
+                var replay = restored.CommitStrongway2019Reward(actor.Owner, frozen);
+                That(replay is { Granted: true, Duplicate: true } && replay.MailId == 0 && Held(restored) == 1 &&
+                    restored.ReadStrongway2019RewardState(actor.Owner, Strongway2019RewardPeriod.At(DateTimeOffset.FromUnixTimeSeconds(frozen.Created)),
+                        Strongway2019RewardBucket.Challenge) == new Strongway2019RewardState(1, 1),
+                    "新Repository恢复原实例唯一奖励及账号日周额度");
+                That(await commands.DispatchAsync(context, new Packet(1, (ushort)CmdPacketType.SET_PLAY_RESULT, body)) == CommandResult.Handled &&
+                    store.Calls == 2 && restored.LoadMailbox(actor.Owner, actor.Character.Id, frozen.Created).Entries.Length == 0 && Held(restored) == 1,
+                    "重复正常结果报告不重抽、不重入奖励存储、不重复发放");
+            }
+            finally
+            {
+                foreach (var sender in senders) await sender.DisposeAsync();
+                foreach (var output in outputs) output.Dispose();
+                foreach (var stop in stops) stop.Dispose();
+            }
         }
         Console.WriteLine($"PASS {Count - before} 首期奖励忙锁后正常结算重试与恢复");
     }

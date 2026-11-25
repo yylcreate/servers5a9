@@ -9,7 +9,8 @@ using DfoServer.Network.Protocol;
 namespace DfoServer.Network.Handlers.Inventory;
 
 internal sealed partial class InventoryHandler(InventoryService inventory, InventoryProjection projection,
-    ServerLog? log = null, TradeHandler? trade = null, InventoryKnightShieldService? knightShields = null) : IGameCommandModule
+    ServerLog? log = null, TradeHandler? trade = null, InventoryKnightShieldService? knightShields = null,
+    DfoServer.Network.Projection.CollectBoxProjection? collectBox = null) : IGameCommandModule
 {
     public void Register(GameCommandRegistry commands)
     {
@@ -35,12 +36,20 @@ internal sealed partial class InventoryHandler(InventoryService inventory, Inven
         if (knightShields is not null && InventoryKnightShieldService.Recognizes(request))
             return await MoveShieldAsync(context, request);
         if (trade is not null && await trade.TryMoveAsync(context, packet)) return CommandResult.Handled;
+        var noticeTarget = context.Owner.Execute(() => (Character: context.Session.Selected?.Id, Epoch: context.Session.SelectionEpoch));
         var result = context.Session.MoveInventory(request, inventory);
         var outcome = !result.Accepted ? "move_item_rejected"
             : result.Plan?.Reason == InventoryMoveService.LoginWearRestatementReason ? "move_item_restatement_absorbed"
             : "move_item_committed";
         await context.Reply(CmdPacketType.MOVE_ITEMSPACE, InventoryPackets.Move(request, result), outcome,
             result.Receipt is { } receipt ? () => context.Session.CanPublishInventory(receipt) : null);
+        if (result.RejectReason == Game.Creatures.CreatureResourceSafety.UnavailableReason)
+        {
+            await context.Notify(NotiPacketType.SERVER_NOTICE_MESSAGE,
+                Builders.ServerNoticePackets.Information(Game.Creatures.CreatureResourceSafety.UnavailableMessage),
+                "creature_resource_unavailable", () => context.Owner.Execute(() => context.Session.Ready &&
+                    context.Session.Selected?.Id == noticeTarget.Character && context.Session.SelectionEpoch == noticeTarget.Epoch));
+        }
         // ACK19已转移普通穿戴槽；宠物26–29仍保留专属槽位同步。
         var acknowledgedSlots = result.Plan?.ChangedSlots
             .Where(slot => slot.List == InventoryListType.Equipment && slot.Index is not (>= 26 and <= 29)).ToHashSet();
@@ -58,6 +67,17 @@ internal sealed partial class InventoryHandler(InventoryService inventory, Inven
             request.Destination is { List: InventoryListType.Equipment, Index: >= 0 and <= 11 } ||
             request.Destination.List == InventoryListType.Avatar &&
             request.Source is { List: InventoryListType.Equipment, Index: >= 0 and <= 11 };
+        // ACK19已在两端容器之间交换实例；仅位置变化的包裹实例不再经1681销毁、重建。
+        // 克隆解除、染色等详情发生变化时仍发布权威差量，不能只按模板或UID去重。
+        if (suppressAvatarNotice && result.Plan is { Reason: "move_item" } avatarPlan && result.Receipt is { } avatarReceipt)
+        {
+            var avatarSlot = request.Source.List == InventoryListType.Avatar ? request.Source : request.Destination;
+            var equipmentSlot = request.Source.List == InventoryListType.Equipment ? request.Source : request.Destination;
+            var previous = avatarPlan.BeforeIndex.Find(equipmentSlot);
+            var committed = avatarReceipt.Index.Find(avatarSlot);
+            if (previous is null ? committed is null : committed == (previous with { Position = avatarSlot }))
+                acknowledgedSlots?.Add(avatarSlot);
+        }
         bool suppressPetNotice = request.Source.List == InventoryListType.Pet && request.Destination.List == InventoryListType.Equipment ||
             request.Destination.List == InventoryListType.Pet && request.Source.List == InventoryListType.Equipment;
         // 勋章穿脱与替换只转移已有实例，包裹回填不能再次播报获得。

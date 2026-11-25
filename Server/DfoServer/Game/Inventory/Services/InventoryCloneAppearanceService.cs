@@ -39,26 +39,54 @@ internal static class InventoryCloneAppearanceService
     {
         var before = character.Inventory;
         var index = new InventoryIndex(before);
+        long now = utcSeconds ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var changed = false;
         var items = before.Items.Select(item =>
         {
             if (item.Avatar is not { } avatar || avatar.ClearAvatarId == 0 && avatar.ClearAvatarSourceUid == 0 ||
                 catalog.Get(item.Core.ItemId) is not { CloneAvatar: true, BorrowAvatarAppearance: true })
                 return item;
-            var source = avatar.ClearAvatarSourceUid > 0 ? index.FindUid(avatar.ClearAvatarSourceUid) : null;
-            if (avatar.ClearAvatarId > 0 && source is { Avatar: not null, Position.List: InventoryListType.Avatar } &&
-                source.Uid != item.Uid && source.Core.ItemId == avatar.ClearAvatarId)
+            if (ValidSource(item.Uid, avatar.ClearAvatarSourceUid, avatar.ClearAvatarId))
                 return item;
             changed = true;
             return item with { Avatar = Clear(avatar) };
         }).ToImmutableArray();
         var after = changed ? before with { Items = items } : before;
-        // 同步当前橱窗，避免客户端仍显示清理前的穿戴快照。
-        var result = AvatarPresetService.SyncActive(new(true, 0,
+        // 登录清理只调整橱窗内对应的失效克隆字段，保留原来保存的穿戴搭配。
+        var presets = after.AvatarPresets;
+        foreach (var preset in before.AvatarPresets.Presets)
+        {
+            var parts = preset.Parts.Select(CleanPresetPart).ToImmutableArray();
+            if (!AvatarPresetPart.SameContent(preset.Parts, parts))
+                presets = presets.With(preset with { Parts = parts });
+        }
+        if (!ReferenceEquals(presets, after.AvatarPresets))
+            after = after with { AvatarPresets = presets };
+        var result = new InventoryResult(true, 0,
             new(before, after, "clone_avatar_source_cleanup", new(character))
             {
                 CloneTitleItemIdAfter = CloneTitleAfter(character, after, catalog)
-            }));
-        return WithOrphanCloneTitleCleanup(character, result, utcSeconds ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            });
+        return WithOrphanCloneTitleCleanup(character, result, now);
+
+        AvatarPresetPart CleanPresetPart(AvatarPresetPart part)
+        {
+            if (part.ClearAvatarId == 0 ||
+                index.FindUid(part.ItemUid) is not { Avatar: { } details } host || host.Core.ItemId != part.ItemId ||
+                catalog.Get(host.Core.ItemId) is not { CloneAvatar: true, BorrowAvatarAppearance: true })
+                return part;
+            int sourceId = checked((int)part.ClearAvatarId);
+            long sourceUid = part.ClearAvatarSourceUid;
+            // 旧预设可能未保存来源 UID。沿用物品自身同模板的有效来源。
+            if (sourceUid == 0 && details.ClearAvatarId == sourceId)
+                sourceUid = details.ClearAvatarSourceUid;
+            return ValidSource(host.Uid, sourceUid, sourceId) ? part :
+                part with { ClearAvatarId = 0, ClearAvatarSourceUid = 0, Color1 = 0, Color2 = 0 };
+        }
+
+        bool ValidSource(long hostUid, long sourceUid, int sourceId) =>
+            sourceId > 0 && sourceUid > 0 && sourceUid != hostUid &&
+            index.FindUid(sourceUid) is { Avatar: not null, Position.List: InventoryListType.Avatar } source &&
+            source.Core.ItemId == sourceId && !source.IsExpired(now);
     }
 }

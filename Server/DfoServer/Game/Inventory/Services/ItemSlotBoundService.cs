@@ -40,6 +40,12 @@ internal static class ItemSlotBoundService
     // 已装载符文是护石孔位的唯一实例，只能由装载/卸除业务移动，通用删除、出售与锁定一律拒绝。
     public static bool IsEquippedRune(InventorySlot slot) =>
         slot.List == InventoryListType.Talisman && slot.Index is >= EquippedRuneStart and <= EquippedRuneEnd;
+
+    public static bool HasEquippedTalismanRunes(InventorySnapshot inventory, InventorySlot slot) =>
+        slot.List == InventoryListType.Equipment &&
+        slot.Index is TalismanEquipmentStart or TalismanEquipmentEnd &&
+        Enumerable.Range(0, 3).Any(offset => inventory.Find(new(InventoryListType.Talisman,
+            (short)(EquippedRuneStart + (slot.Index - TalismanEquipmentStart) * 3 + offset))) is not null);
     public static (short Start, short End) Range(ItemKind kind, InventorySnapshot inventory) =>
         kind == ItemKind.Avatar ? ((short)0, checked((short)(104 + inventory.AvatarExpansion))) : Range(kind, inventory.Expansion);
     public static (short Start, short End) Range(ItemKind kind, ushort expansion)

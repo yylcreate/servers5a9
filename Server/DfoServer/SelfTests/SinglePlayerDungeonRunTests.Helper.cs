@@ -43,6 +43,31 @@ internal static partial class SinglePlayerDungeonRunTests
         That(run!.InitialHelperLanding is null, "普通深渊不因地图含柱子或安全坐标而覆盖出生点");
         run!.CompleteLoading(run.Snapshot.Identity, Guid.NewGuid());
         var before = run.Snapshot;
+        That(SinglePlayerDungeonRun.TryCreate(entry, 1, 100, route, authority, out var forcedHell, out _),
+            "建立深渊路线强制顺图夹具");
+        forcedHell!.CompleteLoading(forcedHell.Snapshot.Identity, Guid.NewGuid());
+        var approach = forcedHell.Snapshot;
+        That(approach.LivingMonsters.Count > 0 && !forcedHell.CanMove(approach.Identity, pillar.Position) &&
+            forcedHell.Move(approach.Identity, Guid.NewGuid(), pillar.Position, helperForced: true).Outcome == DungeonRunOutcome.Accepted,
+            "强制顺图允许从未清怪的前置房进入相邻深渊房");
+        forcedHell.CompleteLoading(forcedHell.Snapshot.Identity, Guid.NewGuid());
+        var pillarRoom = forcedHell.Snapshot;
+        That(pillarRoom.LivingMonsters.Count > 0 &&
+            !forcedHell.CanMove(pillarRoom.Identity, boss.Position, helperForced: true),
+            "深渊柱子所在房仍须完成原生清房条件");
+        var ordinary = entry with { HellParty = null, HellPartyMode = 0, Maze = maze with { HellParty = null } };
+        That(SinglePlayerDungeonRun.TryCreate(ordinary, 1, 100, route, authority, out var forced, out _),
+            "建立普通副本强制顺图夹具");
+        forced!.CompleteLoading(forced.Snapshot.Identity, Guid.NewGuid());
+        var start = forced.Snapshot;
+        That(start.LivingMonsters.Count > 0 && !forced.CanMove(start.Identity, pillar.Position) &&
+            !forced.CanMove(start.Identity, boss.Position, helperForced: true) &&
+            !forced.CanMove(start.Identity with { Epoch = start.Identity.Epoch - 1 }, pillar.Position, helperForced: true) &&
+            forced.Move(start.Identity, Guid.NewGuid(), pillar.Position, helperForced: true).Outcome == DungeonRunOutcome.Accepted,
+            "强制顺图只沿相邻路线，拒绝旧身份，允许带活怪离房");
+        forced.CompleteLoading(forced.Snapshot.Identity, Guid.NewGuid());
+        That(forced.Move(forced.Snapshot.Identity, Guid.NewGuid(), first.Position, helperForced: true).Outcome ==
+            DungeonRunOutcome.Accepted, "原固定路线连接是双向门，强制顺图允许沿原边返回");
         That(!run.CanMove(before.Identity, pillar.Position), "尚有阻挡怪时轮换门资格与普通过门一致");
         var death = run.PrepareConfirmedDeath(authority.Death(before.Identity, 10, 1));
         That(!run.CanMove(run.Snapshot.Identity, pillar.Position), "死亡未提交时不能轮换");
@@ -68,7 +93,11 @@ internal static partial class SinglePlayerDungeonRunTests
         That(HelperRequests.Parse(Packet($"#95-helper/1 {nonce} 99 safe 1")) == new HelperRequest(nonce, 99, false, Safety: true) &&
             HelperRequests.Parse(Packet($"#95-helper/1 {nonce} 99 safe 2")) == new HelperRequest(nonce, 99, false, Safety: true) &&
             HelperRequests.Parse(Packet($"#95-helper/1 {nonce} 99 safe 3")) == new HelperRequest(nonce, 99, false, Safety: true, SafetyVersion: 2) &&
-            HelperRequests.Parse(Packet($"#95-helper/1 {nonce} 99 safe 4")) is null,
+            HelperRequests.Parse(Packet($"#95-helper/1 {nonce} 99 safe 4")) ==
+                new HelperRequest(nonce, 99, false, Safety: true, SafetyVersion: 3) &&
+            HelperRequests.Parse(Packet($"#95-helper/1 {nonce} 99 safe 5")) ==
+                new HelperRequest(nonce, 99, false, Safety: true, SafetyVersion: 4) &&
+            HelperRequests.Parse(Packet($"#95-helper/1 {nonce} 99 safe 6")) is null,
             "新职业元数据请求单独协商版本，旧资格参数与未知版本边界保持");
         That(HelperRequests.Parse(Packet($"#95-helper/1 {nonce} 99 cargo 1")) == new HelperRequest(nonce, 99, false, 1) &&
             HelperRequests.Parse(Packet($"#95-helper/1 {nonce} 99 cargo 2")) == new HelperRequest(nonce, 99, false, 2) &&
@@ -81,6 +110,10 @@ internal static partial class SinglePlayerDungeonRunTests
                 new HelperRequest(nonce, 99, false, CapabilityVersion: 2) &&
             HelperRequests.ParseCapability(Encoding.ASCII.GetBytes($"95_HELPER_CAPS/3 {nonce} 99")) is null,
             "静默库存同步扩展严格识别版本、nonce和规范角色号");
+        That(HelperRequests.Parse(Packet($"#95-helper/1 {nonce} 99 force 1")) ==
+            new HelperRequest(nonce, 99, false, ForceTravel: true) &&
+            HelperRequests.Parse(Packet($"#95-helper/1 {nonce} 99 force 2")) is null,
+            "强制顺图只接受明确开关，绑定当前身份");
         foreach (string text in new[] { $"#95-helper/2 {nonce} 99 hell 1", $"#95-helper/1 {nonce} 099 hell 1",
             $"#95-helper/1 {nonce} 0 hell 1", $"#95-helper/1 {nonce} 99 hell 2", "#95-helper/1 " + new string('0', 32) + " 99 hell 1" })
             That(HelperRequests.Reserved(Packet(text)) && HelperRequests.Parse(Packet(text)) is null,

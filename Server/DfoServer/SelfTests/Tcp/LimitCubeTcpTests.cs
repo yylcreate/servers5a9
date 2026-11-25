@@ -222,8 +222,10 @@ internal static class LimitCubeTcpTests
                 That(purchasedTicket.Uid > before.Inventory.Items.Max(row => row.Uid) &&
                     purchasedTicket.Position.List == InventoryListType.Main &&
                     (purchasedTicket.Core with { ExpireTime = 0 }) == expected &&
-                    purchasedTicket.ExpireTime >= template.Expiration.Resolve(started, ignoreAbsoluteExpiration: true) &&
-                    purchasedTicket.ExpireTime <= template.Expiration.Resolve(ended, ignoreAbsoluteExpiration: true) &&
+                    purchasedTicket.ExpireTime >= template.Expiration.Resolve(started, ignoreAbsoluteExpiration: true,
+                        stackable: ItemCore.IsStackableKind(template.Kind)) &&
+                    purchasedTicket.ExpireTime <= template.Expiration.Resolve(ended, ignoreAbsoluteExpiration: true,
+                        stackable: ItemCore.IsStackableKind(template.Kind)) &&
                     purchasedCharacter.Revision == before.Revision + 1 &&
                     purchasedCharacter.Inventory.AccountWallet.Get(CurrencyKind.Cera) == 0 &&
                     before.Inventory.AccountWallet.Get(CurrencyKind.Cera) == offer.Price &&
@@ -316,8 +318,8 @@ internal static class LimitCubeTcpTests
                 };
                 var expected = new InventoryItem(resultItem.Uid, resultItem.Position,
                     expectedCore with { ExpireTime = resultItem.ExpireTime });
-                int earliestExpiry = template.Expiration.Resolve(useStarted);
-                int latestExpiry = template.Expiration.Resolve(useEnded);
+                int earliestExpiry = template.Expiration.Resolve(useStarted, stackable: ItemCore.IsStackableKind(template.Kind));
+                int latestExpiry = template.Expiration.Resolve(useEnded, stackable: ItemCore.IsStackableKind(template.Kind));
                 That(resultItem.Uid > beforeUse.Inventory.Items.Max(row => row.Uid) &&
                     resultItem == expected &&
                     resultItem.ExpireTime >= earliestExpiry && resultItem.ExpireTime <= latestExpiry,

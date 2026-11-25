@@ -31,7 +31,7 @@ internal sealed record ServerOptions
     public string? DisplayWorldPath { get; init; }
     public string EffectiveDisplayWorldPath => DisplayWorldPath ?? Path.Combine(DataDirectory, "DisplayCompat.world.json");
     public string LogDirectory { get; init; } = Path.Combine(AppContext.BaseDirectory, "Logs");
-    public bool FileLogsEnabled { get; init; }
+    public bool FileLogsEnabled { get; init; } = true;
     public string ResourcesDirectory { get; init; } = Path.Combine(AppContext.BaseDirectory, "Resources");
     public string LauncherSession { get; init; } = "";
     public string LogicalRoot { get; init; } = "";
@@ -52,8 +52,6 @@ internal sealed record ServerOptions
     public bool EnablePromotionPage { get; init; }
     // 星河裂缝运行开关；默认关闭，开启后由 Runtime 显式装配活动目录、商店门禁和 10005 状态。
     public bool EpicRoad2019Enabled { get; init; }
-    // 本服模拟装备奖励独立开关；活动与此开关同时开启才装配。
-    public bool EpicRoad2019SimulatedDropsEnabled { get; init; }
     // 普通副本加载后只读独立宿主资格探测；默认 Off，不改变入场、权威或结算。
     public bool EnableHostedDungeonEligibility { get; init; }
     public string? HostedDungeonEligibilityHost { get; init; }
@@ -113,13 +111,7 @@ internal sealed record ServerOptions
                     "--epic-road-2019" => value with { EpicRoad2019Enabled = argument switch
                     {
                         "Off" => false,
-                        "On" => true,
-                        _ => throw new InvalidDataException(name + " 必须为 Off 或 On")
-                    } },
-                    "--epic-road-2019-simulated-drops" => value with { EpicRoad2019SimulatedDropsEnabled = argument switch
-                    {
-                        "Off" => false,
-                        "On" => true,
+                        "On" => false,
                         _ => throw new InvalidDataException(name + " 必须为 Off 或 On")
                     } },
                     "--hosted-dungeon-eligibility" => value with { EnableHostedDungeonEligibility = argument switch

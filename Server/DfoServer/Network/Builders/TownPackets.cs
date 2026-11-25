@@ -206,6 +206,31 @@ internal static partial class TownPackets
         }
     }
 
+    // 02681F2A -> 02679520：NOTI 2 (USERINFO) subtype=6 写入 TownUser+0x696 (26B)，调用 02AC3B90 -> 02A95640(auraMark, auraFrame)
+    // 并经 026795F7 -> 02DAB220 将末字节写入公会缓存 +0x160 (Tier, getter 02DAB270)。
+    public static byte[] GuildAura(Character character) =>
+        GuildAura(character.Id, character.Guild?.Appearance, character.Guild?.Tier ?? 0);
+
+    public static byte[] GuildAura(ushort characterId, Game.Guild.GuildAppearance? appearance, byte tier = 0)
+    {
+        using var stream = new MemoryStream(33);
+        using var writer = new BinaryWriter(stream);
+        writer.Write((byte)6);
+        writer.Write((ushort)1);
+        writer.Write((byte)0);
+        writer.Write((byte)0);
+        writer.Write(characterId);
+        writer.Write(1);
+        writer.Write(0);
+        writer.Write(appearance?.AuraMark ?? uint.MaxValue);
+        writer.Write(appearance?.AuraFrame ?? uint.MaxValue);
+        writer.Write(-1);
+        writer.Write((byte)0);
+        writer.Write(0);
+        writer.Write(tier);
+        return stream.ToArray();
+    }
+
     public static byte[] Position(Character character, bool area, ushort scaledSpeed = 100)
     {
         var position = character.Position;

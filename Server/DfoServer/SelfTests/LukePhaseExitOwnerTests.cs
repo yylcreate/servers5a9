@@ -30,6 +30,8 @@ internal static class LukePhaseExitOwnerTests
         bool passed = false;
         try
         {
+            await QueuedTownReturnAsync(reselect: false);
+            await QueuedTownReturnAsync(reselect: true);
             foreach (bool takeover in new[] { false, true })
             {
                 using var stop = new CancellationTokenSource();
@@ -93,6 +95,109 @@ internal static class LukePhaseExitOwnerTests
         }
         finally { if (passed) TestFiles.DeleteDirectory(root, true); else Console.WriteLine("FAIL fixture: " + root); }
         Console.WriteLine($"PASS {Count - before} 阶段退场owner接管与取消断言");
+    }
+
+    internal static async Task QueuedTownReturnAsync(bool reselect)
+    {
+        await QueuedTownReturnForKindAsync(reselect, RaidKind.Luke);
+        await QueuedTownReturnForKindAsync(reselect, RaidKind.Anton);
+    }
+
+    static async Task QueuedTownReturnForKindAsync(bool reselect, RaidKind kind)
+    {
+        string root = Path.Combine(Path.GetTempPath(), "s5a9-queued-town-return-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        bool passed = false;
+        try
+        {
+            using var stop = new CancellationTokenSource();
+            var owners = new AccountOwners();
+            using var owner = owners.Acquire("queued-return", () => stop.Cancel());
+            var point = new Location(1, 0, 10, 10);
+            var map = new TownMap("synthetic/queued-return.map", [new(new(0, 0, 20, 20), [], [])], [], false, []);
+            var towns = new TownCatalog(new() { [(1, 0)] = new(1, 0, 1, [], [], [], point, map, [], []) },
+                point, point, new(0, [], []), [], new Dictionary<uint, uint[]>());
+            var repository = new CharacterRepository(Path.Combine(root, "return.db"));
+            repository.Create(owner, new("QueuedReturn", point, point) { Level = 90, CompletedQuests = [2903, 4872] });
+            var session = new GameSession(repository, towns, owner, entry: new(new(2, 20), 32, "[raid]"));
+            session.Select(0); session.MarkReady();
+            var actor = session.CaptureRaidActor(new RaidRegistry())!;
+            var battle = new AntonRaidBattle(AntonRaidBattleTests.Script(10, 20), kind: kind);
+            var policies = Enumerable.Range(0, 2).Select(phase => new RaidPhaseRewardPolicy("fixture/queued-return",
+                [new(0, 0, [new(100, 1)], [])], new(0, (byte)phase, 1, 0, 0, 0))).ToImmutableArray();
+            That(session.AttachRaidCombat(actor, battle, policies), "原会话安装真实攻坚绑定");
+            if (kind == RaidKind.Anton)
+            {
+                var identity = new DungeonRunIdentity(session.Selected!.Id, 0, 1, Guid.NewGuid(), 1);
+                var clear = new DungeonClearFact(identity, 10, [Guid.NewGuid()])
+                { ClearMap = new DfoServer.GameWorld.Dungeons.DungeonMap("boss", new(0, 0), 77, "synthetic/return-boss.map") };
+                That(battle.BindDungeon(identity, 10) && battle.CompleteDungeon(clear) is not null &&
+                    battle.View.State == AntonRaidBattleState.Reward, "真实清图进入奖励阶段以覆盖24写后状态投递");
+            }
+            var receipt = new DfoServer.Game.Town.TownTravelReceipt(session.Selected!, owner.Generation, session.SelectionEpoch);
+            var sent = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            using var stream = new HeldOutput();
+            await using var sender = new GameConnectionSender(owner, stream, stop, 0, (_, _, _, _, action) => sent.Enqueue(action));
+            var context = new GameConnectionContext(new(1, IPAddress.Loopback, stream, stop), owner, session, sender);
+            var town = new TownProjection(towns, new CharacterStatComputer(new CharacterCatalog([])), null,
+                new EpicPieceCatalog("[piece list]\n9001 9002\n[/piece list]"));
+            var first = sender.Send(1, 0, [], "held");
+            await stream.Started.WaitAsync(TimeSpan.FromSeconds(3));
+            try
+            {
+                using (sender.QueuePublication(() => actor.IsCurrent))
+                    await town.ReturnFromFormalDungeonAsync(context, receipt, "queued_raid_return");
+                That(!sent.Contains("queued_raid_return"), "确定截住发送泵而非sleep竞争");
+                if (reselect)
+                {
+                    session.ReturnToRoster(); session.Select(0); session.MarkReady();
+                }
+                else
+                {
+                    That(session.Move(new(11, 10, 0, 0, 0, 0)), "返城入队后同选角合法城镇移动提交");
+                    That(!ReferenceEquals(session.Selected, receipt.Character), "真实位置写库替换角色快照");
+                }
+            }
+            finally { stream.Release(); }
+            await first.WaitAsync(TimeSpan.FromSeconds(3));
+            await sender.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            // 24写后追加的状态可能排在第一道barrier后，再等一道验证真正写帧顺序。
+            await sender.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            That(!stop.IsCancellationRequested, "合法后续移动或换角不能使旧返城包抛异常掉线");
+            That(sent.Contains("queued_raid_return") != reselect, "同选角返城保留，新选角旧返城丢弃");
+            if (kind == RaidKind.Anton && !reselect)
+            {
+                var order = sent.ToArray();
+                That(Array.IndexOf(order, "raid_return_state") > Array.IndexOf(order, "queued_raid_return"),
+                    "角色快照更新后仍在24真正写完之后投递攻坚奖励状态");
+            }
+            if (reselect) That(!sent.Contains("raid_return_state"), "旧返城写后回调不污染新选角状态");
+            That(repository.LoadCharacter(owner, 0).Position == session.Selected!.Position, "发送投影不回写旧位置或重复提交");
+            if (!reselect)
+            {
+                bool rejected = false;
+                try { await town.ReturnFromFormalDungeonAsync(context, receipt, "stale_return_not_admitted"); }
+                catch (InvalidOperationException error) when (error.Message == "Town travel snapshot changed before publication") { rejected = true; }
+                That(rejected && !sent.Contains("stale_return_not_admitted"), "尚未入队的过期完整回执仍严格拒绝");
+            }
+            session.End();
+            passed = true;
+        }
+        finally { if (passed) TestFiles.DeleteDirectory(root, true); else Console.WriteLine("FAIL fixture: " + root); }
+    }
+
+    sealed class HeldOutput : MemoryStream
+    {
+        readonly TaskCompletionSource started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        readonly TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal Task Started => started.Task;
+        internal void Release() => release.TrySetResult();
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            started.TrySetResult();
+            await release.Task.WaitAsync(cancellationToken);
+            await base.WriteAsync(buffer, cancellationToken);
+        }
     }
 
     sealed class HeldPostContext : SynchronizationContext

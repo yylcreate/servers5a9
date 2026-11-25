@@ -70,7 +70,7 @@ internal static class ExpertJobRequests
         int length = reader.ReadInt32();
         if (length is < 0 or > 64 || reader.BaseStream.Length - reader.BaseStream.Position != length + 10)
             throw new InvalidDataException("开设副职业商店名称长度非法");
-        string name = length == 0 ? "" : CharacterName.Encoding.GetString(reader.ReadBytes(length));
+        string name = DecodeText(reader.ReadBytes(length), "开设副职业商店名称编码无效");
         var request = new ExpertJobCreateStoreRequest(mode, name, reader.ReadUInt32(), reader.ReadUInt16(),
             reader.ReadUInt16(), reader.ReadUInt16());
         RequireEnd(reader);
@@ -88,7 +88,7 @@ internal static class ExpertJobRequests
         int titleLen = reader.ReadInt32();
         if (titleLen is < 0 or > 64 || reader.BaseStream.Length - reader.BaseStream.Position < titleLen + 1)
             throw new InvalidDataException("个人摆摊标题长度非法");
-        string title = titleLen == 0 ? "" : CharacterName.Encoding.GetString(reader.ReadBytes(titleLen));
+        string title = DecodeText(reader.ReadBytes(titleLen), "个人摆摊标题编码无效");
         byte count = reader.ReadByte();
         if (count == 0 || count > DfoServer.Game.ExpertJob.PrivateStoreRecord.MaxOffers ||
             reader.BaseStream.Length - reader.BaseStream.Position != count * 16)
@@ -133,5 +133,12 @@ internal static class ExpertJobRequests
     {
         if (reader.BaseStream.Position != reader.BaseStream.Length)
             throw new InvalidDataException("副职业命令正文有多余字节");
+    }
+
+    static string DecodeText(byte[] bytes, string error)
+    {
+        if (bytes.Length == 0) return "";
+        try { return CharacterName.Encoding.GetString(bytes); }
+        catch (System.Text.DecoderFallbackException ex) { throw new InvalidDataException(error, ex); }
     }
 }

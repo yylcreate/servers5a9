@@ -120,7 +120,7 @@ internal sealed class Strongway2019Handler(Strongway2019MatchingService matching
             CanDisplayMonsterHp(context, match, member, catalog))
             // 原生6是当前配置怪物百分比。仅允许原队长提交非零HUD遥测，不进入战斗裁决。
             await projection.SymbolAsync(match, request.Side, 6, request.RawValue);
-        await projection.TerminalAsync(match);
+        await projection.TerminalAsync(match, gate => ReferenceEquals(gate, context.CommandGate));
         return CommandResult.Handled;
     }
 
@@ -157,7 +157,7 @@ internal sealed class Strongway2019Handler(Strongway2019MatchingService matching
             return CommandResult.Handled;
         match.Competition.Exit(run, run.Scene.Identity);
         // 先让获胜队持久化奖励，再进入原副本退场；522没有已证ACK，不添加通用成功包。
-        await projection.TerminalAsync(match);
+        await projection.TerminalAsync(match, gate => ReferenceEquals(gate, context.CommandGate));
         if (depart is not null) await depart(context);
         return CommandResult.Handled;
     }

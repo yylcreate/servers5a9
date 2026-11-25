@@ -10,6 +10,7 @@ internal sealed class ServerLog(string directory, TextWriter? output = null, boo
         ? new(Path.Combine(directory, "server.jsonl"), error => Console.Error.WriteLine("Server log failed: " + error.Message)) : null;
     readonly TextWriter? console = output is null ? null : TextWriter.Synchronized(output);
     int consoleFailed;
+    int fileFailed;
     int failureReported;
 
     public void Write(string kind, object detail)
@@ -29,7 +30,18 @@ internal sealed class ServerLog(string directory, TextWriter? output = null, boo
         }
         var time = DateTimeOffset.Now;
         string line = JsonSerializer.Serialize(new { Time = time, Kind = kind, Detail = detail }) + "\n";
-        file?.Append(line);
+        if (file is not null && Volatile.Read(ref fileFailed) == 0)
+        {
+            try { file.Append(line); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ObjectDisposedException)
+            {
+                if (Interlocked.Exchange(ref fileFailed, 1) == 0)
+                {
+                    try { (failureOutput ?? Console.Error).WriteLine("File log disabled: " + error.Message); }
+                    catch (Exception consoleError) when (consoleError is IOException or ObjectDisposedException) { }
+                }
+            }
+        }
         if (console is null || Volatile.Read(ref consoleFailed) != 0 || !ShowsOnConsole(kind))
             return;
 
@@ -96,11 +108,12 @@ internal sealed class ServerLog(string directory, TextWriter? output = null, boo
             return $"{Value("Protocol")} client connected: Connection={Value("Connection")} Peer={Value("Peer")}";
         if (kind == "disconnected")
             return $"{Value("Protocol")} client disconnected: Connection={Value("Connection")}";
-        if (kind == "unimplemented")
+        if (kind is "unimplemented" or "client_telemetry")
         {
             int opcode = fields.GetProperty("Opcode").GetInt32();
             string body = Value("Body");
-            return $"Unhandled packet: Connection={Value("Connection")} Phase={Value("Phase")} " +
+            string header = kind == "client_telemetry" ? "Client telemetry" : "Unhandled packet";
+            return $"{header}: Connection={Value("Connection")} Phase={Value("Phase")} " +
                 $"Kind=0x{fields.GetProperty("Kind").GetInt32():X2} Opcode={opcode} (0x{opcode:X4}) " +
                 $"Name={Value("Name")} Length={Value("Length")} Body={(body.Length == 0 ? "empty" : body)}";
         }
@@ -119,7 +132,7 @@ internal sealed class ServerLog(string directory, TextWriter? output = null, boo
             "pcroom_weapon" => "PC room weapon rented", "pcroom_weapon_rejected" => "PC room rental rejected",
             "fatigue_acceleration" => "Fatigue acceleration selection",
             "fatigue_acceleration_rejected" => "Fatigue acceleration selection rejected",
-            "resource_warning" => "Resource warning", "exit" => "Exit request", "travel" => "Town travel",
+            "resource_warning" => "Resource warning", "resource_note" => "Resource note", "exit" => "Exit request", "travel" => "Town travel",
             "room_exit" => "Room exit", "dungeon_entry" => "Dungeon selection",
             "formal_dungeon_entry" => "Dungeon entry", "formal_dungeon_settlement" => "Dungeon settlement",
             "formal_tournament_reward_selected" => "Tournament card selection",
@@ -189,7 +202,7 @@ internal sealed class ServerLog(string directory, TextWriter? output = null, boo
     }
 
     static bool ShowsOnConsole(string kind) => kind is
-        "startup" or "server_failed" or "listener_failed" or "listening" or "server_ready" or "stopped" or "resource_warning" or "battle_pass_default_unavailable" or
+        "startup" or "server_failed" or "listener_failed" or "listening" or "server_ready" or "stopped" or "resource_warning" or "resource_note" or "client_telemetry" or "battle_pass_default_unavailable" or
         "connected" or "disconnected" or "closed" or "db_busy" or "db_slow" or "channel" or "authenticated" or "auth_rejected" or "owner_rejected" or
         "selected" or "fatigue_daily_reset" or "pcroom_reward" or "daily_attendance_claimed" or "returning_adventurer_claim" or "pcroom_weapon" or "fatigue_acceleration" or "character_deleted" or "exit" or "travel" or "room_exit" or "dungeon_entry" or "formal_dungeon_entry" or
         "formal_dungeon_settlement" or "formal_tournament_reward_selected" or "formal_character_death" or "formal_character_revive" or "dungeon_selection_return" or "formal_dungeon_return" or
@@ -198,6 +211,33 @@ internal sealed class ServerLog(string directory, TextWriter? output = null, boo
         "quest_ticket_use" or "creature_hatch" or "enhancement" or "chronicle_enchant" or "booster_open" or "random_option_change" or "equipment_texture_change" or "charm_charging" or "cash_shop_buy" or "avatar_dye" or "avatar_socket" or "avatar_emblem" or "gm" or "unimplemented" or "raid_rejoin_notice" or "raid_rejoin_candidate" ||
         kind.EndsWith("_rejected", StringComparison.Ordinal) || kind.EndsWith("_failed", StringComparison.Ordinal);
 
-    public void Flush() => file?.Flush();
-    public void Dispose() => file?.Dispose();
+    public void Flush()
+    {
+        if (file is null || Volatile.Read(ref fileFailed) != 0)
+            return;
+        try { file.Flush(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ObjectDisposedException)
+        {
+            if (Interlocked.Exchange(ref fileFailed, 1) == 0)
+            {
+                try { (failureOutput ?? Console.Error).WriteLine("File log disabled: " + error.Message); }
+                catch (Exception consoleError) when (consoleError is IOException or ObjectDisposedException) { }
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        if (file is null)
+            return;
+        try { file.Dispose(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ObjectDisposedException)
+        {
+            if (Interlocked.Exchange(ref fileFailed, 1) == 0)
+            {
+                try { (failureOutput ?? Console.Error).WriteLine("File log disabled: " + error.Message); }
+                catch (Exception consoleError) when (consoleError is IOException or ObjectDisposedException) { }
+            }
+        }
+    }
 }

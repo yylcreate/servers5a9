@@ -41,8 +41,8 @@ internal sealed record QuestMailPlan(int QuestId, string ResourcePath, QuestMail
         var title = fields.SingleOrDefault(field => field.Name == "mail title");
         var contents = fields.SingleOrDefault(field => field.Name == "mail contents");
         if (time?.Values is not [{ Type: 0, Text: null, Value: 0 or 1 } whenValue] ||
-            title?.Values is not [{ Type: 6, Text: not null } titleValue] ||
-            contents?.Values is not [{ Type: 6, Text: not null } contentsValue])
+            title?.Values is not [{ Type: 6 or 8, Text: not null } titleValue] ||
+            contents?.Values is not [{ Type: 6 or 8, Text: not null } contentsValue])
             throw new NotSupportedException("任务邮件需要明确0/1时机及标题正文");
         string body = titleValue.Text + "\n" + contentsValue.Text;
         try

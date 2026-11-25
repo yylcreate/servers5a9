@@ -6,23 +6,28 @@ using Microsoft.Data.Sqlite;
 
 namespace DfoServer.Persistence;
 
+internal sealed record GuildCargoCapacityRaise(uint GuildId, int PreviousCapacity, int Capacity);
+
 internal sealed partial class CharacterRepository : IGuildCargoStore
 {
-    public GuildCargoRead ReadGuildCargo(GuildCargoActor actor, bool initialize) => actor.Owner.Execute(() =>
+    public GuildCargoRead ReadGuildCargo(GuildCargoActor actor, bool initialize, int capacity) => actor.Owner.Execute(() =>
     {
+        if (capacity is < 8 or > 56) throw new ArgumentOutOfRangeException(nameof(capacity));
         if (!actor.IsCurrent()) return new GuildCargoRead(8);
         using var db = database.Open();
         // 只在明确打开仓库时补建缺失状态；后续广播不凭空创建仓库。
         using var write = initialize ? db.BeginWrite("CharacterRepository.ReadGuildCargo") : null;
+        using var writeTx = write?.Transaction;
         using var read = initialize ? null : db.BeginRead();
-        var transaction = write?.Transaction ?? read!;
+        var transaction = writeTx ?? read!;
         var membership = ReadManagement(db, transaction, actor.Owner.Account, actor.Character.Id);
         if (membership is null) return new(100);
         if ((membership.Permissions & GuildCargoRules.Permission) == 0) return new(36);
         if (initialize)
         {
             using var command = ManagementCommand(db, transaction,
-                "INSERT INTO guild_cargo_state(guild_id) VALUES($guild) ON CONFLICT(guild_id) DO NOTHING", ("$guild", membership.Guild.Id));
+                "INSERT INTO guild_cargo_state(guild_id,capacity) VALUES($guild,$capacity) ON CONFLICT(guild_id) DO NOTHING",
+                ("$guild", membership.Guild.Id), ("$capacity", capacity));
             command.ExecuteNonQuery();
         }
         var view = ReadCargo(db, transaction, membership.Guild.Id);
@@ -31,6 +36,34 @@ internal sealed partial class CharacterRepository : IGuildCargoStore
         if (initialize) transaction.Commit();
         return new(0, view);
     });
+
+    public GuildCargoCapacityRaise[] RaiseGuildCargoCapacity(int capacity)
+    {
+        if (capacity is < 8 or > 56) throw new ArgumentOutOfRangeException(nameof(capacity));
+        using var db = database.Open();
+        var pending = new List<(uint Guild, int Capacity, long Revision)>();
+        using (var query = db.CreateCommand())
+        {
+            query.CommandText = "SELECT guild_id,capacity,revision FROM guild_cargo_state WHERE capacity<$capacity ORDER BY guild_id";
+            query.Parameters.AddWithValue("$capacity", capacity);
+            using var reader = query.ExecuteReader();
+            while (reader.Read()) pending.Add((checked((uint)reader.GetInt64(0)), reader.GetInt32(1), reader.GetInt64(2)));
+        }
+        if (pending.Count == 0) return [];
+        using var write = db.BeginWrite("CharacterRepository.RaiseGuildCargoCapacity");
+        using var tx = write.Transaction;
+        var raised = new List<GuildCargoCapacityRaise>();
+        foreach (var row in pending)
+        {
+            using var update = ManagementCommand(db, tx, """
+                UPDATE guild_cargo_state SET capacity=$capacity,revision=revision+1
+                WHERE guild_id=$guild AND capacity=$previous AND revision=$revision
+                """, ("$capacity", capacity), ("$guild", row.Guild), ("$previous", row.Capacity), ("$revision", row.Revision));
+            if (update.ExecuteNonQuery() == 1) raised.Add(new(row.Guild, row.Capacity, capacity));
+        }
+        tx.Commit();
+        return raised.ToArray();
+    }
 
     public GuildCargoCommit CommitGuildCargo(GuildCargoActor actor, GuildCargoPlan plan, string requestId, long now) =>
         actor.Owner.Execute(() =>

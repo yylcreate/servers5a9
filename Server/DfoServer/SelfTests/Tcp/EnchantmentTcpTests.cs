@@ -78,8 +78,12 @@ internal static partial class EnchantmentTcpTests
             Send(peer, 3, 20);
             var clear = peer.Expect(0, 14).Body;
             That(clear[0] == 0 && U32(Row(clear, sourceSlot), 2) == uint.MaxValue, "最后一件宝珠由源差量清槽");
+            var wornClear = peer.Expect(0, 14).Body;
+            That(wornClear[0] == 3 && U16(wornClear, 1) == 1 && U32(Row(wornClear, 20), 2) == uint.MaxValue,
+                "新附魔先清旧穿戴实例，仅重建这一个槽");
             var equipment = peer.Expect(0, 14).Body;
-            That(equipment[0] == 3 && U32(Row(equipment, 20), 14) == cardId && Row(equipment, 20)[18] == 0,
+            That(equipment[0] == 3 && U16(equipment, 1) == 1 &&
+                U32(Row(equipment, 20), 14) == cardId && Row(equipment, 20)[18] == 0,
                 "穿戴首饰同步同一真实附魔核心");
             That(peer.Expect(0, 2).Body[0] == 0 && peer.Expect(0, 2).Body[0] == 1,
                 "穿戴附魔沿共享Actor/Player刷新，不向CHR基础属性重复叠加宝珠效果");
@@ -96,6 +100,20 @@ internal static partial class EnchantmentTcpTests
             var full = entry.First(packet => packet is { Kind: 0, Opcode: 13 } && packet.Body[0] == 0).Body;
             Bytes(Row(full, 20, full: true), savedWrist!, "重连恢复真实护腕完整附魔行");
             Bytes(Row(full, 23, full: true), savedRing!, "重连恢复真实戒指完整附魔行");
+            var player = entry.Single(packet => packet is { Kind: 0, Opcode: 2 } && packet.Body[0] == 1).Body;
+            var equippedWrist = Build(writer =>
+            {
+                writer.Write((byte)20);
+                writer.Write(wrist.ItemId);
+                writer.Write(wrist.Value);
+                writer.Write(wrist.Attr);
+                writer.Write(wrist.Durability);
+                writer.Write(wrist.Extension121);
+                writer.Write((int)wrist.SealFlag);
+                writer.Write(cardId);
+                writer.Write((byte)0);
+            });
+            That(player.AsSpan().IndexOf(equippedWrist) >= 0, "选角直接下发已穿戴护腕的持久卡号和附魔等级");
             peer.Barrier();
         }
         using (var owner = new AccountOwners().Acquire(fixture.Options.DevelopmentAccount, () => { }))

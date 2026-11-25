@@ -337,7 +337,7 @@ internal static class TownTravelPublicationTests
                 }
             }
             TestCheck.That(zlib.ReadByte() == -1 && ActivityCalendarWireChecks.LegacyDirectory(bounded[..size]).AsSpan().SequenceEqual(expected.ToArray()),
-                "独立完整108逐字节保留原目录及原24个active数值，含2522的12个零值及活动期2520季末时间和11个零值");
+                "独立完整108逐字节保留原目录及active数值，含活动期2520季末时间和11个零值");
         }
     }
 

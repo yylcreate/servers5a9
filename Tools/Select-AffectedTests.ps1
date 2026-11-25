@@ -9,7 +9,7 @@ pwsh Tools/Select-AffectedTests.ps1 -Run -PvfPath <PVF>              # 增量构
 pwsh Tools/Select-AffectedTests.ps1 -Run -Full -PvfPath <PVF>        # 合并前：全量 TCP（完整 --selftest 另用 Check-Development.ps1 -PvfPath）
 #>
 param(
-    # 默认 origin/master（存在时），避免本地 master 过旧导致改动列表偏大。
+    # 默认 origin/main（存在时），避免本地 main 过旧导致改动列表偏大。
     [string]$Base,
     # 仅输出真实Git输入与优先顺序，不执行、不授权省略；必须明确Base。
     [switch]$ConservativePlan,
@@ -51,16 +51,16 @@ if ($Paths) {
     $changed = @($Paths -split ',')
 } else {
     if (-not $Base) {
-        & git -C $root rev-parse --verify --quiet origin/master *> $null
-        $Base = if ($LASTEXITCODE -eq 0) { 'origin/master' } else { 'master' }
+        & git -C $root rev-parse --verify --quiet origin/main *> $null
+        $Base = if ($LASTEXITCODE -eq 0) { 'origin/main' } else { 'main' }
     }
     $mergeBase = (& git -C $root merge-base $Base HEAD)
     if ($LASTEXITCODE -ne 0 -or -not $mergeBase) { throw "无法确定与 $Base 的合并基线" }
     $mergeBase = $mergeBase.Trim()
     $baseText = "$Base（$($mergeBase.Substring(0,7))）"
-    $changed = @(& git -C $root diff --name-only $mergeBase HEAD)
+    $changed = @(& git -C $root diff --relative --name-only $mergeBase HEAD)
     if ($IncludeUncommitted) {
-        $changed += @(& git -C $root diff --name-only HEAD)
+        $changed += @(& git -C $root diff --relative --name-only HEAD)
         $changed += @(& git -C $root ls-files --others --exclude-standard)
     }
 }

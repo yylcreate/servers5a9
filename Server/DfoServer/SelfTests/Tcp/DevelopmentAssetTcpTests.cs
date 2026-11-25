@@ -52,6 +52,10 @@ internal static class DevelopmentAssetTcpTests
             That(Enumerable.Range(0, premium[0]).Any(i => premium[1 + i * 9] == 56 &&
                 System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(premium.AsSpan(2 + i * 9)) > 0),
                 "GM充值复用主线黑钻契约刷新，保留当前1760目录");
+            var banner = peer.Expect(0, 66).Body;
+            That(banner.Length == 11 && U16(banner, 0) == 2 && banner[2] == 56 &&
+                System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(banner.AsSpan(3)) > 0,
+                "黑钻资格变更在1760后发送56的66横幅刷新通知");
             foreach (byte kind in new byte[] { 0, 1 })
                 That(peer.Expect(0, 2).Body[0] == kind,"黑钻身份在原消息末端按Actor到Player刷新");
             peer.Barrier();

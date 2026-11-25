@@ -126,6 +126,43 @@ internal static class BoosterTests
         var packageService = new InventoryBoosterService(catalog, itemResources.Boosters, itemResources.GoldLimits,
             itemResources.EpicPieces, debugSettings: new GameDebugSettings { IgnoreCashShopAbsoluteExpiration = true },
             contracts: itemResources.Contracts, avatars: itemResources.AvatarPackages);
+        const int summer = 2681945;
+        var summerDefinition = itemResources.Boosters.Get(summer);
+        var summerGroup = summerDefinition.PackageSelections.Single();
+        var summerRole = current with { Job = 0, Level = 95, Inventory = new([new(1, Bag(65),
+            InventoryRewardGrantService.Create(catalog.Get(summer), utcNow: now, shopExpiration: true, ignoreUsablePeriod: true))]) };
+        var summerChoices = InventoryCeraPackageAvatarRewards.AvatarIds(summerDefinition.PackageRewards, catalog)
+            .Select(id => new CeraPackageChoice(id, itemResources.AvatarPackages.GetAvatar(id).Abilities.Min())).ToArray();
+        var summerService = new InventoryBoosterService(catalog, itemResources.Boosters, itemResources.GoldLimits,
+            itemResources.EpicPieces, debugSettings: new GameDebugSettings { IgnoreCashShopAbsoluteExpiration = true,
+                IgnoreCashShopUsablePeriod = true }, contracts: itemResources.Contracts, avatars: itemResources.AvatarPackages);
+        var deferred = summerService.OpenCeraPackage(summerRole, new(65, summerChoices), out var summerReceipt, now);
+        if (itemResources.Boosters.MixedChoiceBox(summerGroup) is int boxId)
+        {
+            That(deferred.Accepted && summerReceipt!.Rewards.Any(row => row.ItemId == boxId && row.Count == 1) &&
+                !deferred.Plan!.After.Items.Any(row => row.Core.ItemId == summer) &&
+                summerChoices.All(choice => deferred.Plan.After.Items.Any(row => row.Core.ItemId == choice.ItemId &&
+                    row.Core.Durability == choice.Option)), "夏日礼包固定装扮保留所选属性，扣除一个源盒并发给称号自选盒");
+            var afterOpening = summerRole with { Inventory = deferred.Plan!.After };
+            short boxSlot = afterOpening.Inventory.Items.Single(row => row.Core.ItemId == boxId).Position.Index;
+            var category = itemResources.Boosters.Get(boxId).Selection!.Categories.Single();
+            foreach (var reward in summerGroup.Rewards)
+            {
+                var selected = summerService.Open(afterOpening, new(boxSlot, 1, new(category.Category, category.Subcategory,
+                    [reward.ItemId])), out var selectedReceipt, now);
+                That(selected.Accepted && selectedReceipt!.Rewards is [var actual] &&
+                    actual.ItemId == reward.ItemId && actual.Count == reward.Count, "称号自选盒按玩家选择发放原数量");
+            }
+        }
+        else That(!deferred.Accepted && deferred.Plan is null, "旧资源缺少对应自选盒时保留选择约束");
+        foreach (var invalid in new[] { summerChoices[..^1], summerChoices.Append(summerChoices[0]).ToArray() })
+            That(summerService.OpenCeraPackage(summerRole, new(65, invalid), out _, now).Plan is null,
+                "缺少或重复的装扮属性选择保留源盒");
+        var directChoice = summerGroup.Rewards[^1];
+        var direct = summerService.OpenCeraPackage(summerRole, new(65, [..summerChoices, new(directChoice.ItemId, 0)]),
+            out var directReceipt, now);
+        That(direct.Accepted && directReceipt!.Rewards.Any(row => row.ItemId == directChoice.ItemId &&
+            row.Count == directChoice.Count), "原客户端完整选择直接发放所选称号");
         foreach (int id in new[] { 490705385, 490705386, 490705483 })
         {
             var expected = itemResources.Boosters.Get(id).PackageRewards.GroupBy(row => row.ItemId)
@@ -212,9 +249,11 @@ internal static class BoosterTests
                 item.Position.List == InventoryListType.Avatar && item.Avatar is not null),
                 "时装Durability写入玩家选择 " + choice.ItemId);
         That(costumeRole.Inventory.Find(Bag(65))!.Core.Count == 1, "含时装固定礼包提交前不改源");
-        That(avatarPackageService.OpenCeraPackage(costumeRole, new(65, []), out var emptyCostumeReceipt, now).Accepted &&
-            emptyCostumeReceipt!.Rewards.Length == expectedCostume.Count,
-            "空选择仍走固定包发放，不要求时装option");
+        // 直接时装奖励必须完整提交属性选项（cba7837b5 起的合同），空选择不猜默认能力，拒绝且不消耗源。
+        That(avatarPackageService.OpenCeraPackage(costumeRole, new(65, []), out var emptyCostumeReceipt, now) is
+                { Accepted: false, Error: 19, RejectReason: "cera_package_avatar_choice_mismatch" } &&
+            emptyCostumeReceipt is null && costumeRole.Inventory.Find(Bag(65))!.Core.Count == 1,
+            "含时装固定礼包空选择拒绝19，不代选时装option，也不消耗源");
         CeraPackageAvatarTests.Run(towns, itemResources);
         BoosterUsePlacesTests.RunResources(towns, characters, itemResources);
         var contractRole = current with { Inventory = InventorySnapshot.Empty with { AccountWallet = AccountWallet.Empty } };

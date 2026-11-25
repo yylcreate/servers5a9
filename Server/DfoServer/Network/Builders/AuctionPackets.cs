@@ -34,6 +34,7 @@ internal static class AuctionPackets
     const int SellerNameBytes = 13;
     const int PriceOffset = 9;
     const int BuyoutOffset = 13;
+    const int RemainingHoursOffset = 42;
     // 道具块内已确认字段逐项编码；附魔升级位于+61，不能沿用普通条目的+18。
     // 与普通物品条目相比，value 与 attr 的位置互换了，这就是「反排」的实际含义。
     const int BlockKindOffset = 0;
@@ -70,6 +71,19 @@ internal static class AuctionPackets
         return [serviceType, OpenState];
     }
 
+    // 023CE540固定读取12B；普通/金币窗口分别调用03729750/02706320显示原生彩色文案。
+    public static byte[] MailAlarm(AuctionMailNotice notice) => Build(writer =>
+    {
+        if (notice.Mode > 1 || !Enum.IsDefined(notice.Action) || notice.Item.ItemId <= 0)
+            throw new InvalidDataException("无效的拍卖邮件提示");
+        writer.Write(notice.Mode);
+        writer.Write((byte)notice.Action);
+        writer.Write(notice.Item.ItemId);
+        writer.Write(DfoServer.Game.Mailbox.MailboxReceipt.ArrivalSignal);
+        // 堆叠物品的名称来源复用已提交条目；装备真实附魔卡不属于这个名称变体。
+        writer.Write(notice.Mode == 0 && notice.Item.IsStackable ? notice.Item.EnchantCardId : 0);
+    });
+
     /// <summary>
     /// 搜索应答（合同编码）：
     /// <c>flag:u8(=1) + mode:u8(回显请求首字节) + 匹配总件数:i32 + 本批条数:u16 + N×168B 记录</c>。
@@ -79,8 +93,7 @@ internal static class AuctionPackets
     /// **两个不同的窗口类型与两套填充函数**（<c>1</c> → GetWindow(7) + <c>0x26FF7D0</c>；
     /// <c>0</c> → GetWindow(6) + <c>0x371A6C0</c>），回错窗口 ⇒ 记录被灌进另一类窗口的面板。
     /// 开发诊断 <c>--auction-probe bidmode=</c> 会刻意覆盖它做窗口对照，正常路径一律回显。
-    /// 未知的剩余时间字段不写（写参考实现的 [156] 界面恒显示「0 小时」，位置与前置门闸都还没确认），
-    /// 记录里除已确认字段外全部保持 0。
+    /// 行绘制026F2083/0370EF88读取记录+42的u8小时数；+4仍保留购买请求回显的绝对到期时间。
     /// </summary>
     public static byte[] SearchReply(byte mode, int totalCount, IReadOnlyList<AuctionListing> listings,
         AuctionSearchRecordProbe? recordProbe = null, long now = 0, byte sellerServerIndex = 0) => Build(writer =>
@@ -117,6 +130,7 @@ internal static class AuctionPackets
         // 用于「比一口价高」校验与购买确认框。纯竞拍必须原样写 -1（写 0 会被判成「出价高于一口价」）。
         WriteInt32(record, BuyoutOffset, BuyoutTotal(listing));
         Array.Copy(ItemBlock(listing.ItemEntry, listing.ItemKind), 0, record, ItemOffset, ItemBlockSize);
+        record[RemainingHoursOffset] = RemainingHours(listing.ExpiresAtUnix, now);
         recordProbe?.Apply(record, listing, now);
         return record;
     }
@@ -272,6 +286,8 @@ internal static class AuctionPackets
         WriteInt32(record, AuctionMyListReply.PriceOffset, BidDisplayPrice(listing));
         WriteInt32(record, AuctionMyListReply.BuyoutOffset, BuyoutTotal(listing));
         ItemBlock(listing.ItemEntry, listing.ItemKind).CopyTo(record[layout.ItemOffset..]);
+        // 151/159B紧凑行的物品块前一字节转换到共享168B行+42；镜像候选沿同一相对位置。
+        record[layout.ItemOffset - 1] = RemainingHours(listing.ExpiresAtUnix, now);
         if (layout.RemainOffset >= 0)
             WriteInt32(record, layout.RemainOffset, RemainingSeconds(listing.ExpiresAtUnix, now));
     }
@@ -291,6 +307,13 @@ internal static class AuctionPackets
 
     /// <summary>装备类的剩余秒数（参考实现按「到期时间 − 当前时间」格式化）；已过期按 0。</summary>
     static int RemainingSeconds(long expiresAtUnix, long now) => (int)Math.Clamp(expiresAtUnix - now, 0, int.MaxValue);
+
+    // 显示未满一小时的有效挂牌为1小时；已到期为0，线格式上限为u8。
+    static byte RemainingHours(long expiresAtUnix, long now)
+    {
+        long seconds = Math.Clamp(expiresAtUnix - now, 0, int.MaxValue);
+        return (byte)Math.Min((seconds + 3599) / 3600, byte.MaxValue);
+    }
 
     /// <summary>
     /// 挂牌持久快照：旧核心123B；装备来源追加12B、分解限制追加8B服务端trailer，按此顺序组合。

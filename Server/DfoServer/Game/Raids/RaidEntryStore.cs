@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 
 namespace DfoServer.Game.Raids;
@@ -32,8 +33,20 @@ internal sealed class RaidEntryStore
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             string temp = path + ".tmp";
-            File.WriteAllText(temp, Serialize(next));
-            File.Move(temp, path, true);
+            byte[] payload = Encoding.UTF8.GetBytes(Serialize(next));
+            try
+            {
+                using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    stream.Write(payload, 0, payload.Length);
+                    stream.Flush(flushToDisk: true);
+                }
+                DfoServer.Game.Settings.AtomicFileReplace.Move(temp, path);
+            }
+            finally
+            {
+                if (File.Exists(temp)) File.Delete(temp);
+            }
             tables = next;
         }
     }
@@ -60,15 +73,8 @@ internal sealed class RaidEntryStore
         return next;
     }
 
-    Dictionary<string, List<RaidEntrySchedule.Window>> LoadFile()
-    {
-        try
-        {
-            if (!File.Exists(path)) return FullTime();
-            return Parse(File.ReadAllText(path));
-        }
-        catch (Exception ex) when (ex is IOException or JsonException or InvalidDataException or KeyNotFoundException) { return Empty(); }
-    }
+    Dictionary<string, List<RaidEntrySchedule.Window>> LoadFile() =>
+        !File.Exists(path) ? FullTime() : Parse(File.ReadAllText(path));
 
     static string Serialize(Dictionary<string, List<RaidEntrySchedule.Window>> source) =>
         JsonSerializer.Serialize(source.ToDictionary(pair => pair.Key, pair => pair.Value.Select(window => new

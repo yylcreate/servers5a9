@@ -15,8 +15,11 @@ internal static class RevisedBeastTcpTests
 {
     public static async Task RunAsync(ServerOptions source, string root, TcpTestResources resources)
     {
-        await using var f = new TcpTestFixture(source with { DevelopmentDungeonEntryProbe = DfoServer.Development.Dungeons.DungeonEntryProbeMode.Disabled }, Path.Combine(root, "revised-beast"), resources: resources);
+        var clock = new LukeRaidClockTests.Clock(DateTimeOffset.UtcNow);
+        await using var f = new TcpTestFixture(source with { DevelopmentDungeonEntryProbe = DfoServer.Development.Dungeons.DungeonEntryProbeMode.Disabled }, Path.Combine(root, "revised-beast"), resources: resources, clock: clock);
         const string account = "beast-tcp";
+        const string leaderAccount = "beast-tcp-lead";
+        const string teammateAccount = "beast-tcp-teammate";
         Character[] roles;
         using (var owner = new AccountOwners().Acquire(account, () => { }))
         {
@@ -37,6 +40,29 @@ internal static class RevisedBeastTcpTests
                     resources.ItemResources.EpicPieces);
                 return InventoryService.Commit(repository, owner, role, inventory.Grant(role, [new(10303752, 20)]));
             }).ToArray();
+        }
+        var partyLeader = PreparePartyCharacter(leaderAccount, "BeastLead");
+        var teammate = PreparePartyCharacter(teammateAccount, "BeastMate");
+        const string defeatLeaderAccount = "beast-tcp-fail-lead";
+        const string defeatMateAccount = "beast-tcp-fail-mate";
+        var defeatLeader = PreparePartyCharacter(defeatLeaderAccount, "BeastFailA");
+        var defeatMate = PreparePartyCharacter(defeatMateAccount, "BeastFailB");
+
+        Character PreparePartyCharacter(string partyAccount, string name)
+        {
+            using var owner = new AccountOwners().Acquire(partyAccount, () => { });
+            var repository = new CharacterRepository(f.Database, resources.Quests);
+            var seed = CharacterCreation.Prepare(name, resources.Characters.Get(0),
+                resources.Towns.Room, resources.Towns.InitialReturn, resources.Learning.Get);
+            var character = repository.Create(owner, seed with
+            {
+                Level = 90, AcceptedStoryLevel = 90, CompletedQuests = [5927],
+                InitialLearning = SkillPointLedger.Synchronize(0, 0, 90, seed.InitialLearning with
+                    { Experience = resources.Growth.GetLevelStartExperience(90) }, resources.Learning)
+            });
+            var inventory = new InventoryService(resources.ItemResources.Items, resources.ItemResources.GoldLimits,
+                resources.ItemResources.EpicPieces);
+            return InventoryService.Commit(repository, owner, character, inventory.Grant(character, [new(10303752, 20)]));
         }
         await f.StartAsync();
         foreach (var role in roles.Skip(2))
@@ -121,13 +147,19 @@ internal static class RevisedBeastTcpTests
                         var death = peer.Expect(0, 38).Body;
                         That(U16(death) == U16(map, at + 6), "领主真实死亡广播保持对象键");
                     }
-                    int results = 0;
+                    int results = 0, announcements = 0;
                     peer.Barrier(packet =>
                     {
-                        That(packet.Opcode is 14 or 1409 or 1410 or 1444, "魔兽死亡只发布资产、阶段/终局及次数");
+                        That(packet.Opcode is 14 or 502 or 1409 or 1410 or 1444, "魔兽死亡只发布资产、阶段/终局、公告及次数");
                         if (packet.Opcode == 1409) results++;
+                        if (packet.Opcode == 502)
+                        {
+                            RaidClearAnnouncementTests.CheckChat(packet.Body, "魔兽完整讨伐");
+                            announcements++;
+                        }
                     });
                     That(results == (anne ? 0 : 1), "仅歇罗死亡发布一次终局结果");
+                    That(announcements == (anne ? 0 : 1), "阶段击杀不公告，完整成功仅公告一次");
                 }
                 That(f.Query("SELECT count(*) FROM character_revised_beast_rewards WHERE character_id=$p0", role.Id) is [[1L]],
                     "真实双领主死亡提交专用终局");
@@ -166,5 +198,159 @@ internal static class RevisedBeastTcpTests
             That(f.Query("SELECT town,area FROM characters WHERE id=$p0", role.Id) is [[38L, 1L]] && ReturnSnapshot() == ordinaryReturn,
                 "离开魔兽频道回普通共享房间及原返回地区，不复用51号快照");
         }
+
+        VerifyParty(leaderAccount, partyLeader, teammateAccount, teammate, defeat: false);
+        VerifyParty(defeatLeaderAccount, defeatLeader, defeatMateAccount, defeatMate, defeat: true);
+
+        void VerifyParty(string leaderAccount, Character leaderRole, string teammateAccount, Character mateRole, bool defeat)
+        {
+            int beastPort = ChannelTcpTests.Endpoints(f)[49];
+            using var leader = Open(f, leaderAccount, gamePort: beastPort, channelNumber: 49);
+            using var member = Open(f, teammateAccount, gamePort: beastPort, channelNumber: 49);
+            leader.Select(leaderRole.Slot, prepared: true, nativeSwitch: true);
+            member.Select(mateRole.Slot, prepared: true, nativeSwitch: true);
+            var peers = new[] { leader, member };
+            var completed = new HashSet<int> { 5927 };
+            var partyStreet = ChannelAreaLanding.DecideArea(resources.Towns, 51, 1, 90, completed).Spot!;
+            var partyWaiting = resources.Towns.Entrance(partyStreet, new Location(51, 2, 0, 0), completed)!;
+            foreach (var player in peers)
+            {
+                player.Send(1426);
+                PartyDungeonTcpTests.Drain(player);
+                player.Send(36, Area(51, 2, partyWaiting.X, partyWaiting.Y, 51, 1));
+                foreach (var other in peers) PartyDungeonTcpTests.Drain(other);
+                That(f.Query("SELECT town,area FROM characters WHERE id=$p0", player.Id) is [[51L, 2L]], "队伍成员通过实际移动进入候场");
+            }
+            for (int index = 0; index < peers.Length; index++)
+            {
+                peers[index].Send(2, Build(writer =>
+                {
+                    writer.Write((byte)5);
+                    writer.Write(0x0100007fu);
+                    writer.Write(0x0100007fu);
+                    writer.Write(checked((ushort)(30000 + index)));
+                    writer.Write(512u);
+                }));
+                PartyDungeonTcpTests.Drain(peers[index]);
+            }
+            leader.Send(10, Invite(member.Id, true));
+            That(PartyDungeonTcpTests.Drain(leader).Any(packet => packet is { Kind: 1, Opcode: 10, Body: [1] }) &&
+                PartyDungeonTcpTests.Drain(member).Any(packet => packet is { Kind: 0, Opcode: 7 }), "魔兽候场可真实邀请同频道队员");
+            member.Send(11, Invite(leader.Id, false));
+            foreach (var player in new[] { member, leader })
+                That(PartyDungeonTcpTests.Drain(player).Any(packet => packet is { Kind: 0, Opcode: 9 }), "两个账号收到正式队伍名册");
+            int partyDungeon = RevisedBeastSelection.DailyDungeon(f.UtcNow);
+            leader.Send(15, new byte[4]);
+            foreach (var player in peers)
+            {
+                var packets = PartyDungeonTcpTests.Drain(player);
+                That(packets.Any(packet => packet is { Kind: 0, Opcode: 27, Body.Length: 46 } &&
+                    packet.Body[41] == 1 && U32(packet.Body, 42) == partyDungeon) &&
+                    packets.Any(packet => packet is { Kind: 0, Opcode: 1444 }), "全队收到魔兽选图和各自的真实次数");
+            }
+            var partyEntry = new byte[25];
+            BinaryPrimitives.WriteUInt32LittleEndian(partyEntry, (uint)partyDungeon);
+            partyEntry[9] = 255;
+            partyEntry[10] = 255;
+            leader.Send(16, partyEntry);
+            foreach (var player in peers)
+            {
+                var packets = PartyDungeonTcpTests.Drain(player);
+                That(packets.Any(packet => packet is { Kind: 0, Opcode: 28 } && U32(packet.Body) == partyDungeon) &&
+                    packets.Any(packet => packet is { Kind: 0, Opcode: 29 }) &&
+                    packets.Any(packet => packet is { Kind: 0, Opcode: 1444 }), "队长确认后全队收到场景和扣次");
+            }
+            That(f.Query("SELECT daily_used,weekly_used FROM character_dungeon_incount WHERE character_id=$p0 AND dungeon=5335", leader.Id)
+                is [[1L, 1L]] && f.Query("SELECT daily_used,weekly_used FROM character_dungeon_incount WHERE character_id=$p0 AND dungeon=5335", member.Id)
+                is [[1L, 1L]], "两名队员各自只扣一次");
+
+            LoadParty();
+            var nextRoom = new byte[100];
+            nextRoom[0] = 1;
+            leader.Send(45, nextRoom);
+            var leaderMap = PartyDungeonTcpTests.Drain(leader).Single(packet => packet is { Kind: 0, Opcode: 29 }).Body;
+            var memberMap = PartyDungeonTcpTests.Drain(member).Single(packet => packet is { Kind: 0, Opcode: 29 }).Body;
+            Bytes(leaderMap, memberMap, "两名队员使用相同的正式遭遇和对象编号");
+            LoadParty();
+            var rules = SelfTestCatalogs.Rooms(resources.Archive).RevisedBeastEncounter(0);
+            foreach (int targetId in defeat ? new[] { rules.AnneId } : [rules.AnneId, rules.HierroId])
+            {
+                int actor = Enumerable.Range(0, leaderMap[18]).Select(index => 19 + index * 22)
+                    .Single(start => U32(leaderMap, start + 8) == targetId);
+                ushort key = U16(leaderMap, actor + 6);
+                byte[] report = FormalDungeonTcpTests.Death(key, leader.Id, leaderMap[actor + 12]);
+                leader.Send(39, report);
+                foreach (var player in peers)
+                {
+                    if (targetId == rules.AnneId)
+                        player.Expect(1, 39, [0, 0, 0, (byte)key, (byte)(key >> 8)]);
+                    var packets = new List<WirePacket>();
+                    player.Barrier(packets.Add);
+                    if (targetId == rules.AnneId)
+                        That(packets.Count(packet => packet is { Kind: 0, Opcode: 1410 }) == 1 &&
+                            packets.All(packet => packet.Opcode != 1409), "第一阶段分别提交并投影真实的队员奖励");
+                    else
+                        That(packets.Count(packet => packet is { Kind: 0, Opcode: 1409 }) == 1,
+                            "最后击杀向两个账号各发布一次终局");
+                }
+                string settled = f.Snapshot();
+                member.Send(39, report);
+                foreach (var player in new[] { member, leader })
+                    player.Barrier(packet => That(packet.Opcode is not (1409 or 1410), "另一队员重放同一次击杀不重复发奖"));
+                That(f.Snapshot() == settled, "重复击杀不改变持久化账本");
+            }
+            if (defeat)
+            {
+                foreach (var player in peers)
+                {
+                    player.Send(40, [0x74, 0, 4, 1, 0, 0]);
+                    That(PartyDungeonTcpTests.Drain(player).Any(packet => packet is { Kind: 0, Opcode: 32 }),
+                        "收到队员死亡，进入复活等待");
+                }
+                PartyDungeonTcpTests.Drain(leader);
+                clock.Advance(1 + (int)Math.Ceiling(rules.CoinTimeoutMilliseconds / 1000.0));
+                foreach (var player in peers)
+                {
+                    var packets = PartyDungeonTcpTests.Drain(player);
+                    That(packets.Count(packet => packet is { Kind: 0, Opcode: 1409 }) == 1,
+                        "第一阶段已完成时，全队复活期限届满应各收一份魔兽失败结算");
+                    That(f.Query("SELECT success,awarded FROM character_revised_beast_rewards WHERE character_id=$p0", player.Id)
+                        is [[0L, 0L]], "全队失败各有终局凭据且不发成功奖励");
+                }
+            }
+            else
+            {
+                foreach (var player in peers)
+                    That(f.Query("SELECT count(*) FROM character_revised_beast_rewards WHERE character_id=$p0", player.Id)
+                        is [[1L]], "每名成员都拥有自己的终局回执");
+            }
+            leader.Send(72, [1, 2]);
+            foreach (var player in peers)
+            {
+                var packets = PartyDungeonTcpTests.Drain(player);
+                That(packets.Any(packet => packet is { Kind: 1, Opcode: 72, Body: [1, 1, 2] }) &&
+                    f.Query("SELECT town,area FROM characters WHERE id=$p0", player.Id) is [[51L, 2L]],
+                    "队长从结果页返回时确认两人退场并恢复候战区");
+            }
+
+            void LoadParty()
+            {
+                leader.Send(37, new byte[8]);
+                That(PartyDungeonTcpTests.Drain(leader).All(packet => packet is not { Kind: 0, Opcode: 30 }),
+                    "共享房间等待另一名队员加载");
+                member.Send(37, new byte[8]);
+                foreach (var player in new[] { member, leader })
+                    That(PartyDungeonTcpTests.Drain(player).Any(packet => packet is { Kind: 0, Opcode: 30 }),
+                        "两人加载确认后共同释放共享房间");
+            }
+        }
+
+        static byte[] Invite(ushort id, bool request) => Build(writer =>
+        {
+            writer.Write(id);
+            writer.Write((byte)0);
+            writer.Write(0u);
+            if (request) writer.Write(new byte[6]);
+        });
     }
 }

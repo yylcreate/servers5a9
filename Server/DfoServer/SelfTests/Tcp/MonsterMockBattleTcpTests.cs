@@ -376,6 +376,66 @@ internal static class MonsterMockBattleTcpTests
             Request(fresh, 37, new byte[8]);
             Request(fresh, 42, []);
         }
+        using (var nolanOwner = owners.Acquire("nolan-energy", () => { }))
+        {
+            new AuthenticationService(new AuthenticationRepository(fixture.Database)).Create(nolanOwner.Account, NativeLoginWire.Digest);
+            var nolan = repository.Create(nolanOwner, CharacterCreation.Prepare("NolanEnergy", resources.Characters.Get(0),
+                resources.Towns.Room, resources.Towns.InitialReturn, resources.Learning.Get));
+            repository.Create(nolanOwner, CharacterCreation.Prepare("NolanEnergyB", resources.Characters.Get(0),
+                resources.Towns.Room, resources.Towns.InitialReturn, resources.Learning.Get) with { Name = "NolanEnergyB" });
+            var ready = MockBattleAccount.Create(clock.GetUtcNow(), nolan.Name);
+            ready = ready with
+            {
+                SupplyInitialized = true,
+                CoinMailDay = Day(),
+                Snapshot = ready.Snapshot with
+                {
+                    Parameters6 = ready.Snapshot.Parameters6.SetItem(1, MockBattleAccount.HeartLimit)
+                }
+            };
+            repository.CommitMockBattle(nolanOwner, nolan, new(MockBattleAccount.Create(clock.GetUtcNow(), nolan.Name), new(ready, []),
+                new(nolan.Inventory, nolan.Inventory, "nolan-energy-fixture"),
+                new ServerEventRepository(fixture.Database).Read(2532), clock.GetUtcNow()));
+            fixture.Sql("INSERT INTO account_wallets(account) VALUES($p0) ON CONFLICT DO NOTHING", nolanOwner.Account);
+            fixture.Sql("INSERT INTO account_material_balances VALUES($p0,$p1,4,0,0,'{}')", nolanOwner.Account, MonsterMockBattleService.ApostleEnergyItemId);
+            fixture.Sql("INSERT INTO account_material_balances VALUES($p0,$p1,70,0,0,'{}')", nolanOwner.Account, MonsterMockBattleService.RewardMaterialItemId);
+        }
+        using (var nolanPeer = OpenNolan())
+        {
+            nolanPeer.Select();
+            CommonMaterial(nolanPeer.InitialAccountMaterialLists, 13, MonsterMockBattleService.ApostleEnergyItemId, 4);
+            CommonMaterial(nolanPeer.InitialAccountMaterialLists, 13, MonsterMockBattleService.RewardMaterialItemId, 70);
+            var bought = Request(nolanPeer, 21, BuyEnergy());
+            EnergyReceipt(bought, 35, 5);
+            That(NolanMaterial(MonsterMockBattleService.ApostleEnergyItemId) == 5 &&
+                NolanMaterial(MonsterMockBattleService.RewardMaterialItemId) == 35 &&
+                fixture.Query("SELECT count(*) FROM character_inventory_items WHERE json_extract(item_core,'$.ItemId')=$p0",
+                    MonsterMockBattleService.ApostleEnergyItemId) is [[0L]],
+                "真实购买使徒能量后账号钱包加1、印章减35，且不进入普通角色背包");
+            var spent = Request(nolanPeer, 21, BuyEnergy());
+            EnergyReceipt(spent, 0, 6);
+            That(spent.Single(row => row is { Kind: 0, Opcode: 1681, Body: [45, ..] }).Body is [45, 1, 0, ..],
+                "第二件使徒能量耗尽35枚印章后，list45只清原印章槽");
+            That(NolanMaterial(MonsterMockBattleService.ApostleEnergyItemId) == 6 &&
+                NolanMaterial(MonsterMockBattleService.RewardMaterialItemId) == 0 &&
+                fixture.Query("SELECT character_id,period,count FROM item_purchase_counts WHERE account=$p0 AND item_id=$p1",
+                    "nolan-energy", MonsterMockBattleService.ApostleEnergyItemId) is [[0L, 2L, 2L]],
+                "账号每周2次都记在同一商品额度，第二次后印章余额为0、能量为6");
+            var rejected = Request(nolanPeer, 21, BuyEnergy());
+            That(rejected.Single(row => row is { Kind: 1, Opcode: 21 }).Body is [0, 0x85, 0] &&
+                NolanMaterial(MonsterMockBattleService.ApostleEnergyItemId) == 6 &&
+                NolanMaterial(MonsterMockBattleService.RewardMaterialItemId) == 0 &&
+                fixture.Query("SELECT count FROM item_purchase_counts WHERE account=$p0 AND item_id=$p1",
+                    "nolan-energy", MonsterMockBattleService.ApostleEnergyItemId) is [[2L]],
+                "超过账号每周2次后拒绝，不再增加能量或扣印章");
+        }
+        using (var resumed = OpenNolan())
+        {
+            resumed.Select(1);
+            CommonMaterial(resumed.InitialAccountMaterialLists, 13, MonsterMockBattleService.ApostleEnergyItemId, 6);
+            That(resumed.InitialAccountMaterialLists.Single(row => row.Body is [45, ..]).Body is [45, 1, 0, ..],
+                "换角重连以13恢复已有使徒能量，耗尽的印章不占list45");
+        }
         That(fixture.Query("PRAGMA integrity_check") is [["ok"]] && fixture.Query("PRAGMA foreign_key_check").Length == 0,
             "完整活动链后数据库完整");
 
@@ -389,6 +449,48 @@ internal static class MonsterMockBattleTcpTests
             };
             return peer;
         }
+        TcpPeer OpenNolan()
+        {
+            var peer = Open(fixture, "nolan-energy");
+            peer.ExpectedActiveEvents = [..peer.ExpectedActiveEvents, 2532];
+            peer.ExpectedEventValues = new Dictionary<ushort, IReadOnlyList<uint>>
+            {
+                [2532] = [0, 30, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            };
+            return peer;
+        }
+        byte[] BuyEnergy() => Build(writer =>
+        {
+            writer.Write(MonsterMockBattleService.ApostleEnergyItemId);
+            writer.Write(1);
+            writer.Write(400000097);
+            writer.Write(400001107);
+        });
+        void EnergyReceipt(WirePacket[] packets, int stamps, int energy)
+        {
+            var ack = packets.Single(row => row is { Kind: 1, Opcode: 21 }).Body;
+            That(ack[0] == 1 && U16(ack, 17) == ushort.MaxValue &&
+                U32(ack, 19) == unchecked((uint)MonsterMockBattleService.ApostleEnergyItemId) && U32(ack, 23) == 1,
+                "诺兰商店ACK21成功，使徒能量使用FFFF槽且核心数量为本次购买数");
+            That(Array.FindIndex(packets, row => row is { Kind: 1, Opcode: 21 }) <
+                Array.FindIndex(packets, row => row is { Kind: 0, Opcode: 563 }) &&
+                Array.FindIndex(packets, row => row is { Kind: 0, Opcode: 1681, Body: [45, ..] }) <
+                Array.FindIndex(packets, row => row is { Kind: 0, Opcode: 14, Body: [45, ..] }),
+                "购买按ACK21、563、印章差量、能量增量的顺序发布");
+            Bytes(packets.Single(row => row is { Kind: 0, Opcode: 563 }).Body, Build(writer =>
+            {
+                writer.Write((byte)1);
+                writer.Write((byte)2);
+                writer.Write(MonsterMockBattleService.RewardMaterialItemId);
+                writer.Write(stamps);
+                writer.Write(MonsterMockBattleService.ApostleEnergyItemId);
+                writer.Write(energy);
+            }), "563按模板升序发布印章与使徒能量的绝对余额");
+            if (stamps > 0) CommonMaterial(packets, 1681, MonsterMockBattleService.RewardMaterialItemId, stamps);
+            CommonMaterial(packets, 14, MonsterMockBattleService.ApostleEnergyItemId, energy);
+        }
+        long NolanMaterial(int id) => fixture.Query("SELECT balance FROM account_material_balances WHERE account=$p0 AND item_id=$p1",
+            "nolan-energy", id) is [[long balance]] ? balance : 0;
         void CoinRefresh(WirePacket[] packets, long balance, ImmutableArray<MockBattleItemReward> directRewards = default)
         {
             var update = packets.LastOrDefault(row => row is { Kind: 0, Opcode: 563 });
@@ -455,6 +557,8 @@ internal static class MonsterMockBattleTcpTests
         }
         void MoveAvatar(TcpPeer peer, byte sourceList, short sourceSlot, int sourceId, byte targetList, short targetSlot, int targetId)
         {
+            string assets = AvatarAssets();
+            long sourceUid = UidAt(sourceList, sourceSlot), targetUid = UidAt(targetList, targetSlot);
             var packets = Request(peer, 19, Build(writer =>
             {
                 writer.Write(sourceList); writer.Write(sourceSlot); writer.Write(sourceId); writer.Write(1);
@@ -463,26 +567,36 @@ internal static class MonsterMockBattleTcpTests
             }));
             That(packets.Single(row => row is { Kind: 1, Opcode: 19 }).Body[0] == 1,
                 "真实CMD19时装穿脱成功");
-            short bagSlot = sourceList == 1 ? sourceSlot : targetSlot;
-            int returnedId = sourceList == 1 ? targetId : sourceId;
-            var deltas = packets.Where(row => row is { Kind: 0, Opcode: 1681 }).ToArray();
-            That(deltas.Length == (returnedId == 0 ? 1 : 2), "时装穿脱只清变化槽，需要返回物品时再完整回填一次");
-            for (int index = 0; index < deltas.Length; index++)
-            {
-                byte[] body = deltas[index].Body;
-                That(body.Length == 168 && body[0] == 1 && U16(body, 1) == 1 && U16(body, 3) == bagSlot &&
-                    U32(body, 5) == (index == 0 ? uint.MaxValue : checked((uint)returnedId)) &&
-                    U32(body, 126) == 30 && U32(body, 160) == 4,
-                    "时装差量严格匹配Avatar、单槽、清空/返回模板及完整165B含双RAW条目");
-            }
+            // ACK19已交换原实例，核心未变时不能再清空、回填包裹对象。
+            That(packets.All(row => row is not { Kind: 0, Opcode: 1681 }),
+                "时装穿脱保留ACK已交换的包裹实例，不重复销毁或重建");
+            That(AvatarAssets() == assets && ItemAt(targetList, targetSlot) == sourceId &&
+                ItemAt(sourceList, sourceSlot) == targetId && UidAt(targetList, targetSlot) == sourceUid &&
+                UidAt(sourceList, sourceSlot) == targetUid,
+                "真实穿脱交换准确位置，保留全部UID与完整核心包括双RAW字段");
             var appearance = packets.Where(row => row is { Kind: 0, Opcode: 2 }).ToArray();
             That(packets.All(row => row is not { Kind: 0, Opcode: 13 or 14 }) &&
                 appearance.Length == 2 && appearance[0].Body[0] == 0 && appearance[1].Body[0] == 1 &&
-                Array.IndexOf(packets, packets.Single(row => row is { Kind: 1, Opcode: 19 })) < Array.IndexOf(packets, deltas[0]) &&
-                Array.IndexOf(packets, deltas[^1]) < Array.IndexOf(packets, appearance[0]),
-                "时装穿脱按ACK、静默局部差量、Actor、Player顺序发布，不重建全量或发送普通获得差量");
+                Array.IndexOf(packets, packets.Single(row => row is { Kind: 1, Opcode: 19 })) < Array.IndexOf(packets, appearance[0]),
+                "时装穿脱按ACK、Actor、Player顺序发布，不重建全量或发送普通获得差量");
             That(packets.All(row => row is not { Kind: 0, Opcode: 1766 }),
                 "背包快照变化但完整模拟战状态相同，不重复发送1766");
+
+            string AvatarAssets() => JsonSerializer.Serialize(fixture.Query(
+                "SELECT item_uid,item_core FROM character_inventory_items WHERE character_id=$p0 ORDER BY item_uid", peer.Id));
+            long UidAt(byte list, short slot)
+            {
+                var rows = fixture.Query("SELECT item_uid FROM character_inventory_slots WHERE character_id=$p0 AND list_type=$p1 AND slot_index=$p2",
+                    peer.Id, list, slot);
+                return rows.Length == 0 ? 0 : Convert.ToInt64(rows.Single()[0]);
+            }
+            int ItemAt(byte list, short slot)
+            {
+                var rows = fixture.Query("SELECT json_extract(i.item_core,'$.ItemId') FROM character_inventory_items i " +
+                    "JOIN character_inventory_slots s USING(item_uid) WHERE s.character_id=$p0 AND s.list_type=$p1 AND s.slot_index=$p2",
+                    peer.Id, list, slot);
+                return rows.Length == 0 ? 0 : Convert.ToInt32(rows.Single()[0]);
+            }
         }
         WirePacket[] Enter(TcpPeer peer, uint dungeon, uint opponent)
         {

@@ -52,8 +52,8 @@ internal sealed partial class AuctionService
         return principal is > 0 and <= int.MaxValue;
     }
 
-    AuctionCustodyMail GoldPrincipalMail(string key, Character recipient, long amount, long now) =>
-        new(key, recipient.Id, true, GoldSender, "金币寄售本金及实收押金退回，按携带上限分封领取。", 0, [], now, null)
+    AuctionCustodyMail GoldPrincipalMail(string key, Character recipient, long amount, long now, string? text = null) =>
+        new(key, recipient.Id, true, GoldSender, text ?? "金币寄售本金及实收押金退回，按携带上限分封领取。", 0, [], now, null)
         { PrincipalGold = amount, PrincipalChunkLimit = GoldChunkLimit(recipient) };
 
     AuctionCancelDecision PlanCancelGold(Character character, AuctionListing listing, long now)

@@ -61,7 +61,7 @@ internal static partial class GmWebServerTests
         var raidBefore = (await http.GetFromJsonAsync<JsonElement>("/api/configurations/raid-start")).GetProperty("data");
         var raidAfter = await Save("raid-start", raidBefore.GetProperty("revision").GetInt64(), "{\"Minimum\":1}");
         TestCheck.That(raidAfter.GetProperty("ok").GetBoolean() && raidAfter.GetProperty("data").GetProperty("minimum").GetInt32() == 1 &&
-            raidAfter.GetProperty("data").GetProperty("effectiveMinimum").ValueKind == JsonValueKind.Null && raidAfter.GetProperty("data").GetProperty("restartRequired").GetBoolean(),
-            "团本最小人数HTTP保存区分本次资源值与重启后值");
+            raidAfter.GetProperty("data").GetProperty("effectiveMinimum").GetInt32() == 1 && !raidAfter.GetProperty("data").GetProperty("restartRequired").GetBoolean(),
+            "团本HTTP读取和保存均报告固定一人");
     }
 }

@@ -431,9 +431,12 @@ internal static class Strongway2019MatchingTcpTests
                     "1491英雄模式2保留原Run一秒真实耗时，不伪造匹配胜场或加匹配展示延迟");
                 string assets = Assets();
                 byte[] report = DungeonSettlementProtocolTests.Report(peers.Select(peer => (peer.Id, (byte)99)).ToArray());
+                foreach (var peer in peers[..^1]) { peer.Send(46, report); Drain(peer); }
+                peers[^1].Send(46, report);
+                var results = FlushAll(peers[^1]);
                 foreach (var peer in peers)
                 {
-                    peer.Send(46, report); var result = FlushAll(peer)[peer];
+                    var result = results[peer];
                     That(result.Any(packet => packet is { Kind: 0, Opcode: 34, Body.Length: 37 } && packet.Body[8] == 4) &&
                         result.Any(packet => packet is { Kind: 0, Opcode: 35 }) &&
                         result.Count(packet => packet is { Kind: 1, Opcode: 905 } && packet.Body.SequenceEqual(peer.DevilService0)) == 1 &&

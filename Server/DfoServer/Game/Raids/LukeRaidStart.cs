@@ -28,7 +28,8 @@ internal sealed record LukeRaidStartPolicy(string Source, RaidScript ExecutionSc
 
 internal sealed class LukeRaidStart(RaidRegistry registry, PartyService parties, IRaidStartStore store,
     TownCatalog towns, EpicPieceCatalog pieces, LukeRaidStartPolicy policy, TimeProvider? clock = null, ItemCatalog? rewardItems = null, LukeRaidClocks? timers = null,
-    LukeChannelCards? channelCards = null, DfoServer.Game.Dungeons.DungeonDropControlSettings? dropControl = null)
+    LukeChannelCards? channelCards = null, DfoServer.Game.Dungeons.DungeonDropControlSettings? dropControl = null,
+    Action<RaidClearAnnouncement>? announceClear = null)
 {
     public RaidStartResult Start(RaidActor actor, RaidParty expected, RaidDefinition definition,
         ImmutableArray<PartySnapshot> bindings, Func<bool> commandsCurrent)
@@ -66,6 +67,7 @@ internal sealed class LukeRaidStart(RaidRegistry registry, PartyService parties,
             : null;
         if (PrepareBattle(out var preparedBattle, memberRewards, now, songLimit) is { } executionRejection) return new(19, executionRejection);
         var battle = preparedBattle!;
+        battle.ConfigureClearAnnouncement(expected, announceClear);
         battle.PrepareRaidPayments(reservations);
         var instance = battle.Instance;
         bool needsClock = policy.Timers is not null || policy.PhaseTimeout is not null;

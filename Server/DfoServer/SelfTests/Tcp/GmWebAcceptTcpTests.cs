@@ -149,34 +149,30 @@ internal static class GmWebAcceptTcpTests
         await Read("角色详情", $"/api/characters/{Account}/AccA/growth");
         await Read("角色详情", $"/api/characters/{Account}/AccA/titles?q=general", d => d.GetProperty("total").GetInt32() > 0);
         await Read("角色详情", $"/api/characters/{Account}/AccA/stats", d => d.GetProperty("stats").GetProperty("maxHp").GetDouble() > 0);
-        await Read("物品库", "/api/items/categories", d => d.GetProperty("categories").GetArrayLength() > 1);
-        await Read("物品库", "/api/items/search?q=18400", d => d.GetProperty("total").GetInt32() >= 1);
         await Read("物品库", "/api/items/18400", d => d.GetProperty("id").GetInt32() == 18400);
-        await Read("物品库", "/api/items/18400/preview", d => d.GetProperty("name").GetString()!.Length > 0);
-        await Read("物品库", "/api/items/stat-keys", d => d.GetArrayLength() > 5);
-        for (int attempt = 0; attempt < 120; attempt++)
+        foreach (string retired in new[]
         {
-            var r = await Get("/api/items/filter?stat=physical_attack");
-            if (Ok(r)) { Check("物品库", "高级筛选（索引后台构建后可用）", Data(r).GetProperty("total").GetInt32() > 0, Short(r)); break; }
-            if (attempt == 119) Check("物品库", "高级筛选（索引后台构建后可用）", false, Short(r));
-            await Task.Delay(1000);
+            "/api/items/categories",
+            "/api/items/search?q=18400",
+            "/api/items/18400/preview",
+            "/api/items/stat-keys",
+            "/api/items/filter?stat=physical_attack",
+            "/api/index-status",
+            "/api/items/18400/icon"
+        })
+        {
+            var retiredReply = await Get(retired);
+            Check("物品库", "已迁出展示入口返回 410 local_gm_resource: " + retired,
+                retiredReply.Status == HttpStatusCode.Gone &&
+                retiredReply.Body.Contains("\"code\":\"local_gm_resource\"", StringComparison.Ordinal),
+                Short(retiredReply));
         }
-        // Paging / rarity / stat filters / index state against the real PVF (known counts + known items).
-        await Read("items-page", "/api/items/search?q=18400&page=1&pageSize=3", d => d.GetProperty("total").GetInt32() == 1 && d.GetProperty("page").GetInt32() == 1 && d.GetProperty("pageSize").GetInt32() == 3 && d.GetProperty("items")[0].GetProperty("id").GetInt32() == 18400 && d.GetProperty("items")[0].GetProperty("rarity").GetInt32() == 0);
-        // 最终累计候选登记的稀有度4共有7197项，分页与每项稀有度仍独立核对。
-        await Read("items-page", "/api/items/search?rarity=4&pageSize=5", d => d.GetProperty("total").GetInt32() == 7197 && d.GetProperty("items").GetArrayLength() == 5 && d.GetProperty("items").EnumerateArray().All(i => i.GetProperty("rarity").GetInt32() == 4));
-        await Read("items-page", "/api/items/search?rarity=4&page=2&pageSize=5", d => d.GetProperty("page").GetInt32() == 2 && d.GetProperty("offset").GetInt32() == 5);
-        await Read("items-rarity", "/api/items/filter?rarity=5&stat=separate_attack&pageSize=5", d => d.GetProperty("total").GetInt32() == 3828 && d.GetProperty("items").EnumerateArray().All(i => i.GetProperty("rarity").GetInt32() == 5));
-        await Read("items-stat", "/api/items/stat-keys", d => d.EnumerateArray().Any(k => k.GetProperty("key").GetString() == "separate_attack" && k.GetProperty("count").GetInt32() > 0) && d.EnumerateArray().Any(k => k.GetProperty("count").GetInt32() == 0));
-        await Read("index", "/api/index-status", d => d.GetProperty("items").GetBoolean() && d.GetProperty("attributes").GetBoolean());
         await Read("quests-page", $"/api/characters/{Account}/AccA/quest-search?category=side&page=1&pageSize=3", d => d.GetProperty("size").GetInt32() == 3 && d.GetProperty("quests").GetArrayLength() <= 3 && d.GetProperty("categories").EnumerateArray().Any(c => c.GetProperty("key").GetString() == "other") && d.GetProperty("statusCounts").TryGetProperty("done", out _) && d.GetProperty("quests").EnumerateArray().All(q => q.GetProperty("category").GetString() == "side"));
         await Read("quests-page", $"/api/characters/{Account}/AccA/quest-search?status=todo&pageSize=500", d => d.GetProperty("size").GetInt32() == 200 || d.GetProperty("size").GetInt32() == 500);
         {
             var auditPage = await http.GetAsync("/api/audit?page=1&pageSize=2");
             Check("audit-page", "X-Total-Count header + page size", auditPage.IsSuccessStatusCode && auditPage.Headers.TryGetValues("X-Total-Count", out var tc) && int.TryParse(tc.First(), out var total) && total >= 0, auditPage.StatusCode.ToString());
         }
-        var iconResponse = await Get("/api/items/18400/icon");
-        Check("物品库", "图标：200 PNG 或 204（无 ImagePacks2）", iconResponse.Status is HttpStatusCode.OK or HttpStatusCode.NoContent, Short(iconResponse));
         await Read("活动", "/api/events");
         await Read("诺兰常驻", "/api/events?id=2532", d => d.GetProperty("eventId").GetInt32() == 2532 &&
             d.GetProperty("active").GetBoolean() && d.GetProperty("mode").GetString() == "auto");
@@ -186,10 +182,24 @@ internal static class GmWebAcceptTcpTests
         // ---------- 离线写接口（AccA）----------
         await Write("邮件发放", "/api/mail/gold", Body("AccA", new { gold = 5000, text = "验收" }));
         await Write("邮件发放", "/api/mail/item", Body("AccA", new { itemId = 18400, count = 1, upgrade = 3, refine = 0, amp = (string?)null }));
-        int setIndex = 0;
-        for (int candidate = 1; candidate <= 80 && setIndex == 0; candidate++)
-            if (Ok(await Post("/api/mail/set", Body("AccA", new { setIndex = candidate, upgrade = 0, refine = 0 })))) setIndex = candidate;
-        Check("邮件发放", "POST /api/mail/set（找到可发放套装）", setIndex != 0, "1..80 均被拒绝");
+        var sampleSet = PvfLib.PvfScript.List(resources.Archive.ReadText("equipment/equipment.lst"))
+            .Select(entry => items.Items.TryGet(entry.Key, out var template) ? template : null)
+            .Where(template => template is not null && items.Items.ContainsEquipment(template.Id) &&
+                !template.PartSetIds.IsDefaultOrEmpty && (template.Jobs & 1) != 0 &&
+                items.Items.AllowsEquipmentGrowType(template.Id, 0))
+            .SelectMany(template => template!.PartSetIds.Where(id => id > 0).Select(setId => (SetId: setId, Template: template)))
+            .GroupBy(row => row.SetId)
+            .Select(group => (SetId: group.Key, Members: group.Select(row => row.Template)
+                .GroupBy(template => template.EquipmentSlot)
+                .Select(slot => slot.OrderBy(template => template.Id).First().Id)
+                .Order().ToArray()))
+            .FirstOrDefault(pair => pair.Members.Length is >= 2 and <= 6);
+        int setIndex = sampleSet.SetId;
+        int[] setMembers = sampleSet.Members ?? [];
+        Check("邮件发放", "找到 AccA 可发放套装成员", setIndex > 0 && setMembers.Length >= 2, $"set={setIndex}, count={setMembers.Length}");
+        await Write("邮件发放", "/api/mail/set", Body("AccA", new { setIndex, upgrade = 0, refine = 0 }), expectOk: false);
+        await Read("套装成员", $"/api/characters/{Account}/AccA/set/{setIndex}?members={string.Join(',', setMembers)}");
+        await Write("邮件发放", "/api/mail/set", Body("AccA", new { setIndex, upgrade = 0, refine = 0, members = setMembers }));
         await Write("邮件发放", "/api/mail/gold", Body("AccA", new { gold = 2_000_000_000L }), expectOk: false, expectText: "上限");
         await Read("邮箱", $"/api/characters/{Account}/AccA/mails", d => d.GetProperty("mails").GetArrayLength() >= 2);
         await Write("金币", "/api/gold", Body("AccA", new { gold = 123456 }));
@@ -218,7 +228,7 @@ internal static class GmWebAcceptTcpTests
         var gear = inventory.GetProperty("items").EnumerateArray().First(row => row.GetProperty("id").GetInt32() == 10400);
         string gearRef = $"{gear.GetProperty("list").GetInt32()}:{gear.GetProperty("slot").GetInt32()}:{gear.GetProperty("uid").GetInt64()}";
         await Write("直接入包", "/api/direct/item", Body("AccA", new { itemId = 18400, count = 1, upgrade = 5, refine = 0, amp = (string?)null }));
-        await Write("直接入包", "/api/direct/set", Body("AccA", new { setIndex, upgrade = 0, refine = 0 }));
+        await Write("直接入包", "/api/direct/set", Body("AccA", new { setIndex, upgrade = 0, refine = 0, members = setMembers }));
         await Write("删除物品", "/api/items/delete", Body("AccA", new { refs = new[] { gearRef } }));
         await Write("删除物品", "/api/items/delete", Body("AccA", new { refs = new[] { "0:3:99;x" } }), expectOk: false);
         await Write("清空容器", "/api/items/clear", Body("AccC", new { container = 0 }));
@@ -374,7 +384,8 @@ internal static class GmWebAcceptTcpTests
         var traversal = await Get("/assets/..%2F..%2Fgame.db");
         Check("安全", "资源路径穿越 404", traversal.Status == HttpStatusCode.NotFound, Short(traversal));
         var inject = await Get("/api/items/search?q=" + Uri.EscapeDataString("x; item 1 2 3"));
-        Check("安全", "物品搜索关键字含分号不被当作命令拼接（返回 400 或空结果）", inject.Status == HttpStatusCode.BadRequest || Ok(inject), Short(inject));
+        Check("安全", "已迁出物品搜索接口统一返回 410 local_gm_resource",
+            inject.Status == HttpStatusCode.Gone && inject.Body.Contains("\"code\":\"local_gm_resource\"", StringComparison.Ordinal), Short(inject));
         var csp = await http.GetAsync("/");
         Check("前端", "/favicon.ico 返回 204（避免控制台 404）", (await http.GetAsync("/favicon.ico")).StatusCode == HttpStatusCode.NoContent);
         Check("安全", "页面带 CSP 与 no-store", csp.Headers.Contains("Content-Security-Policy") && csp.Headers.CacheControl?.NoStore == true);

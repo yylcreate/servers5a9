@@ -81,7 +81,6 @@ internal sealed partial class CharacterRepository : IGuildRankingStore
         using (var query = ManagementCommand(db, tx, """
             SELECT guild_id,COUNT(*) FROM (
               SELECT guild_id,type FROM guild_benefits WHERE value>0 AND (type=7 OR expires_unix=0 OR expires_unix>$now)
-              UNION ALL SELECT guild_id,4 FROM guild_cargo_state WHERE capacity>8
               UNION ALL SELECT guild_id,6 FROM guild_economy WHERE member_limit>300
             ) GROUP BY guild_id
             """, ("$now", now)))
@@ -114,12 +113,13 @@ internal sealed partial class CharacterRepository : IGuildRankingStore
         string entries = JsonSerializer.Serialize(archive.Entries);
         using var db = database.Open();
         using var write = db.BeginWrite("GuildRanking.Observe");
-        using var query = ManagementCommand(db, write.Transaction, """
+        using var tx = write.Transaction;
+        using var query = ManagementCommand(db, tx, """
             INSERT INTO guild_ranking_months(month,observed_at,rule_version,entries) VALUES($month,$time,$rule,$entries)
             ON CONFLICT(month) DO UPDATE SET observed_at=$time,rule_version=$rule,entries=$entries WHERE observed_at<$time
             """, ("$month", archive.Month), ("$time", archive.ObservedAt), ("$rule", GuildRankingService.RuleVersion), ("$entries", entries));
         query.ExecuteNonQuery();
-        write.Transaction.Commit();
+        tx.Commit();
     }
 
     static void CommitGuildRankingParty(SqliteConnection db, SqliteTransaction tx, PreparedDungeonSettlement prepared)

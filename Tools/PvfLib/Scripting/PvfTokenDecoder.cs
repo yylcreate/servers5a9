@@ -15,7 +15,7 @@ internal static class PvfTokenDecoder
         return tokens;
     }
 
-    internal static string Text(ReadOnlySpan<byte> raw, int dataType, PvfLib.Format.PvfStringPool strings)
+    internal static string Text(ReadOnlySpan<byte> raw, int dataType, PvfLib.Format.PvfStringPool strings, Func<int, string> localized)
     {
         if (dataType == 3)
             return Encoding.Unicode.GetString(raw);
@@ -52,6 +52,11 @@ internal static class PvfTokenDecoder
                 case 6:
                     result.Append('`');
                     strings.AppendTo(result, value);
+                    result.Append("` ");
+                    break;
+                case 8:
+                    result.Append('`');
+                    result.Append(localized(value));
                     result.Append("` ");
                     break;
                 // 文本是有损展示；引用及组合数值由调用方通过原始 token 解释。

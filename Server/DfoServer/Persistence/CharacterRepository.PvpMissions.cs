@@ -15,7 +15,7 @@ internal sealed partial class CharacterRepository : IPvpMissionProgressStore
     public PvpMissionState ReadPvpMissionState(AccountOwners.Lease owner, ushort characterId, PvpMissionPeriod? period = null) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var tx = db.BeginTransaction();
+        using var tx = db.BeginRead();
         return ReadPvpMissionState(db, tx, owner.Account, characterId, period);
     });
 

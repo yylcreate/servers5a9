@@ -31,7 +31,7 @@ internal static partial class Strongway2019DungeonHandlerTests
         foreach (string scenario in new[] { "low0", "low3999", "party-low3999", "solo", "party", "changed", "closed", "matching", "epoch", "owner" })
         {
             int antiEvil = scenario == "low0" ? 0 : scenario is "low3999" or "party-low3999" ? 3999 : 4000;
-            using var f = new Strongway2019MatchingTests.Fixture(towns, activity, growth);
+            using var f = new Strongway2019MatchingTests.Fixture(towns, activity, growth, rewardItems: resources.Items);
             var session = f.Team(count: 1, antiEvil: _ => antiEvil)[0];
             if (!scenario.StartsWith("party", StringComparison.Ordinal)) f.Parties.Detach(session);
             using var log = new ServerLog(Path.Combine(Path.GetTempPath(), "strongway-entry-feedback-" + Guid.NewGuid().ToString("N")));

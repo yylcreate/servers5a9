@@ -7,7 +7,8 @@ using DfoServer.Game.Currency;
 namespace DfoServer.Game.Inventory.Services;
 
 internal sealed class InventoryAvatarPackageService(ItemCatalog items, AvatarPackageCatalog packages,
-    GoldLimitCatalog goldLimits, EpicPieceCatalog pieces, GameDebugSettings? debugSettings = null, TimeProvider? clock = null)
+    GoldLimitCatalog goldLimits, EpicPieceCatalog pieces, GameDebugSettings? debugSettings = null, TimeProvider? clock = null,
+    PremiumContractCatalog? contracts = null)
 {
     public AvatarPackageDefinition Definition(int itemId) => packages.Get(itemId);
 
@@ -86,6 +87,7 @@ internal sealed class InventoryAvatarPackageService(ItemCatalog items, AvatarPac
     }
 
     internal static bool SourceEligible(Character character, InventoryItem source, ItemTemplate template) =>
+        !RetiredResourceItems.ForbidsBoxUse(source.Core.ItemId) &&
         template.Id == source.Core.ItemId && template.Kind == source.Core.Kind && template.AllowsActivation(character.Level, character.Job) &&
         InventoryMoveService.RequiredSkillSatisfied(character, template);
 
@@ -112,6 +114,7 @@ internal sealed class InventoryAvatarPackageService(ItemCatalog items, AvatarPac
         var creatureDefinitions = new List<(ItemTemplate Template, int Amount)>();
         var stackableDefinitions = new List<(ItemTemplate Template, int Amount)>();
         var walletRewards = new Dictionary<CurrencyKind, int>();
+        var unifiedRewards = new List<InventoryReward>();
         long total = 0, equipmentTotal = 0, materialStacks = 0, creatureTotal = 0, stackableStacks = 0;
         try
         {
@@ -183,6 +186,27 @@ internal sealed class InventoryAvatarPackageService(ItemCatalog items, AvatarPac
             foreach (var row in stackableRows)
             {
                 var template = items.Get(row.ItemId);
+                // 旧商城套装的契约赠品沿统一获取流程激活，不伪造成可堆叠实体。
+                if (contracts?.Recognizes(row.ItemId) == true)
+                {
+                    if (row.Count == 0 || !contracts.TryAcquisitionContract(row.ItemId, out _))
+                        return RejectOpen("avatar_contract_row_definition");
+                    int contractAmount = checked(row.Count * count);
+                    totals[row.ItemId] = checked(totals.GetValueOrDefault(row.ItemId) + contractAmount);
+                    unifiedRewards.Add(new(row.ItemId, contractAmount));
+                    continue;
+                }
+                // 宠物饲料和改名卡属于宠物消耗品，由统一放置器选择真实容器。
+                if (template.Kind == ItemKind.CreatureConsumable)
+                {
+                    if (row.Count == 0 || template.StackLimit <= 0 || !template.Expiration.SupportsCreation ||
+                        template.IsPremiumService || template.HasAcquisitionEffect)
+                        return RejectOpen("avatar_creature_consumable_row_definition");
+                    int creatureConsumableAmount = checked(row.Count * count);
+                    totals[row.ItemId] = checked(totals.GetValueOrDefault(row.ItemId) + creatureConsumableAmount);
+                    unifiedRewards.Add(new(row.ItemId, creatureConsumableAmount));
+                    continue;
+                }
                 if (CurrencyWallet.RewardKind(row.ItemId) is { } walletKind)
                 {
                     if (WalletRowDefinitionError(new(row.ItemId, row.Count), template) is { } walletError) return RejectOpen(walletError);
@@ -330,9 +354,22 @@ internal sealed class InventoryAvatarPackageService(ItemCatalog items, AvatarPac
                 RejectReason = "avatar_package_grant:" + grant.Error
             };
         var after = grant.Plan!.After;
+        var overflow = grant.Plan.OverflowItems;
+        long? deadline = EarliestDeadline(source, prototypes);
+        if (unifiedRewards.Count != 0)
+        {
+            var unifiedGrant = InventoryRewardGrantService.TryGrantBatch(character with { Inventory = after },
+                unifiedRewards, items, goldLimits, pieces, now, shopExpiration: shopExpiration, contracts: contracts,
+                allowOverflowMail: allowOverflowMail, ignoreUsablePeriod: ignoreUsablePeriod);
+            if (!unifiedGrant.Accepted) return unifiedGrant;
+            after = unifiedGrant.Plan!.After;
+            overflow = [.. overflow, .. unifiedGrant.Plan.OverflowItems];
+            if (unifiedGrant.Plan.CharacterPrecondition?.QualificationExpiresAt is { } acquiredUntil &&
+                (deadline is null || acquiredUntil < deadline)) deadline = acquiredUntil;
+        }
         receipt = new(source.Core.ItemId, source.Position.Index, totals.Select(pair => new BoosterGrantedItem(pair.Key, pair.Value)).ToArray());
         return new(true, 0, new(before, after, "avatar_package_open",
-            new(character, EarliestDeadline(source, prototypes), clock, requirePosition: true), grant.Plan.OverflowItems));
+            new(character, deadline, clock, requirePosition: true), overflow));
     }
 
     internal static long? EarliestDeadline(InventoryItem source, IReadOnlyList<InventoryItem> rewards)
@@ -505,17 +542,26 @@ internal sealed class InventoryAvatarPackageService(ItemCatalog items, AvatarPac
             type = avatar.Types[^1];
             return true;
         }
+        // 只声明永久一项的皮肤装扮（Fate/Zero 三职业，2683028 礼盒）：客户端为每条非空类型表补入 7 天后
+        // 只有 0/1 两项，礼包仍沿用标准表的永久下标 3；按唯一永久类型授予，不把整盒拒绝。
+        if (avatar.Types.Length == 2 && avatar.Types[^1].Days == 0 && row.Type == 3)
+        {
+            type = avatar.Types[^1];
+            return true;
+        }
         type = null!;
         return false;
     }
 
-    // #1262：490700958在PVF中只登记了男圣职者分类(8,0)，女圣职者(Job=14)选择该分类时在服务端1:1转为对应女圣职者武器装扮，保留15天期限。
+    // #1262：490700958在PVF中只登记了男圣职者武器装扮分类，女圣职者(Job=14)选择该分类时在服务端1:1转为对应女圣职者武器装扮，保留15天期限。
+    // 分类坐标随PVF变化（旧版8/0，当前7/0），按分类实际登记的男圣职者108600040-108600044识别，不写死坐标。
     // 若未来PVF已原生补全女圣职者武器装扮415600009-415600013分类，自动退出此兼容分支。
     static (AvatarPackageRow[] Rows, AvatarPackageChoice[] Choices) ResolveCompatibleSelection(
         Character character, int sourceItemId, AvatarPackageDefinition definition, AvatarPackageCategory category,
         AvatarPackageRow[] rows, AvatarPackageChoice[] choices)
     {
-        if (sourceItemId != 490700958 || character.Job != 14 || category is not { Category: 8, Subcategory: 0 })
+        if (sourceItemId != 490700958 || character.Job != 14 || category.Subcategory != 0 ||
+            !category.Rows.Any(row => row.ItemId is >= 108600040 and <= 108600044))
             return (rows, choices);
         if (definition.Categories.Any(existing => existing.Rows.Any(row => row.ItemId is >= 415600009 and <= 415600013)))
             return (rows, choices);

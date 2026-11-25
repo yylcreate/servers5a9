@@ -22,7 +22,7 @@ internal static class Strongway2019RewardSessionTests
         Directory.CreateDirectory(directory);
         try
         {
-            var repository = new CharacterRepository(Path.Combine(directory, "game.db"));
+            var repository = new CharacterRepository(Path.Combine(directory, "game.db"), rewardItems: items.Items);
             var owners = new AccountOwners();
             using var owner = owners.Acquire("sw-reward-session", () => { });
             var clock = new Clock(DateTimeOffset.Parse("2026-11-04T06:00:00+08:00"));
@@ -75,7 +75,7 @@ internal static class Strongway2019RewardSessionTests
             var frozen = store.Last;
             clock.Now = clock.Now.AddDays(1);
             var receipt = session.CommitStrongway2019Reward(pending!, items.Items, store);
-            That(receipt is { Commit.Granted: true, Commit.MailId: > 0 } && ReferenceEquals(store.Last, frozen) &&
+            That(receipt is { Commit.Granted: true, Commit.MailId: 0, Commit.Delivery.MailIds.IsEmpty: true } && ReferenceEquals(store.Last, frozen) &&
                 receipt.Preparation.Created == pending!.Created && frozen!.Item.Core.ItemId == 490012735 && frozen.Item.Core.Count == 1,
                 "次日重试复用同一完整735附件、原归属日期和计划引用，不重新materialize");
             That(session.CanPublishStrongway2019Reward(receipt!) &&

@@ -10,8 +10,6 @@ internal sealed record SupportCompanionProfile(int BaseId, string Tier, int Temp
 internal static class SupportCompanionResources
 {
     public static bool IsSupportedBase(int id) => id is 20900 or 9986 or 74990 or 19973 or 36900;
-    public static int AccountTemplate(int baseId)=>baseId switch
-    {20900=>36950,9986=>36951,74990=>36952,19973=>36953,36900=>36954,_=>throw new ArgumentOutOfRangeException(nameof(baseId))};
 }
 
 internal sealed class SupportCompanionCatalog

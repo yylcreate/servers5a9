@@ -21,4 +21,6 @@
 
 `Move-EntryMaterial.ps1 -PvfPath <最新累计PVF> -CandidatePath <新PVF> -PvfLibPath <PvfLib.dll> -PvfReplacePath <pvfreplace.exe> -OutputDirectory <新证据目录>` 将10096296“强力的魔能吸食阻断装置”从奈恩攻坚商店108移到安徒恩257第一页第一格，仅删除和插入一个商品token。原五页33件顺序、模板20万金币与两种材料费用、其它资源保持。脚本拒绝覆盖输入/已有候选，核对输入身份，重开候选并审计全raw，只允许两份目标shp变化，不计算整PVF哈希。`anton-entry-material` TCP组验证旧店拒绝、新店真实扣费、材料不足不部分扣费及重连存档。
 
+本段是移动商店商品：只在两份 shp 删除并插入 10096296，并要求本脚本前后 `stackable/10096001/10096296.stk` 的 raw 不变。它不改写材料编号。独立票价差量由 [New-AntonEntryMaterialDelta.ps1](../PvfPatches/New-AntonEntryMaterialDelta.ps1) 只读生成新目录；当前已证 STK 已是 3341×50 时清单为空。两套工具互不替代，上面的拒绝覆盖、身份核对和全 raw 审计保持不变。
+
 横幅由客户端原生绘制分派决定：新增分类6必须接回原生背景帧9；不复制卢克图片，也不修改公共NPK或其它分类的横幅。

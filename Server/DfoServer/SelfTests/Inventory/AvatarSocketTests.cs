@@ -24,10 +24,23 @@ internal static class AvatarSocketTests
                 Socket2 = new(16, 3002), Socket3 = new(0xFFEF, 3003) };
             ItemListProtocolWriter.WriteAvatarSockets(writer, saved);
             That(stream.ToArray().SequenceEqual(Convert.FromHexString(
-                "1E000000EFFFFFFFFFFFEFFFB90B00001000BA0B0000EFFFBB0B0000000000000000")),
-                "原生02973D10只接收FFEF多色孔；旧存档239及已镶嵌编号统一投影，白金、原生孔和关闭孔不变");
+                "1E000000EFFF00000000EFFFB90B00001000BA0B0000EFFFBB0B0000000000000000")),
+                "原生02973D10只接收FFEF多色孔且0384C660仅在emblemId==0时绘制未镶嵌灰字；旧存档239->FFEF且未镶嵌-1投影为0");
             That(saved.Socket0 == AvatarSocket.Empty(239) && saved.Socket1 == new AvatarSocket(239, 3001),
                 "协议映射不改写已保存的孔型与徽章");
+        }
+        using (var openedStream = new MemoryStream())
+        {
+            using var openedWriter = new BinaryWriter(openedStream);
+            var emptyTyped = new AvatarDetail
+            {
+                Socket0 = AvatarSocket.Empty(1), Socket1 = AvatarSocket.Empty(2),
+                Socket2 = AvatarSocket.Empty(16), Socket3 = new(8, 0)
+            };
+            ItemListProtocolWriter.WriteAvatarSockets(openedWriter, emptyTyped);
+            That(openedStream.ToArray().SequenceEqual(Convert.FromHexString(
+                "1E000000010000000000020000000000100000000000080000000000000000000000")),
+                "A/B/S/D开孔空槽无论是模型哨兵-1还是历史0，线上徽章均写0");
         }
         const string skin = "[equipment type]\n`[skin avatar]` 0\n[grade]\n2\n";
         const string types = "[avatar type select]\n7 0 0 1000 0 0 0 0 0 0 4000 0 0 0 0 0 0 4400 0 0 2 `[M socket]` `[M socket]`\n[/avatar type select]";
@@ -59,6 +72,15 @@ internal static class AvatarSocketTests
         That((opener with { Mode = 0 }).Allows(template) && !(opener with { Mode = 1 }).Allows(template) &&
             !(opener with { Mode = 0 }).Allows(template with { CloneAvatar = true }) &&
             (opener with { Mode = 1 }).Allows(template with { CloneAvatar = true }), "参数0/1分别限制普通及克隆装扮");
+        var artifact = template with { Grade = 4, Rarity = 3 };
+        That(opener.Allows(artifact) && opener.Allows(artifact with { CloneAvatar = true }) &&
+            !opener.Allows(artifact with { Grade = 5 }) && !opener.Allows(artifact with { EquipmentSlot = 8 }),
+            "7421保留稀有用途并扩展神器普通及克隆装扮，仍排除皮肤和未知等级");
+        That(!(opener with { Item = sourceTemplate with { Id = 7422 } }).Allows(artifact) &&
+            !(opener with { Item = sourceTemplate with { Grade = 1 } }).Allows(artifact) &&
+            !(opener with { AllowedTargets = [101] }).Allows(artifact) &&
+            (opener with { AllowedTargets = [100] }).Allows(artifact),
+            "神器扩展仅限原等级的7421，其他开孔器及资源白名单保持原资格");
         var limited = AvatarSocketOpenerDefinition.Parse(raw with { DeclaredFields = ["add socket limited avatar"] }, sourceTemplate, [100])!;
         That(limited.Allows(template) && !limited.Allows(template with { Id = 101 }), "白名单按模板限制，不能只检查grade");
         foreach (var bad in new[]
@@ -89,6 +111,12 @@ internal static class AvatarSocketTests
             result.Plan.After.Gold == 1234 && character.Inventory.Find(request.Target) == target,
             "按完整资源开三孔且只扣一个源，保留完整UID、核心、染色、克隆外观、期限和金币，不修改原快照");
         var legacyTarget = target with { Avatar = target.Avatar with { Socket0 = new(4, 3001), Socket1 = AvatarSocket.Empty(4) } };
+        var artifactResult = InventoryAvatarSocketService.Plan(character, request, opener, artifact, avatar, out _, 1000);
+        That(artifactResult.Accepted && JsonSerializer.Serialize(artifactResult.Plan!.After) == JsonSerializer.Serialize(result.Plan!.After),
+            "神器沿同一开孔规划保留完整UID、染色、克隆来源和期限，仅消费一个7421并写入声明孔型");
+        That(!InventoryAvatarSocketService.Plan(Role(source, target with { Avatar = target.Avatar with { Socket0 = new(4, 3001) } }),
+            request, opener, artifact, avatar, out _, 1000).Accepted,
+            "神器扩展仍拒绝覆盖任何已开孔或已镶嵌徽章，不消费7421");
         var legacyUpgrade = Plan(Role(source, legacyTarget));
         That(legacyUpgrade.Accepted && legacyUpgrade.Plan!.After.Find(request.Target) == legacyTarget with
             { Avatar = legacyTarget.Avatar with { Socket0 = AvatarSocket.Empty(16), Socket1 = new(4, 3001), Socket2 = AvatarSocket.Empty(4) } },
@@ -156,8 +184,10 @@ internal static class AvatarSocketTests
         That(items.Get(415580044).AvatarSockets == default && items.Get(401590017).AvatarSockets == default,
             "需开孔器的普通高级皮肤和无孔光环不因同部位被自动补孔");
         That(items.AvatarSocketOpener(7421) is { Item.Grade: 3, Mode: 2 } rare && rare.Allows(items.Get(101550535)) &&
+            rare.Allows(items.Get(401550235)) && items.Get(401550235) is { Grade: 4, EquipmentSlot: 0 } &&
             items.AvatarSocketOpener(10301316) is { Item.Grade: 1, Mode: 3 } skin && skin.Allows(items.Get(415580044)) &&
             avatars.GetAvatar(101550535).Types.Any(type => type.Sockets == new AvatarSocketTypes(1, 1, 0, 0, 0)) &&
+            avatars.GetAvatar(401550235).Types.Any(type => type.Sockets == new AvatarSocketTypes(1, 1, 0, 0, 0)) &&
             avatars.GetAvatar(415580044).Types.Any(type => type.Sockets == new AvatarSocketTypes(239, 239, 0, 0, 0)) &&
             avatars.GetAvatar(415500018).Types.Any(type => type.Sockets == new AvatarSocketTypes(16, 4, 4, 0, 0)) &&
             avatars.GetAvatar(415510018).Types.Any(type => type.Sockets == new AvatarSocketTypes(16, 4, 4, 0, 0)),

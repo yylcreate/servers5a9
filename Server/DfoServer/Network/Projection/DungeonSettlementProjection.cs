@@ -18,6 +18,7 @@ internal static class DungeonSettlementProjection
             if (!context.Session.IsFormalRaidDungeon) return change;
         }
         if (context.Session.EnableFormalDungeonSettlement(reportedBossKey) is not { } completion) return change;
+        DungeonClearAnnouncementProjection.Special(context, completion.Receipt);
         bool Guard() => context.Session.CanPublishDungeonSettlement(completion.Receipt);
         if (completion.Receipt.Entry.IsPractice)
         {

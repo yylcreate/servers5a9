@@ -100,7 +100,7 @@ internal sealed partial class DungeonHandler
         // 重新取得共享门禁后准备仍只排队，不持全队门禁等待任何offer写出。
         using var publication = context.Sender.QueuePublication(() => context.Owner.IsCurrent && !context.Stop.IsCancellationRequested);
         _ = await PrepareFiendwarAsync(context, checked((uint)encounter.Dungeon), 2,
-            replyRejected: false, commandsHeld: true, expectedMembers: encounter.Members);
+            replyRejected: false, commandsHeld: true, expectedMembers: encounter.Members, expectedTarget: encounter.Target);
         if (context.Session.CurrentFiendwarKeyPreparation() is null) receipts[0].Transition.Pending.Cancel();
     }
 
@@ -112,8 +112,20 @@ internal sealed partial class DungeonHandler
         return PrepareFiendwarAsync(context, selection.DungeonIndex, selection.Parameter, verified);
     }
 
+    async Task<FiendwarEntryPreparation?> PrepareFiendwarResidentAsync(GameConnectionContext context, FiendwarResidentEncounter encounter)
+    {
+        if (fiendwarRaid?.CanResumeResidentEncounter(encounter) != true) return null;
+        FiendwarEntryPreparation? prepared = null;
+        // 自动路径仅准备原选择和密钥；释放全部命令门禁后才调用各连接的offer发布入口。
+        _ = await PrepareFiendwarAsync(context, checked((uint)encounter.Target.Dungeon), 2,
+            replyRejected: false, commandsHeld: true, expectedMembers: encounter.Members,
+            expectedTarget: encounter.Target, deferOffers: pending => prepared = pending);
+        return prepared;
+    }
+
     async Task<CommandResult> PrepareFiendwarAsync(GameConnectionContext context, uint dungeon, byte difficulty,
-        bool verified = true, bool replyRejected = true, bool commandsHeld = false, RaidParty? expectedMembers = null)
+        bool verified = true, bool replyRejected = true, bool commandsHeld = false, RaidParty? expectedMembers = null,
+        FiendwarDungeonTarget? expectedTarget = null, Action<FiendwarEntryPreparation>? deferOffers = null)
     {
         PartyDungeonNotice[] entered = [];
         bool waitingForKeys = false;
@@ -135,20 +147,24 @@ internal sealed partial class DungeonHandler
                     if (replay) entered = fiendwarRaid.Select(context.Session, (int)dungeon, party, out reason, replay: true);
                     else if (context.Session.CurrentFiendwarKeyPreparation() is { } previous)
                     {
-                        if (previous.Dungeon == dungeon)
+                        if (previous.Dungeon == dungeon && (expectedTarget is null ||
+                            context.Session.CurrentDungeonSelection?.Raid?.FiendwarTarget == expectedTarget))
                         {
                             waitingForKeys = true;
                             reason = null;
-                            await PublishFiendwarKeyOffersAsync(previous);
+                            if (deferOffers is not null) deferOffers(previous);
+                            else await PublishFiendwarKeyOffersAsync(previous);
                         }
                         else reason = "fiendwar-key-preparation-pending";
                     }
                     else
                     {
                         var selected = context.Session.HeldFiendwarKeySelection(dungeon);
+                        if (selected.Length != 0 && expectedTarget is not null &&
+                            context.Session.CurrentDungeonSelection?.Raid?.FiendwarTarget != expectedTarget) selected = [];
                         if (selected.Length == 0)
                         {
-                            selected = fiendwarRaid.Select(context.Session, (int)dungeon, party, out reason);
+                            selected = fiendwarRaid.Select(context.Session, (int)dungeon, party, out reason, expectedTarget: expectedTarget);
                             if (selected.Length != 0) selected = DfoServer.Game.Session.GameSession.HoldFiendwarKeySelections(selected);
                         }
                         if (selected.Length != 0 && partyDungeons.PrepareFiendwarKeys(context.Session, dungeon,
@@ -157,7 +173,8 @@ internal sealed partial class DungeonHandler
                             waitingForKeys = true;
                             reason = null;
                             // 只排出offer并释放本次命令，不等待同一reader将来的candidate/ready。
-                            await PublishFiendwarKeyOffersAsync(pending);
+                            if (deferOffers is not null) deferOffers(pending);
+                            else await PublishFiendwarKeyOffersAsync(pending);
                         }
                         else reason ??= context.Session.LastFormalDungeonRejection ?? "fiendwar-key-prepare-rejected";
                     }

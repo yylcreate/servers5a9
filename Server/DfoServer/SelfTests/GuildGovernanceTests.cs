@@ -272,6 +272,20 @@ internal static class GuildGovernanceTests
                 governanceService.DeleteBoard(actor, post2.Post.PostId).Success &&
                 governanceService.OpenBoard(actor, 0) is { TotalCount: 0 },
                 "普通会员仅能删除本人留言，会长与管理员可管理全部公会留言");
+
+            Reject<InvalidDataException>(() => repository.Delete(masterOwner, repository.LoadDeletionTarget(masterOwner, master.Slot)),
+                "公会仍有其他成员时直接删除会长抛出异常并保护成员关系");
+            var masterSession = new GameSession(repository, towns, masterOwner);
+            masterSession.MarkRosterPublished(masterSession.PrepareRoster());
+            var blockedDelete = masterSession.DeleteCharacterFromRoster(0, master.Name);
+            That(!blockedDelete.Accepted && blockedDelete.Reason == "guild-master-busy" &&
+                CharacterPackets.Deleted(blockedDelete).SequenceEqual<byte>([0, 123, 0]),
+                "公会仍有其他成员时选角删除会长返回 guild-master-busy 与静默拒绝回执，不抛异常");
+            command.CommandText = $"DELETE FROM guild_members WHERE guild_id=1 AND character_id<>{master.Id}";
+            command.ExecuteNonQuery();
+            That(!repository.LoadDeletionTarget(masterOwner, master.Slot).GuildMasterBusy &&
+                masterSession.DeleteCharacterFromRoster(0, master.Name).Accepted,
+                "仅剩会长一人且无仓库遗留物时允许删除会长并解散公会");
         }
         finally
         {

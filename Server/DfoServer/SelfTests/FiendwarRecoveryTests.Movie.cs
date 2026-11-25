@@ -113,6 +113,9 @@ internal static partial class FiendwarRecoveryTests
                         That(session.ReturnFromFiendwarBattlefield() is not null, "场景回归先沿原Session用例提交最终候战位置");
                     view = battle.View;
                     RaidMovieResponseTests.ReturnAsync(resources, actor, battle, clock).GetAwaiter().GetResult();
+                    That(session.ClaimRaidReward(eligibility.Offers[0].Kind, 3, repository, items.Items,
+                        items.GoldLimits, items.EpicPieces, clock.GetUtcNow(), out var notReady) is null &&
+                        notReady == "battle-claim-gate-rejected", "电影未完成的拒绝诊断来自实际领取门，不假称已提交");
                 }
                 That(battle.CompleteFiendwarMovie(actor, view), "真实659完成通知解除电影义务");
                 if (mode == "cards")
@@ -121,10 +124,11 @@ internal static partial class FiendwarRecoveryTests
                         battle.CanClaimRaidReward(actor, 0), "重复确认不再推进，有资格成员才能沿原660领取");
                     foreach (var offer in eligibility.Offers)
                     {
-                        var claimed = session.ClaimRaidReward(offer.Kind, 3, repository, items.Items, items.GoldLimits, items.EpicPieces, clock.GetUtcNow());
-                        That(claimed is { Prepared.Card: 3 } && claimed.Prepared.Grants.SequenceEqual(offer.Grants),
+                        var claimed = session.ClaimRaidReward(offer.Kind, 3, repository, items.Items, items.GoldLimits, items.EpicPieces, clock.GetUtcNow(), out var acceptedReason);
+                        That(acceptedReason is null && claimed is { Prepared.Card: 3 } && claimed.Prepared.Grants.SequenceEqual(offer.Grants),
                             "非零卡位只移动冻结原产物的展示位置，不重抽或替换奖励");
-                        That(session.ClaimRaidReward(offer.Kind, 2, repository, items.Items, items.GoldLimits, items.EpicPieces, clock.GetUtcNow()) is null,
+                        That(session.ClaimRaidReward(offer.Kind, 2, repository, items.Items, items.GoldLimits, items.EpicPieces, clock.GetUtcNow(), out var wrongCard) is null &&
+                            wrongCard == "replay-card-mismatch",
                             "同kind换卡重试不能另造权益");
                         That(session.ClaimRaidReward(offer.Kind, 3, repository, items.Items, items.GoldLimits, items.EpicPieces, clock.GetUtcNow()) is { Commit.Duplicate: true },
                             "原非零卡位重试只重放唯一已提交回执");

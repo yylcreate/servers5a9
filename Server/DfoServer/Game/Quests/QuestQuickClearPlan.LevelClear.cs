@@ -33,8 +33,13 @@ internal sealed partial class QuestQuickClearPlan
             var completed=QuestEligibility.Completed(expected);
             bool withTitles=action is QuestTicketDefinition.LevelAction or QuestTicketDefinition.AllAction;
             var scope=quests.All.Where(quest=>quest.MinimumLevel>=1 && quest.MinimumLevel<=limit && !completed.Contains(quest.Id) &&
-                MarkingGrade(quest,action) && quest.Definition is {AccountQuest:false} &&
-                !QuestAccountPolicy.SharedCompletion(quest) && QuestEligibility.CharacterRequirements(expected,quest,quests).Eligible).ToImmutableArray();
+                MarkingGrade(quest,action) &&
+                quest.Definition is { AccountQuest:false, Diagnostics.Length:0, IsEvent:false, HardcoreOnly:false, JobChange:0 } &&
+                !QuestAccountPolicy.SharedCompletion(quest) && !QuestEligibility.ClientJobChangePrompt(quest) &&
+                quest.RewardType is not ("[grow type]" or "[awakening type]") &&
+                !QuestCycle.Daily(quest) && !QuestCycle.Repeat(quest) &&
+                (!AchievementTitle(quest) || CanGrantAchievementTitle(quest,quests)) &&
+                QuestEligibility.CharacterRequirements(expected,quest,quests).Eligible).ToImmutableArray();
             ImmutableArray<int> general=!withTitles ? [] : titles?.Slots.Where(row=>row.Key.Category==0 && row.Value.Kind!=-1 && row.Value.QuestId>0)
                 .OrderBy(row=>row.Key.Index).Select(row=>row.Value.QuestId).Distinct()
                 .Where(id=>expected.TitleProgress.GetValueOrDefault(id)?.Remaining.Complete!=true).ToImmutableArray() ?? [];

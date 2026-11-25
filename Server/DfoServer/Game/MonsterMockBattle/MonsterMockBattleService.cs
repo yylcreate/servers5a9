@@ -48,6 +48,8 @@ internal sealed class MonsterMockBattleService(IMonsterMockBattleStore store, Mo
 
     public const int CoinItemId = 490013685;
     public const int RewardMaterialItemId = 490013686;
+    // 诺兰商店出售的使徒能量，与硬币、印章共用账号共通材料钱包。
+    public const int ApostleEnergyItemId = 490013951;
     public MockBattleAccount Read(AccountOwners.Lease owner, Character character)
     {
         var account = store.ReadMockBattle(owner) ?? MockBattleAccount.Create(Now, character.Name);

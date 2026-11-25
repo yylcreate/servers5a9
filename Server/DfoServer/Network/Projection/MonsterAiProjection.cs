@@ -22,20 +22,6 @@ internal static class MonsterAiProjection
         DungeonMap map = receipt.Snapshot.CurrentMap;
         uint serial = context.NextMonsterAiSerial();
         bool Current() => context.Session.CanPublishNativeScene(receipt) && canSend?.Invoke() != false;
-        var sourceBodies = receipt.SupportMembers.Where(member => member.Source is not null).Select(member =>
-        {
-            var source = member.Source!;
-            return AccountSupportPackets.Source(receipt, serial, member, source,
-                source.Attributes ?? throw new InvalidDataException("账号支援未冻结本人的CHR基础属性"),
-                source.AdventureLevel, source.CapturedAt, context.MarriageAppearance);
-        }).ToArray();
-        if (!context.Sender.TryPost(0, DungeonSupportPackets.Opcode, DungeonSupportPackets.Roster(receipt, serial),
-            "dungeon_support_roster", Current,
-            written: () => context.SupportPartyScene = new(receipt, serial)))
-            throw new IOException("支援名册入队失败");
-        foreach (byte[] source in sourceBodies)
-            if (!context.Sender.TryPost(0, DungeonSupportPackets.Opcode, source, "dungeon_support_source", Current))
-                throw new IOException("账号支援来源入队失败");
         byte[] body = MonsterAiPackets.Encode(serial, receipt.Entry.DungeonId, checked((uint)map.Id),
             receipt.MapSeed, map.Position, profile, receipt.HelperLanding);
         context.FiendwarCounterRoom = dynamicRoom ? new(serial, receipt) : null;

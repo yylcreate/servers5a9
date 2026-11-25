@@ -9,13 +9,17 @@ internal static partial class RaidCombatProjection
 {
     internal static bool Movie(GameConnectionContext context, RaidActor actor, AntonRaidBattle battle,
         AntonRaidBattleView view, Guid movieEvent, bool completed)
+        => Movie(context, actor, battle, view, movieEvent, completed, out _);
+
+    internal static bool Movie(GameConnectionContext context, RaidActor actor, AntonRaidBattle battle,
+        AntonRaidBattleView view, Guid movieEvent, bool completed, out RaidMovieConfirmation? confirmation)
     {
         var identity = RaidCombatDisplayIdentity.Capture(actor, view);
         bool Guard() => context.Session.CanPublishRaidMovie(actor, battle, view.Phase, movieEvent) && context.RaidDisplay == identity;
         // 最后一名无资格成员确认可同步进入等待；已接受的659仍需ACK，但不能投到新actor或新阶段。
         bool Acknowledge() => actor.IsCurrent && context.Session.CurrentRaidBattle(actor) == battle &&
             battle.View.Phase == view.Phase && context.RaidDisplay == identity;
-        var confirmation = context.Session.ConfirmRaidMovie(actor, battle, view, movieEvent, completed,
+        confirmation = context.Session.ConfirmRaidMovie(actor, battle, view, movieEvent, completed,
             () => context.RaidDisplay == identity,
             () => context.Sender.TryPost(1, (ushort)CmdPacketType.RAID_MOVIE_SKIP, [1], "raid_movie_ack", Acknowledge));
         if (confirmation is null) return true;
@@ -96,7 +100,7 @@ internal static partial class RaidCombatProjection
             context.Session.CopyPreyGuideWaiting() is { } duty && PreyGuideWindowCovers(context, duty))
         {
             var window = context.RaidMovieCards;
-            context.PreyGuideWaiting.Arm(duty, captured => ApplyPreyGuideWaitingAsync(context, town, captured, window));
+            context.PreyGuideWaiting.Arm(duty, (captured, token) => ApplyPreyGuideWaitingAsync(context, town, captured, window, token));
         }
     }
 
@@ -104,7 +108,7 @@ internal static partial class RaidCombatProjection
     {
         if (context.Session.CopyPreyGuideWaiting() is not { } duty || !PreyGuideWindowCovers(context, duty)) return;
         var window = context.RaidMovieCards;
-        context.PreyGuideWaiting.Schedule(duty, captured => ApplyPreyGuideWaitingAsync(context, town, captured, window));
+        context.PreyGuideWaiting.Schedule(duty, (captured, token) => ApplyPreyGuideWaitingAsync(context, town, captured, window, token));
     }
 
     static bool PreyGuideWindowCovers(GameConnectionContext context, GameSession.PreyGuideWaitingDuty duty)
@@ -121,23 +125,40 @@ internal static partial class RaidCombatProjection
         PreyGuideWindowCovers(context, duty);
 
     static async Task<GameSession.PreyGuideWaitingStatus> ApplyPreyGuideWaitingAsync(GameConnectionContext context, TownProjection town,
-        GameSession.PreyGuideWaitingDuty? retryOf, RaidCombatDisplayIdentity? window)
+        GameSession.PreyGuideWaitingDuty? retryOf, RaidCombatDisplayIdentity? window, CancellationToken retryStop = default)
     {
-        GameSession.PreyGuideWaitingAttempt attempt;
-        // 带了原义务就不能改走无绑定入口，否则会按当前状态新建或接管另一份。
-        if (retryOf is { } bound)
-            attempt = context.Session.ReturnPreyGuideCompletedWaiting(bound,
-                () => window is { } frozen && PreyGuideWindowMatches(context, bound, frozen));
-        else
-            attempt = context.Session.ReturnPreyGuideCompletedWaiting();
-        if (attempt.Status == GameSession.PreyGuideWaitingStatus.Faulted)
-            context.PreyGuideWaiting.Report(attempt.Detail ?? "prey guide waiting fault");
-        if (attempt.Status != GameSession.PreyGuideWaitingStatus.Moved || attempt.Receipt is not { } moved)
-            return attempt.Status;
-        await town.TravelAsync(context, moved);
-        if (moved.RaidBattleChange is not null)
-            context.Session.PublishRaidCombat(moved.RaidBattleChange);
-        return GameSession.PreyGuideWaitingStatus.Moved;
+        bool gated = retryOf is not null;
+        if (gated)
+        {
+            using var gateStop = CancellationTokenSource.CreateLinkedTokenSource(context.Stop, retryStop);
+            try { await context.CommandGate.WaitAsync(gateStop.Token); }
+            catch (OperationCanceledException) when (context.Stop.IsCancellationRequested || retryStop.IsCancellationRequested)
+            {
+                return GameSession.PreyGuideWaitingStatus.None;
+            }
+        }
+        try
+        {
+            GameSession.PreyGuideWaitingAttempt attempt;
+            // 带了原义务就不能改走无绑定入口，否则会按当前状态新建或接管另一份。
+            if (retryOf is { } bound)
+                attempt = context.Session.ReturnPreyGuideCompletedWaiting(bound,
+                    () => window is { } frozen && PreyGuideWindowMatches(context, bound, frozen));
+            else
+                attempt = context.Session.ReturnPreyGuideCompletedWaiting();
+            if (attempt.Status == GameSession.PreyGuideWaitingStatus.Faulted)
+                context.PreyGuideWaiting.Report(attempt.Detail ?? "prey guide waiting fault");
+            if (attempt.Status != GameSession.PreyGuideWaitingStatus.Moved || attempt.Receipt is not { } moved)
+                return attempt.Status;
+            await town.TravelAsync(context, moved);
+            if (moved.RaidBattleChange is not null)
+                context.Session.PublishRaidCombat(moved.RaidBattleChange);
+            return GameSession.PreyGuideWaitingStatus.Moved;
+        }
+        finally
+        {
+            if (gated) context.CommandGate.Release();
+        }
     }
 
     static bool PostLukeMovieCards(GameConnectionContext context, RaidActor actor, AntonRaidBattle battle,
@@ -196,7 +217,7 @@ internal static partial class RaidCombatProjection
 // 次数按不可变义务身份分开记。成功、取消、身份失效和旧任务收尾都不清掉别的义务的预算。
 // 同一份已经用尽的义务保持用尽，场景就绪或换角事件不能把它重置。连接上最多记住 16 份，
 // 先丢掉未用尽且不是当前槽位的旧身份；只有表满了才会丢掉一份已用尽的旧身份。
-internal sealed class PreyGuideWaitingRetry
+internal sealed class PreyGuideWaitingRetry : IAsyncDisposable
 {
     internal const int MaxAttempts = 5;
     internal const int MaxTrackedDuties = 16;
@@ -206,12 +227,13 @@ internal sealed class PreyGuideWaitingRetry
     CancellationToken stop;
     CancellationTokenSource? linked;
     Task pending = Task.CompletedTask;
-    Func<GameSession.PreyGuideWaitingDuty, Task<GameSession.PreyGuideWaitingStatus>>? work;
+    Func<GameSession.PreyGuideWaitingDuty, CancellationToken, Task<GameSession.PreyGuideWaitingStatus>>? work;
     GameSession.PreyGuideWaitingDuty? duty;
     int runId;
     bool running;
     bool again;
     bool armed;
+    bool disposed;
 
     internal Task Completion { get { lock (gate) return pending; } }
     internal int Attempts { get { lock (gate) return duty is { } current ? Count(current) : 0; } }
@@ -268,11 +290,14 @@ internal sealed class PreyGuideWaitingRetry
         catch (ObjectDisposedException) { }
     }
 
-    internal void Arm(GameSession.PreyGuideWaitingDuty captured, Func<GameSession.PreyGuideWaitingDuty, Task<GameSession.PreyGuideWaitingStatus>> attempt)
+    internal void Arm(GameSession.PreyGuideWaitingDuty captured, Func<GameSession.PreyGuideWaitingDuty, Task<GameSession.PreyGuideWaitingStatus>> attempt) =>
+        Arm(captured, (duty, _) => attempt(duty));
+
+    internal void Arm(GameSession.PreyGuideWaitingDuty captured, Func<GameSession.PreyGuideWaitingDuty, CancellationToken, Task<GameSession.PreyGuideWaitingStatus>> attempt)
     {
         lock (gate)
         {
-            if (Count(captured) >= MaxAttempts) return;
+            if (disposed || Count(captured) >= MaxAttempts) return;
             if (duty == captured && (running || armed)) return;
             duty = captured;
             work = attempt;
@@ -289,11 +314,14 @@ internal sealed class PreyGuideWaitingRetry
         }
     }
 
-    internal void Schedule(GameSession.PreyGuideWaitingDuty captured, Func<GameSession.PreyGuideWaitingDuty, Task<GameSession.PreyGuideWaitingStatus>> attempt)
+    internal void Schedule(GameSession.PreyGuideWaitingDuty captured, Func<GameSession.PreyGuideWaitingDuty, Task<GameSession.PreyGuideWaitingStatus>> attempt) =>
+        Schedule(captured, (duty, _) => attempt(duty));
+
+    internal void Schedule(GameSession.PreyGuideWaitingDuty captured, Func<GameSession.PreyGuideWaitingDuty, CancellationToken, Task<GameSession.PreyGuideWaitingStatus>> attempt)
     {
         lock (gate)
         {
-            if (Count(captured) >= MaxAttempts) return;
+            if (disposed || Count(captured) >= MaxAttempts) return;
             if (duty == captured && (running || again)) return;
             duty = captured;
             work = attempt;
@@ -304,15 +332,18 @@ internal sealed class PreyGuideWaitingRetry
 
     void StartLocked()
     {
-        if (running) return;
+        if (running || disposed) return;
         running = true;
         int id = ++runId;
-        linked?.Dispose();
-        linked = CancellationTokenSource.CreateLinkedTokenSource(stop);
-        pending = Drain(id);
+        var old = linked;
+        var next = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        linked = next;
+        CancellationToken token = next.Token;
+        old?.Dispose();
+        pending = Drain(id, next, token);
     }
 
-    async Task Drain(int id)
+    async Task Drain(int id, CancellationTokenSource myCts, CancellationToken token)
     {
         await Task.Yield();
         GameSession.PreyGuideWaitingDuty? runningSnapshot = null;
@@ -320,51 +351,83 @@ internal sealed class PreyGuideWaitingRetry
         {
             while (true)
             {
-                GameSession.PreyGuideWaitingDuty snapshot;
-                Func<GameSession.PreyGuideWaitingDuty, Task<GameSession.PreyGuideWaitingStatus>> attempt;
-                bool immediate;
-                int spentNow;
-                CancellationToken token;
+                GameSession.PreyGuideWaitingDuty snapshot = default!;
+                Func<GameSession.PreyGuideWaitingDuty, CancellationToken, Task<GameSession.PreyGuideWaitingStatus>> attempt = default!;
+                bool immediate = false;
+                int spentNow = 0;
+                CancellationTokenSource? toDispose = null;
+                bool stopEarly = false;
                 lock (gate)
                 {
-                    if (runId != id) return;
-                    token = linked?.Token ?? CancellationToken.None;
-                    if (work is null || duty is not { } current) { FinishLocked(id, null, GameSession.PreyGuideWaitingStatus.None); return; }
-                    snapshot = current;
-                    runningSnapshot = snapshot;
-                    attempt = work;
-                    immediate = again;
-                    again = false;
-                    spentNow = Count(snapshot);
-                    if (!immediate && !armed) { FinishLocked(id, snapshot, GameSession.PreyGuideWaitingStatus.None); return; }
-                    if (!immediate && token.IsCancellationRequested) { FinishLocked(id, snapshot, GameSession.PreyGuideWaitingStatus.None); return; }
+                    if (runId != id || disposed)
+                    {
+                        running = false;
+                        toDispose = ClearCtsIfOwnedLocked(myCts);
+                        stopEarly = true;
+                    }
+                    else if (work is null || duty is not { } current)
+                    {
+                        toDispose = FinishLocked(id, null, GameSession.PreyGuideWaitingStatus.None, myCts);
+                        stopEarly = true;
+                    }
+                    else
+                    {
+                        snapshot = current;
+                        runningSnapshot = snapshot;
+                        attempt = work;
+                        immediate = again;
+                        again = false;
+                        spentNow = Count(snapshot);
+                        if (!immediate && (!armed || token.IsCancellationRequested))
+                        {
+                            toDispose = FinishLocked(id, snapshot, GameSession.PreyGuideWaitingStatus.None, myCts);
+                            stopEarly = true;
+                        }
+                    }
                 }
+                if (stopEarly) { toDispose?.Dispose(); return; }
                 if (!immediate)
                 {
                     // 同步的那一次已经计入这份义务的次数，退避从 25ms 起，对应 25/50/100/200。
                     try { await Task.Delay(DelaysMs[Math.Clamp(spentNow - 1, 0, DelaysMs.Length - 1)], token).ConfigureAwait(false); }
-                    catch (OperationCanceledException) { lock (gate) FinishLocked(id, snapshot, GameSession.PreyGuideWaitingStatus.None); return; }
+                    catch (OperationCanceledException)
+                    {
+                        CancellationTokenSource? canceledCts;
+                        lock (gate) canceledCts = FinishLocked(id, snapshot, GameSession.PreyGuideWaitingStatus.None, myCts);
+                        canceledCts?.Dispose();
+                        return;
+                    }
                 }
                 var wait = BeforeAttempt?.Invoke();
                 if (wait is not null) await wait.ConfigureAwait(false);
-                var status = await attempt(snapshot).ConfigureAwait(false);
+                var status = await attempt(snapshot, token).ConfigureAwait(false);
                 if (status != GameSession.PreyGuideWaitingStatus.Retryable)
                 {
-                    lock (gate) FinishLocked(id, snapshot, status);
+                    CancellationTokenSource? doneCts;
+                    lock (gate) doneCts = FinishLocked(id, snapshot, status, myCts);
+                    doneCts?.Dispose();
                     return;
                 }
                 bool stopLoop;
                 bool ranOut;
                 int seen;
+                CancellationTokenSource? stopCts = null;
                 lock (gate)
                 {
-                    if (runId != id) return;
+                    if (runId != id || disposed)
+                    {
+                        running = false;
+                        stopCts = ClearCtsIfOwnedLocked(myCts);
+                        stopCts?.Dispose();
+                        return;
+                    }
                     seen = Spend(snapshot);
                     ranOut = seen >= MaxAttempts;
                     stopLoop = ranOut || duty != snapshot;
-                    if (stopLoop) FinishLocked(id, snapshot, status);
+                    if (stopLoop) stopCts = FinishLocked(id, snapshot, status, myCts);
                 }
                 if (!stopLoop) continue;
+                stopCts?.Dispose();
                 if (ranOut && seen > 0) Report("exhausted attempts=" + seen);
                 return;
             }
@@ -372,19 +435,28 @@ internal sealed class PreyGuideWaitingRetry
         catch (Exception error)
         {
             Report(error.GetType().Name + ": " + error.Message);
-            lock (gate) FinishLocked(id, runningSnapshot, GameSession.PreyGuideWaitingStatus.Faulted);
+            CancellationTokenSource? faultCts;
+            lock (gate) faultCts = FinishLocked(id, runningSnapshot, GameSession.PreyGuideWaitingStatus.Faulted, myCts);
+            faultCts?.Dispose();
         }
     }
 
-    void FinishLocked(int id, GameSession.PreyGuideWaitingDuty? snapshot, GameSession.PreyGuideWaitingStatus status)
+    CancellationTokenSource? ClearCtsIfOwnedLocked(CancellationTokenSource myCts)
     {
-        if (runId != id) return;
+        if (!ReferenceEquals(linked, myCts)) return null;
+        linked = null;
+        return myCts;
+    }
+
+    CancellationTokenSource? FinishLocked(int id, GameSession.PreyGuideWaitingDuty? snapshot, GameSession.PreyGuideWaitingStatus status, CancellationTokenSource myCts)
+    {
+        if (runId != id) return ClearCtsIfOwnedLocked(myCts);
         running = false;
-        // 槽位已经换成另一份义务时，只收掉这次快照，不能清新义务，也不能动它的次数。
-        if (snapshot is not null && duty is not null && duty != snapshot)
+        // 槽位已经换成另一份义务时，只收掉这次快照，不能清掉新义务，也不能动它的次数。
+        if (!disposed && snapshot is not null && duty is not null && duty != snapshot)
         {
             StartLocked();
-            return;
+            return null;
         }
         armed = false;
         again = false;
@@ -392,5 +464,29 @@ internal sealed class PreyGuideWaitingRetry
             status is GameSession.PreyGuideWaitingStatus.Moved or GameSession.PreyGuideWaitingStatus.None
                 or GameSession.PreyGuideWaitingStatus.Faulted)
             duty = null;
+        return ClearCtsIfOwnedLocked(myCts);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        CancellationTokenSource? source;
+        Task task;
+        lock (gate)
+        {
+            disposed = true;
+            armed = false;
+            again = false;
+            duty = null;
+            source = linked;
+            linked = null;
+            task = pending;
+        }
+        if (source is not null)
+        {
+            try { await source.CancelAsync(); }
+            catch (ObjectDisposedException) { }
+        }
+        try { await task; }
+        finally { source?.Dispose(); }
     }
 }

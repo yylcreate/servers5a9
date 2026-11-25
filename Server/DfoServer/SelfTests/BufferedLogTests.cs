@@ -2,6 +2,7 @@ using static DfoServer.Testing.TestCheck;
 using System.Text;
 using System.Text.Json;
 using DfoServer.Infrastructure;
+using DfoServer.Persistence;
 using DfoServer.Testing;
 
 namespace DfoServer;
@@ -120,6 +121,48 @@ internal static class BufferedLogTests
                 using var json = JsonDocument.Parse(line);
                 var detail = json.RootElement.GetProperty("Detail");
                 TestCheck.That(keys.Add((detail.GetProperty("worker").GetInt32(), detail.GetProperty("i").GetInt32())), "concurrent JSON records are complete and unique");
+            }
+            string brokenLogRoot = Path.Combine(root, "broken-file");
+            Directory.CreateDirectory(Path.Combine(brokenLogRoot, "server.jsonl"));
+            using var errWriter = new StringWriter();
+            using (var brokenLog = new ServerLog(brokenLogRoot, failureOutput: errWriter))
+            {
+                brokenLog.Write("first_fail", new { Ok = false });
+                brokenLog.Write("second_ignored", new { Ok = false });
+                brokenLog.Flush();
+            }
+            TestCheck.That(errWriter.ToString().Contains("File log disabled:", StringComparison.Ordinal), "ServerLog handles file failure without throwing");
+
+            string dbPath = Path.Combine(root, "gate.db");
+            var gameDb = new SqliteGameDatabase(dbPath);
+            var priorSink = SqliteDbDiagnostics.Sink;
+            int sinkThrows = 0;
+            try
+            {
+                SqliteDbDiagnostics.Sink = (_, _) => { Interlocked.Increment(ref sinkThrows); throw new IOException("synthetic log failure"); };
+                using var barrier = new ManualResetEventSlim(false);
+                var holder = Task.Run(() =>
+                {
+                    using var db1 = gameDb.Open();
+                    using var write1 = db1.BeginWrite("test_gate_hold");
+                    using var tx1 = write1.Transaction;
+                    barrier.Set();
+                    Thread.Sleep(1100);
+                });
+                barrier.Wait();
+                using (var db2 = gameDb.Open())
+                using (var write2 = db2.BeginWrite("test_gate_wait_throw"))
+                using (var tx2 = write2.Transaction)
+                {
+                    tx2.Commit();
+                }
+                await holder;
+                TestCheck.That(Volatile.Read(ref sinkThrows) > 0 && SqliteWriteGate.ActiveWriters == 0,
+                    "SqliteWriteGate survives diagnostic sink failures without leaking gate");
+            }
+            finally
+            {
+                SqliteDbDiagnostics.Sink = priorSink;
             }
         }
         finally { if (Directory.Exists(root)) TestFiles.DeleteDirectory(root, true); }

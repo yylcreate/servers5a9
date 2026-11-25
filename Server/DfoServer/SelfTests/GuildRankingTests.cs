@@ -161,13 +161,13 @@ internal static class GuildRankingTests
             Sql("DELETE FROM guild_contribution_events WHERE event_id LIKE 'rank-raid%'; DELETE FROM character_raid_reward_receipts WHERE instance_id='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'");
             Sql($"""
                 INSERT INTO guild_benefits VALUES(1,1,10,{now+1}),(1,3,167,{now}),(1,5,169,0),(1,7,0,0);
-                INSERT INTO guild_cargo_state(guild_id,capacity) VALUES(1,16);
+                INSERT INTO guild_cargo_state(guild_id,capacity) VALUES(1,56);
                 INSERT INTO guild_economy(guild_id,member_limit) VALUES(1,500);
                 """);
-            That(service.Summary(actor)!.Current.Factors.Contents == 40,
-                "福利仅统计有效临时增益、永久福利和已购买扩容，不统计刚到期及耗尽次数");
-            clock.Unix++;
             That(service.Summary(actor)!.Current.Factors.Contents == 30,
+                "福利仅统计有效临时增益、永久福利和已购买成员扩容，统一开放的56格仓库不计福利，不统计刚到期及耗尽次数");
+            clock.Unix++;
+            That(service.Summary(actor)!.Current.Factors.Contents == 20,
                 "福利到期即时退出排行计分，不改写购买事实或依赖维护轮询");
             clock.Unix--;
             var old = current with { Factors = current.Factors with { Contribution = 77 }, Rank = 3 };

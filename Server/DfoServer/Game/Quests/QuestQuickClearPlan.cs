@@ -191,6 +191,21 @@ internal sealed partial class QuestQuickClearPlan
         ? ScopeQuestIds.ToHashSet() : RemovalScope(Expected,ScopeQuestIds.ToHashSet(),quests);
 
     internal static bool AchievementTitle(StoryQuest quest) => quest.Grade == "[achievement]" && quest.RewardType == "[title]";
+
+    internal static bool CanGrantAchievementTitle(StoryQuest quest, QuestCatalog quests)
+    {
+        try
+        {
+            QuestCoverage.RequireOrdinaryDeclarations(quest);
+            if (!QuestCoverage.HasRequiredReferences(quest, quests) || QuestAccountPolicy.SharedCompletion(quest) ||
+                quest.Definition is not { AccountQuest:false, JobChange:0, SelectRewards.Length:0 } || QuestCycle.Daily(quest) ||
+                QuestCycle.Repeat(quest) || quest.Condition=="[question]" || quest.Definition.Has("casecade clear")) return false;
+            _=QuestFixedRewardDefinition.Parse(quest, allowGold:true);
+            return true;
+        }
+        catch (Exception error) when (error is InvalidDataException or NotSupportedException or OverflowException)
+        { return false; }
+    }
     // 清理范围与完成/奖励范围分开：合法父链已结束的活动子槽不能继续弹出，也不能借修复补领奖。
     internal static HashSet<int> RemovalScope(Character expected,IReadOnlySet<int> scope,QuestCatalog? quests)
     {
@@ -414,17 +429,7 @@ internal sealed partial class QuestQuickClearPlan
                 progressed=false;
                 foreach (var quest in candidates)
                 {
-                    if (completed.Contains(quest.Id)) continue;
-                    try
-                    {
-                        QuestCoverage.RequireOrdinaryDeclarations(quest);
-                        if (!QuestCoverage.HasRequiredReferences(quest,quests) || QuestAccountPolicy.SharedCompletion(quest) ||
-                            quest.Definition is not { AccountQuest:false,JobChange:0,SelectRewards.Length:0 } || QuestCycle.Daily(quest) ||
-                            QuestCycle.Repeat(quest) || quest.Condition=="[question]" || quest.Definition.Has("casecade clear")) continue;
-                        _=QuestFixedRewardDefinition.Parse(quest,allowGold:true);
-                    }
-                    catch (Exception error) when (error is InvalidDataException or NotSupportedException or OverflowException)
-                    { continue; }
+                    if (completed.Contains(quest.Id) || !CanGrantAchievementTitle(quest,quests)) continue;
                     if (snapshotCount!=scope.Count)
                     {
                         completedSnapshot=expected.CompletedQuests.Concat(scope.Select(row=>row.Id)).ToArray();
@@ -678,7 +683,7 @@ internal sealed partial class QuestQuickClearPlan
     static bool SkipAreaDecoration(QuestField field) => field.Children.IsEmpty && field.Name switch
     {
         "mail time" => field.Values is [{ Type:0,Text:null,Value:>=0 }],
-        "mail title" or "mail contents" => field.Values is [{ Type:6,Text:not null }],
+        "mail title" or "mail contents" => field.Values is [{ Type:6 or 8,Text:not null }],
         "npc visivility not revert" or "episode town use" => field.Values.IsEmpty,
         "synchronization account quest" => field.Values is [{ Type:0,Text:null,Value:0 or 1 }],
         "first exposed by npc" => field.Values is [{ Type:0,Text:null,Value:0 or 1 }],

@@ -247,9 +247,10 @@ internal static partial class Strongway2019RewardTests
         That(upgraded.CommitStrongway2019Reward(fixture.Owner, plan) is { Duplicate: true, MailId: 7 } &&
             JsonSerializer.Serialize(upgraded.LoadCharacter(fixture.Owner, fixture.First.Slot)) == assets,
             "重开与历史奖励重放均不再次入包");
-        fixture.Sql("PRAGMA user_version=216");
+        int futureVersion = SqliteMigrations.CurrentVersion + 1;
+        fixture.Sql($"PRAGMA user_version={futureVersion}");
         Reject<InvalidDataException>(() => new CharacterRepository(fixture.Path), "拒绝未来版本，不反向改库");
-        That(fixture.Scalar("PRAGMA user_version") is 216L, "未来版本拒绝保留原版本");
+        That(fixture.Scalar("PRAGMA user_version") is long preservedVersion && preservedVersion == futureVersion, "未来版本拒绝保留原版本");
     }
 
     sealed class Fixture : IDisposable

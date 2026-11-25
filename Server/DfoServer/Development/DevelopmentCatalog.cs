@@ -18,6 +18,9 @@ internal sealed partial class DevelopmentCatalog(PvfArchive pvf, ItemResources r
     public DfoServer.Game.Characters.CharacterStatComputer? Stats { get; init; }
     // 等级经验表（exp-table / 按经验换算等级）；未装配时 exp-table 明确拒绝。
     public DfoServer.GameWorld.Characters.CharacterGrowthCatalog? Growth { get; init; }
+    readonly Lazy<DfoServer.GameWorld.Characters.FatigueBatteryCatalog> battery = new(() =>
+        DfoServer.GameWorld.Characters.FatigueBatteryCatalog.Load(pvf), LazyThreadSafetyMode.ExecutionAndPublication);
+    public DfoServer.GameWorld.Characters.FatigueBatteryCatalog FatigueBattery => Growth?.FatigueBattery ?? battery.Value;
 
     public DfoServer.GameWorld.Characters.SkillLearningCatalog? Learning { get; init; }
 

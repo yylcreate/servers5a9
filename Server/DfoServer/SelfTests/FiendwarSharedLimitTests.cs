@@ -131,6 +131,7 @@ internal static class FiendwarSharedLimitTests
 
     sealed class Fixture : IDisposable
     {
+        readonly Dictionary<Guid, List<RaidClearAnnouncement>> clearAnnouncements = [];
         readonly TcpTestResources resources;
         readonly string path;
         readonly AccountOwners owners = new();
@@ -222,6 +223,10 @@ internal static class FiendwarSharedLimitTests
             var committed = Repository.CommitRaidStart(RaidKind.Fiendwar, plan.Definition, battle.Instance, plan.Rows);
             actor.Session.InstallRaidStart(plan.Rows[0], committed[0]);
             That(battle.JoinStart(actor), "真实原实例成员加入结算合同Battle");
+            var notices = new List<RaidClearAnnouncement>();
+            clearAnnouncements.Add(battle.Instance, notices);
+            battle.ConfigureClearAnnouncement(new(1, 2, "Limits", "Limits"u8.ToArray(), actor.Channel,
+                actor.Character, [new(actor, 0)], guide ? 1 : 8, 1) { Guide = guide }, notices.Add);
             That(Scalar("SELECT count(*) FROM character_raid_runs WHERE instance_id='" + battle.Instance.ToString("N") + "' AND raid_type=2 AND state=0") == 1,
                 "开战费用与原type2入场身份同事务落盘");
             return battle;
@@ -232,12 +237,20 @@ internal static class FiendwarSharedLimitTests
             var actor = sessions.Select(session => session.CaptureRaidActor(registry)).Single(row => row is not null &&
                 battle.RewardPolicy(row, 0) is not null)!;
             var candidate = CaptureSettledContract(battle, actor);
+            battle.PublishClearAnnouncement();
+            That(clearAnnouncements[battle.Instance].Count == 0, "漩涡终局SQL确认前不公告");
             var committed = Repository.CommitLukePhase(candidate);
             string frozen = JsonSerializer.Serialize(committed);
             That(JsonSerializer.Serialize(Repository.CommitLukePhase(candidate)) == frozen,
                 "真实阶段提交重放保持同event、anchor、周与奖励，不重复消耗共享次数");
             That(battle.AcceptLukeSettlement(candidate, committed) is not null,
                 "SQL资格回执经原Battle屏障安装，不直接改存储终态");
+            battle.PublishClearAnnouncement();
+            battle.AcceptLukeSettlement(candidate, committed);
+            battle.PublishClearAnnouncement();
+            That(clearAnnouncements[battle.Instance] is [{ Kind: RaidKind.Fiendwar }] &&
+                clearAnnouncements[battle.Instance][0].Event == candidate.Event,
+                "漩涡真实持久终局重放只领取一次原Event公告，资格耗尽不否认实际胜利");
             return committed.Members.Single();
         }
 

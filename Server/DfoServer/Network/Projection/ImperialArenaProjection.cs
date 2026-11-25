@@ -52,6 +52,8 @@ internal sealed class ImperialArenaProjection(IImperialArenaStore store, IImperi
         // 逐轮奖励窗不锁存副本通关；仅已提交的最后一轮发31，专用场景不会据此请求普通翻牌。
         if (commit.Plan.Round == commit.Plan.Admission.Route.Opponents(commit.Plan.Admission.Mode).Length)
         {
+            if (guard() && context.Session.CurrentFormalDungeonScene() is { } scene)
+                DungeonClearAnnouncementProjection.Personal(context, scene, "帝国竞技场");
             await context.Notify(NotiPacketType.ENABLE_CLEAR_DUNGEON, [], "imperial_arena_clear_enabled", guard);
             await context.Notify(NotiPacketType.TAG_TOURNAMENT_RANKING_RESULT,
                 ImperialArenaPackets.Result(commit.Plan.ElapsedMilliseconds), "imperial_arena_result", guard);

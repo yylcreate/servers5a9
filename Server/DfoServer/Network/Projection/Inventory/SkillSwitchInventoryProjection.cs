@@ -45,7 +45,7 @@ internal static class SkillSwitchInventoryProjection
     public static async Task RefreshInventoryAsync(
         GameConnectionContext context,
         InventoryCommitReceipt receipt,
-        InventorySnapshot previousInventory)
+        InventoryPlan plan)
     {
         SkillSwitchInventoryState previous = receipt.PreviousSkillSwitchInventory;
         SkillSwitchInventoryState current = receipt.Character.SkillSwitchInventory;
@@ -59,12 +59,16 @@ internal static class SkillSwitchInventoryProjection
                 CanSend);
             return;
         }
-        byte[] parts = ChangedParts(previous, previousInventory, current, receipt.Character.Inventory);
+        if (previous.Same(current) &&
+            !current.TouchesAnyBinding(plan.ChangedSlots, plan.BeforeIndex, receipt.Index))
+            return;
+        var located = current.Locate(receipt.Character.Inventory);
+        byte[] parts = ChangedParts(previous, plan.Before, current, located);
         if (parts.Length == 0)
             return;
         await context.Notify(
             NotiPacketType.SKILL_SWITCH_INVENTORY,
-            SkillSwitchInventoryPackets.Delta(current, receipt.Character.Inventory, parts),
+            SkillSwitchInventoryPackets.Delta(located, parts),
             "skill_switch_inventory_inventory_delta",
             CanSend);
     }
@@ -103,11 +107,12 @@ internal static class SkillSwitchInventoryProjection
                 canSend);
             return;
         }
-        byte[] parts = ChangedParts(previous, previousInventory, state, current.Inventory);
+        var located = state.Locate(current.Inventory);
+        byte[] parts = ChangedParts(previous, previousInventory, state, located);
         if (parts.Length != 0)
             await context.Notify(
                 NotiPacketType.SKILL_SWITCH_INVENTORY,
-                SkillSwitchInventoryPackets.Delta(state, current.Inventory, parts),
+                SkillSwitchInventoryPackets.Delta(located, parts),
                 action + "_delta",
                 canSend);
     }
@@ -116,10 +121,12 @@ internal static class SkillSwitchInventoryProjection
         SkillSwitchInventoryState previous,
         InventorySnapshot previousInventory,
         SkillSwitchInventoryState current,
-        InventorySnapshot currentInventory)
+        IEnumerable<LocatedSkillSwitchItem> located)
     {
-        var previousLocated = Locations(previous, previousInventory);
-        var currentLocated = Locations(current, currentInventory);
+        if (previous.Items.IsEmpty && current.Items.IsEmpty)
+            return [];
+        var previousLocated = Locations(previous, previous.Locate(previousInventory));
+        var currentLocated = Locations(current, located);
         return previous.Items.Select(item => item.EquipmentPart)
             .Concat(current.Items.Select(item => item.EquipmentPart))
             .Distinct()
@@ -133,10 +140,9 @@ internal static class SkillSwitchInventoryProjection
 
     static Dictionary<byte, ProjectedBinding> Locations(
         SkillSwitchInventoryState state,
-        InventorySnapshot inventory)
+        IEnumerable<LocatedSkillSwitchItem> items)
     {
-        var located = state.Locate(inventory)
-            .ToDictionary(
+        var located = items.ToDictionary(
                 item => item.Binding.EquipmentPart,
                 item => (List: item.ListType, item.Slot));
         return state.Items.ToDictionary(

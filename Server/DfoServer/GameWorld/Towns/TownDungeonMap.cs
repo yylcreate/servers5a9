@@ -3,6 +3,7 @@ using PvfLib;
 
 namespace DfoServer.GameWorld.Towns;
 
+internal readonly record struct InfernoFreePassCost(int ItemId, int Count);
 internal sealed record TownDungeonOption(int DungeonId, int QuestId, bool InProgress);
 internal sealed record TownDungeonMap(int Id, string Path, ImmutableArray<TownDungeonOption> Options, string? Error = null)
 {
@@ -16,12 +17,15 @@ internal sealed record TownDungeonMap(int Id, string Path, ImmutableArray<TownDu
     // 实验性：区域 [item condition] 列表 = 深渊派对入场消耗的物品候选（哈林为 3330 深渊派对邀请函；依据参考项目 TryAddHellTicketAlternatives，
     // 每个候选各自成为一个"可替代"的消耗方案，数量见 DungeonHellPartyRoom.RequiredItemCount/等级公式）。<=0 的值（如传奇深渊的 -1）视为无。
     public ImmutableArray<int> HellItemConditions { get; init; } = [];
+    // 世界地图 [inferno freepass item] 成对声明的时空裂缝专用通行证 (道具ID, 数量)。
+    public ImmutableArray<InfernoFreePassCost> InfernoFreePasses { get; init; } = [];
     // 形状不符一律当作"无深渊"，不抛错，不影响既有选图解析。
     static TownDungeonMap WithHell(TownDungeonMap map, IReadOnlyList<PvfToken> tokens, int at, Func<int,string> resolve)
     {
         bool hell = false;
         var quests = ImmutableArray.CreateBuilder<int>();
         var tickets = ImmutableArray.CreateBuilder<int>();
+        var infernoPasses = ImmutableArray.CreateBuilder<InfernoFreePassCost>();
         bool legend = false;
         var legendQuests = ImmutableArray.CreateBuilder<int>();
         for (; at < tokens.Count; at++)
@@ -35,10 +39,15 @@ internal sealed record TownDungeonMap(int Id, string Path, ImmutableArray<TownDu
             else if (tag == "[hell dungeon legend]" && at + 1 < tokens.Count && tokens[at + 1] is { Type: 0, Value: 1 }) legend = true;
             else if (tag == "[hell legend quest]")
                 for (int i = at + 1; i < tokens.Count && tokens[i].Type == 0; i++) legendQuests.Add(tokens[i].Value);
+            else if (tag == "[inferno freepass item]")
+            {
+                for (int i = at + 1; i + 1 < tokens.Count && tokens[i].Type == 0 && tokens[i + 1].Type == 0; i += 2)
+                    if (tokens[i].Value > 0 && tokens[i + 1].Value > 0) infernoPasses.Add(new(tokens[i].Value, tokens[i + 1].Value));
+            }
             else if (tag == "[item condition]")
                 for (int i = at + 1; i < tokens.Count && tokens[i].Type == 0; i++) if (tokens[i].Value > 0) tickets.Add(tokens[i].Value);
         }
-        return map with { HellDungeon = hell, HellQuests = quests.ToImmutable(), HellItemConditions = tickets.ToImmutable(), HellLegendDungeon = legend, HellLegendQuests = legendQuests.ToImmutable() };
+        return map with { HellDungeon = hell, HellQuests = quests.ToImmutable(), HellItemConditions = tickets.ToImmutable(), HellLegendDungeon = legend, HellLegendQuests = legendQuests.ToImmutable(), InfernoFreePasses = infernoPasses.ToImmutable() };
     }
     // 主选择地图与level acc等extra map分别定义；这里只接普通主选择入口。
     internal static TownDungeonMap Read(int id, string path, IReadOnlyList<PvfToken> tokens, Func<int,string> resolve)

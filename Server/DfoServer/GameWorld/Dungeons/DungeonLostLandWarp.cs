@@ -7,6 +7,7 @@ internal sealed record DungeonLostLandWarp(int ObjectOrdinal, int ObjectId, stri
 {
     // MOVE MAP的第五个原值不解释为wire kind；本地动作链只提供导航来源，不签发战斗事实。
     public int MoveParameter { get; init; }
+    public int? RequiredDeadMonsterId { get; init; }
     public IReadOnlyList<string> SourceChain { get; init; } = [];
 }
 

@@ -76,6 +76,7 @@ internal sealed partial class CharacterRepository : IWeeklyAttendanceStore
             RequireWeeklyAttendanceEnabled(db, tx, now);
             if (ReadWeeklyAttendanceSeason(db, tx) != season) throw new InvalidOperationException("周签到赛季已变化");
             var state = ReadWeeklyAttendanceState(db, tx, owner.Account, season, catalog);
+            bool signed = claim && state.Snapshot(catalog, season.Week(now)).CanSign;
             var rewards = state.Claim(catalog, season, now, claim, bonus);
             if (rewards.IsEmpty) return new(state.Snapshot(catalog, season.Week(now)), []);
             if (rewards.Length != attachments.Count) throw new WeeklyAttendanceRejectedException("周签到领奖计划已变化");
@@ -88,7 +89,7 @@ internal sealed partial class CharacterRepository : IWeeklyAttendanceStore
             var mails = ImmutableArray.CreateBuilder<uint>();
             foreach (var (reward, index) in rewards.Select((reward, index) => (reward, index)))
             {
-                string key = $"weekly2208:{season.StartsAt}:{expected.Id}:{(bonus ? "bonus" : "sign")}:{reward.Threshold}";
+                string key = $"weekly2208:{season.StartsAt}:{expected.Id}:{(signed && index == 0 ? "sign" : "bonus")}:{reward.Threshold}";
                 var delivery = new MailboxDelivery(key,
                     new(expected.Id, owner.Account, expected.Name, expected.Job, expected.GrowType, expected.Level),
                     "每周签到奖励", "推荐地下城签到奖励已发放，请查收附件。", 0, attachments[index], now.ToUnixTimeSeconds());

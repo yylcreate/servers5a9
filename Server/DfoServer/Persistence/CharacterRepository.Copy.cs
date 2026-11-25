@@ -63,7 +63,7 @@ internal sealed partial class CharacterRepository : ICharacterCopyStore
             ShopPurchases = before.ShopPurchases
         };
         allocating.Validate(allocating: true);
-        var allocated = WriteInventory(db, tx, owner, id, new(before, allocating, "gm_character_copy"), allocating);
+        var allocated = WriteInventory(db, tx, owner, id, new(before, allocating, "gm_character_copy"), allocating, recordEpicAcquisitions: false);
         var uidMap = privateItems.ToDictionary(item => item.Uid, item => allocated.Find(item.Position)!.Uid);
         long Remap(long uid) => uid == 0 ? 0 : uidMap.GetValueOrDefault(uid);
         var presets = source.Inventory.AvatarPresets with

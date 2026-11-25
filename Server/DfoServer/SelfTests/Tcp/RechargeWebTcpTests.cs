@@ -81,6 +81,10 @@ internal static class RechargeWebTcpTests
             That(Enumerable.Range(0, premium[0]).Any(i => premium[1 + i * 9] == 56 &&
                 System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(premium.AsSpan(2 + i * 9)) > 0),
                 "复用当前主线契约通知刷新黑钻，不把合法1760当成旧版多余包丢弃");
+            var banner = peer.Expect(0, 66).Body;
+            That(banner.Length == 11 && U16(banner, 0) == 2 && banner[2] == 56 &&
+                System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(banner.AsSpan(3)) > 0,
+                "黑钻资格变更在1760后发送56的66横幅刷新通知");
             foreach (byte kind in new byte[] { 0, 1 })
                 That(peer.Expect(0, 2).Body[0] == kind, "黑钻刷新沿当前Actor到Player包序，不用旧版窗口刷新替代");
             await Post("status", new { ticket = ticket.Token, ticketKey = ticket.Key }, 409);

@@ -47,7 +47,9 @@ internal static class ItemListProtocolWriter
         {
             // 02973D10 仅将 0xFFEF 识别为多色孔；模板与既有存档的掩码239不能原样下发。
             writer.Write(socket.Type == 239 ? (ushort)0xFFEF : socket.Type);
-            writer.Write(socket.EmblemId);
+            // 0384C660@0384C776 仅在 emblemId==0 时绘制灰字「暂未镶嵌徽章」(0xFF8C8C8C, dstr 0xA447)，
+            // 发 -1 会跳过绘制；属性/图标/卸徽章消费者(0297C89C 等)均以 <=0 判空，故线上统一投影为 0。
+            writer.Write(socket.EmblemId <= 0 ? 0 : socket.EmblemId);
         }
     }
 

@@ -172,9 +172,12 @@ internal sealed class DungeonSelectionHandler(TownProjection projection, ServerL
             if (entry.DungeonIndex == 0)
             {
                 // 这里只打开原生团本选图；图号、路线及成员资格在16经领域服务一起确认。
-                var opened = !context.BlocksTownActions ? lukeRaid?.OpenSelection(context.Session, selectedParty) ?? [] : [];
+                var (opened, rejection) = context.BlocksTownActions
+                    ? ([], "luke-town-actions-blocked") : lukeRaid?.OpenSelection(context.Session, selectedParty) ?? ([], "luke-service-unavailable");
+                var position = context.Session.Selected?.Position;
                 log.Write("dungeon_entry", new { Connection = context.Id, Accepted = opened.Length > 0, Party = true,
-                    RaidType = 1, Dungeon = 0, Reason = "luke-selection-open" });
+                    RaidType = 1, Dungeon = 0, Reason = "luke-selection-open", RejectReason = rejection,
+                    Phase = context.Session.Phase.ToString(), Town = position?.Town, Area = position?.Area });
                 if (opened.Length == 0)
                     await context.Reply(CmdPacketType.ENTER_SELECT_DUNGEON, DungeonPackets.SelectionUnavailable(), "luke_selection_rejected");
                 else await PartyDungeonProjection.PublishAsync(opened);

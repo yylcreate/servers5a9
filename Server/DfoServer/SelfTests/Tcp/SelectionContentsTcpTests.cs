@@ -69,6 +69,15 @@ internal static class SelectionContentsTcpTests
                 "704完整44字节；失败重试不重复占角色基础额度，塔楼层取当前进度减一供原生加一");
             That(body.AsSpan(36,4).SequenceEqual(new byte[] {7,1,0,1}) && body[42]==1 && body[43]==2,
                 "原生尾部字段依次为泰波尔斯、普通超时空、眩惑、希望、魔界大战、公会的实际次数，日耗尽仍保留周剩余");
+            int dazzleWeek = DfoServer.Game.Dungeons.DazzlementTowerAdmission.At(clock.Now).Week;
+            string emptySlotsJson = System.Text.Json.JsonSerializer.Serialize(DfoServer.Game.Dungeons.DazzlementTowerProgress.EmptySlots);
+            fixture.Sql("""
+                INSERT INTO character_dazzlement_tower_progress(
+                  character_id,account,week,cleared_floors,basic_reward_count,basic_reward_claimed,slots_json,stash_json)
+                  VALUES($p0,'selcounts',$p1,4,1,0,$p2,'[]')
+                """, first, dazzleWeek, emptySlotsJson);
+            peer.Send(704, [0]); ExpectTowers(peer, fixture, resources, "selcounts"); body = peer.Expect(1, 704).Body;
+            That(body[38] == 4, "704悬停眩惑之塔读取当前周实际已通关层数4");
             fixture.Sql("INSERT INTO account_adventure_weekly_config(account,slots) VALUES('selcounts',$p0)", new byte[] { 8, 0, 1, 3, 4 });
             peer.Send(704,[1]); ExpectTowers(peer, fixture, resources, "selcounts"); body = peer.Expect(1,704).Body;
             That(body[1] == 1 && U32(body,3) == 0 && U32(body,7) == 0 && U32(body,19) == 0 && U32(body,23) == 0,
@@ -139,7 +148,7 @@ internal static class SelectionContentsTcpTests
         That(rules.Character(state,first,monday).HopeRemaining==3,
             "希望按资源周一06点重置，不能沿用通用周四周期");
         var lukeCycle=new DfoServer.Game.Raids.RaidWeeklyCycle(DayOfWeek.Saturday,new TimeOnly(6,0),TimeSpan.FromHours(8));
-        var raidRules=new SelectionContentsRules(dungeons.Despair,dungeons.GriefTower,incounts,null,lukeCycle);
+        var raidRules=new SelectionContentsRules(dungeons.Despair,dungeons.GriefTower,incounts,null,lukeCycle,dazzlement: dungeons.DazzlementTower);
         state=state with {RaidClears=[new(1,lukeCycle.Key(clock.Now),1),new(1,lukeCycle.Key(clock.Now.AddDays(-7)),2)]};
         That(raidRules.Character(state,first,clock.Now).RaidUsed[1]==1,
             "卢克按实际装配策略的周周期读取完成账本，排除历史周");
@@ -148,6 +157,21 @@ internal static class SelectionContentsTcpTests
         That(raidRules.Character(state,first,beforeReset).RaidUsed[2]==2 &&
             raidRules.Character(state,first,beforeReset.AddSeconds(1)).RaidUsed[2]==0,
             "漩涡悬停次数按周二06点重置，与真实入场同周期而非沿用周四");
+        var dazzleBefore = new DateTimeOffset(2026, 11, 5, 5, 59, 59, TimeSpan.FromHours(8));
+        var dazzlePeriod = DfoServer.Game.Dungeons.DazzlementTowerAdmission.At(dazzleBefore);
+        state = state with
+        {
+            DazzlementProgress = DfoServer.Game.Dungeons.DazzlementTowerProgress.Initial(dazzlePeriod.Week) with { ClearedFloors = 5 }
+        };
+        That(raidRules.Character(state, first, dazzleBefore).DazzlementUsed == 5 &&
+            raidRules.Character(state, first, dazzleBefore.AddSeconds(1)).DazzlementUsed == 0,
+            "眩惑之塔悬停已通关层数按周四06点重置");
+        state = state with
+        {
+            DazzlementProgress = DfoServer.Game.Dungeons.DazzlementTowerProgress.Initial(dazzlePeriod.Week) with { ClearedFloors = 12 }
+        };
+        That(raidRules.Character(state, first, dazzleBefore).DazzlementUsed == dungeons.DazzlementTower.MaxLayer,
+            "眩惑之塔悬停已通关层数钳位至最大层数");
         captured=session.CaptureSelectionContents(rules,0)!;
         session.ChangeCharacterSlots(0,1);
         That(!session.CanPublishSelectionContents(captured),"重排推进epoch后不能发布旧悬停结果");

@@ -10,7 +10,7 @@ internal static class AiPrograms
          ScriptToken.Tag("[input]"), ScriptToken.String("x"), ScriptToken.Int(30), ScriptToken.String("time"), ScriptToken.Int(300)];
     // 专用负选择器只在成功分支使用目标；未闭合的能力仍阻止写包。
     internal static Dictionary<string, List<ScriptToken>> Action(TemplateDefinition definition, bool includeBasicAttack = false,
-        IReadOnlyDictionary<int, int>? skillOrdinals = null, IReadOnlySet<int>? accountBuffs = null, int? basicAttackOrdinal = null)
+        IReadOnlyDictionary<int, int>? skillOrdinals = null, int? basicAttackOrdinal = null)
     {
         bool revised = skillOrdinals is not null;
         var keys = skillOrdinals ?? definition.Active.Select((id, ordinal) => (id, ordinal)).ToDictionary(pair => pair.id, pair => pair.ordinal);
@@ -67,14 +67,10 @@ internal static class AiPrograms
                 break;
             default: throw new InvalidDataException("Unsupported support identity");
         }
-        if(accountBuffs is not null)
-            foreach(int skill in keys.Keys.Where(skill=>!handled.Contains(skill)))
-                if(accountBuffs.Contains(skill))Toggle(skill);else Small(skill);
-        if ((!revised || definition.Id == 36900 || accountBuffs is not null) && (HasBasicAttack(definition) || includeBasicAttack))
-            outputRules.Add(next => BattleForDefinition(Target(100, Return(basicAttackOrdinal ?? (accountBuffs is null?definition.Active.Length:keys.Count)), next, 50), next));
-        if (accountBuffs is not null) rules.AddRange(outputRules);
+        if ((!revised || definition.Id == 36900) && (HasBasicAttack(definition) || includeBasicAttack))
+            rules.Add(next => BattleForDefinition(Target(100, Return(basicAttackOrdinal ?? definition.Active.Length), next, 50), next));
         var programs = new Dictionary<string, List<ScriptToken>>(StringComparer.Ordinal);
-        if (rules.Count<1 || rules.Count>(accountBuffs is null?64:128)) throw new InvalidDataException("Support decision graph exceeds bounded rule count");
+        if (rules.Count<1 || rules.Count>64) throw new InvalidDataException("Support decision graph exceeds bounded rule count");
         for (int i = 0; i < rules.Count; i++)
         {
             // 分支共用后续资源引用，生成器不复制整条后续链。
@@ -131,25 +127,21 @@ internal static class AiPrograms
                 rules.Add(next => Select(selected, Ready(skill, Return(keys[skill]), next), next));
             }
         }
-        void Toggle(int skill) {handled.Add(skill);rules.Add(next =>
+        void Toggle(int skill) {rules.Add(next =>
             Think("check skill on", [ScriptToken.Int(skill)], next,
                 Select(1, Ready(skill, Return(keys[skill]), next), next)));}
-        void Field(int skill) {handled.Add(skill);rules.Add(next =>
+        void Field(int skill) {rules.Add(next =>
             Think("check skill on", [ScriptToken.Int(skill)], next,
                 Select(1, Ready(skill, BattleForDefinition(Return(keys[skill]), next), next), next)));}
         void Awakening(int skill)
         {
-            handled.Add(skill);
-            outputRules.Add(next =>
+            rules.Add(next =>
             {
-                // 小号三奶可按聊天指令提前施放一觉；输出觉醒继续要求有效战斗目标。
-                bool supportAwakening = accountBuffs is not null &&
-                    (definition.Id, skill) is (20900, 84) or (74990, 33) or (19973, 343);
                 var cast = revised || HasBasicAttack(definition) ? Return(keys[skill]) : Target(600, Return(keys[skill]), next);
-                return Select(1, Ready(skill, supportAwakening ? cast : BattleForDefinition(cast, next), next), next);
+                return Select(1, Ready(skill, BattleForDefinition(cast, next), next), next);
             });
         }
-        void Small(int skill) {handled.Add(skill);outputRules.Add(next => Select(1, Ready(skill, BattleForDefinition(Target(350, Return(keys[skill]), next), next), next), next));}
+        void Small(int skill) {rules.Add(next => Select(1, Ready(skill, BattleForDefinition(Target(350, Return(keys[skill]), next), next), next), next));}
         List<ScriptToken> BattleForDefinition(List<ScriptToken> yes, List<ScriptToken> no) => Battle(yes, no, revised || HasBasicAttack(definition) ? RoomRange : 1200);
         List<ScriptToken> Ready(int skill, List<ScriptToken> yes, List<ScriptToken> no) => Think("check use skill", [ScriptToken.Int(skill)], yes, no);
     }

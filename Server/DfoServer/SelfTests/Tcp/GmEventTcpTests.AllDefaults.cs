@@ -33,8 +33,7 @@ internal static partial class GmEventTcpTests
         peer.ValidateNativePromotionEvents = body =>
         {
             body = ActivityCalendarWireChecks.LegacyDirectory(body,
-                [64, 266, 312, 2037, 2378, 2395, 2514, 2532, 2370, 2208, 228, 2520, 2522, 2484,
-                 .. fixture.Options.EpicRoad2019Enabled ? (ushort[])[10005] : []]);
+                [64, 266, 2037, 2378, 2395, 2514, 2532, 2370, 2208, 228, 2520, 2484]);
             using var stream = new MemoryStream(body);
             using var reader = new BinaryReader(stream, Encoding.UTF8);
             string Text()
@@ -45,7 +44,7 @@ internal static partial class GmEventTcpTests
             }
             var ids = new List<ushort>();
             int count = reader.ReadUInt16();
-            That(count is >= 17 and <= 19, "全部默认活动目录有界且保留活动页、猫咪和增幅器显示事件");
+            That(count is >= 16 and <= 17, "全部默认活动目录有界且保留活动页、猫咪显示事件");
             for (int index = 0; index < count; index++)
             {
                 ushort id = reader.ReadUInt16(); ids.Add(id);
@@ -61,8 +60,8 @@ internal static partial class GmEventTcpTests
                     content.Contains("[show_item_index] 1 490011740", StringComparison.Ordinal),
                     "默认活动共存保留疲劳商店原生路由及真实材料登记");
             }
-            ushort[] expected = [2037, 2378, 2395, 282, 2449, 414, 181, 333, 2522, 2514, 2532, 266, 228, 2370, 2208, 2520,
-                .. fixture.Options.EpicRoad2019Enabled ? (ushort[])[10005] : [], .. ids.Contains(10999) ? (ushort[])[10999] : [], 2257];
+            ushort[] expected = [2037, 2378, 2395, 282, 2449, 414, 181, 333, 2514, 2532, 266, 228, 2370, 2208, 2520,
+                .. ids.Contains(10999) ? (ushort[])[10999] : [], 2257];
             That(ids.SequenceEqual(expected), "全部默认活动目录逐项保留，不被谋略战或活动页替换");
             ushort[] active = [2037, 2522, 2257, 2395, 2514, 228, 2370, 2208, 2532, 2520];
             That(reader.ReadByte() == active.Length, "全部默认活动状态项数完整");

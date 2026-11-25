@@ -25,7 +25,7 @@ internal static partial class FiendwarAreaEntryTcpTests
     {
         foreach (bool guide in new[] { false, true })
             await VerifyAsync(source, Path.Combine(root, guide ? "guide" : "normal"), resources, guide);
-        foreach (int probe in new[] { 1, 2, 3, 4 })
+        foreach (int probe in new[] { 1, 2, 3, 4, 5, 6 })
             await VerifyAsync(source, Path.Combine(root, "boundary" + probe), resources, false, probe);
     }
 
@@ -35,7 +35,7 @@ internal static partial class FiendwarAreaEntryTcpTests
         await using var fixture = new TcpTestFixture(source, root, resources: resources, clock: clock);
         await fixture.StartAsync();
         var repository = new CharacterRepository(fixture.Database);
-        int memberCount = guide ? 1 : 4;
+        int memberCount = guide || probe == 5 ? 1 : 4;
         for (int index = 0; index < memberCount; index++)
         {
             using var owner = new AccountOwners().Acquire("fwareaentry" + index, () => { });
@@ -91,6 +91,13 @@ internal static partial class FiendwarAreaEntryTcpTests
         foreach (var member in members.Skip(1))
             That(ReadWithKeys(member, "native36 member started").Any(row => row is { Kind: 0, Opcode: 1522 }),
                 "全部真实成员进入同一Started战场");
+
+        if (probe is 5 or 6)
+        {
+            await VerifyResidentArrivalAsync(ProbeSessions(), members, fixture, clock, resources, activeMode,
+                destination => Move(destination, expectEncounter: false), ReadWithKeys, ReadWithoutKeys);
+            return;
+        }
 
         // 真实1526/1527决定本轮随机兵线；只经过无遭遇的区域，到达首个有真实敌人的目的地。
         int target = -1;

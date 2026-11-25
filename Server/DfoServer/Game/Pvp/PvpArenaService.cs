@@ -299,7 +299,7 @@ internal sealed partial class PvpArenaService
                         lock (gate) return Remove(member, null);
                     });
                 }
-                catch (InvalidOperationException) when (!member.Actor.Owner.IsCurrent) { }
+                catch (Exception error) when (error is InvalidOperationException && !member.Actor.Owner.IsCurrent || error is System.Data.Common.DbException) { }
             }
             if (notices is null)
                 lock (gate) notices = Remove(member, null);
@@ -307,7 +307,11 @@ internal sealed partial class PvpArenaService
             var witness = notices.FirstOrDefault(row => row.Departure is null &&
                 row.Recipient.IsCurrent && row.Recipient.Room.Match?.Fighters.Any(fighter =>
                     fighter.Membership == row.Recipient.Token) == true)?.Recipient;
-            if (witness is not null) RecordResult(witness.Actor.Session, DateTimeOffset.UtcNow);
+            if (witness is not null)
+            {
+                try { RecordResult(witness.Actor.Session, DateTimeOffset.UtcNow); }
+                catch (Exception error) when (error is InvalidOperationException or System.Data.Common.DbException) { }
+            }
             return notices;
         }
         finally { member.Room.Commands.Release(); }

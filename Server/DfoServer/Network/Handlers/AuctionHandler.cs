@@ -719,8 +719,14 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
             });
             // 退回邮件的到达提醒走邮件模块既有入口（它自己核对 Ready / 选中角色 / 连接归属，
             // 失败不影响已经提交的结算）。
-            if (result.SettledCount > 0)
-                context.Session.NotifyMailbox(seller.Id);
+            foreach (var row in result.Rows.Where(row => row.Delivered))
+            {
+                var source = row.Source!;
+                context.Session.NotifyMailbox(seller.Id, auctionNotice: new(
+                    source.IsGoldConsignment ? (byte)1 : (byte)0, AuctionMailAction.Expired,
+                    source.IsGoldConsignment ? new ItemCore(source.ItemTemplateId, ItemKind.Material, 1) :
+                        AuctionPackets.ItemCoreFromEntry(source.ItemEntry, (ItemKind)source.ItemKind)));
+            }
         }
         catch (InvalidOperationException error)
         {
@@ -776,6 +782,7 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
                 Reason = decision.Error.ToString(), decision.Detail });
             await context.Reply(CmdPacketType.AUCTION_BIDDING,
                 AuctionPackets.BuyFailure(AuctionBuyErrors.ToClientCode(decision.Error), 1), "auction_buy_rejected");
+            await NotifyBuyRejection(context, character, decision.Error, 1);
             return CommandResult.Handled;
         }
         var commit = context.Session.BuyListing(auctions, character, plan);
@@ -784,12 +791,13 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
             log.Write("auction_buy_rejected", new { Mode = 1, request.ListingId, Reason = commit.Buy.Error.ToString(), commit.Buy.Detail });
             await context.Reply(CmdPacketType.AUCTION_BIDDING,
                 AuctionPackets.BuyFailure(AuctionBuyErrors.ToClientCode(commit.Buy.Error), 1), "auction_buy_rejected");
+            await NotifyBuyRejection(context, character, commit.Buy.Error, 1);
             return CommandResult.Handled;
         }
         log.Write("auction_buy", new { Mode = 1, Buyer = commit.Buy.Character.Id, commit.Buy.Character.Revision,
             plan.ListingId, plan.ItemTemplateId, plan.ItemCount, plan.TotalPrice, plan.SellerProceeds,
             plan.CustodySource, plan.PriceCurrency, Generation = receipt.Generation, Epoch = receipt.SelectionEpoch });
-        NotifyDeliveredMail(context, commit.Buy);
+        NotifyDeliveredMail(context, commit.Buy, plan);
         // 金市消费者先乐观扣Cera，ACK后再由同一提交回执发布真实钱包，不能套普通Gold不刷新的规则。
         await context.Reply(CmdPacketType.AUCTION_BIDDING, AuctionPackets.BuySuccess(1), "auction_buy",
             () => context.Session.CanPublishInventory(receipt));
@@ -874,6 +882,7 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
                 CharacterGold = character.Inventory.Gold
             });
             await context.Reply(CmdPacketType.AUCTION_BIDDING, AuctionPackets.BuyFailure(code), "auction_buy_rejected");
+            await NotifyBuyRejection(context, character, decision.Error, 0);
             return CommandResult.Handled;
         }
         var plan = decision.Options;
@@ -898,6 +907,7 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
                 CharacterGold = character.Inventory.Gold
             });
             await context.Reply(CmdPacketType.AUCTION_BIDDING, AuctionPackets.BuyFailure(code), "auction_buy_rejected");
+            await NotifyBuyRejection(context, character, commit.Buy.Error, 0);
             return CommandResult.Handled;
         }
         log.Write("auction_buy", new
@@ -944,7 +954,7 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
         });
         // ★ 不补发背包/金币刷新（理由见方法注释）；只把「新邮件到达」交给邮件模块既有入口，
         //   在等待买方应答前发布，买方断线不能阻断已提交的卖方提示。
-        NotifyDeliveredMail(context, commit.Buy);
+        NotifyDeliveredMail(context, commit.Buy, plan);
         await context.Reply(CmdPacketType.AUCTION_BIDDING, AuctionPackets.BuySuccess(), "auction_buy");
         return CommandResult.Handled;
     }
@@ -1010,6 +1020,7 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
             });
             await context.Reply(CmdPacketType.AUCTION_BUY_ITEM_APIECE,
                 AuctionPackets.BuyApieceFailure(code), "auction_buy_apiece_rejected");
+            await NotifyBuyRejection(context, character, decision.Error, 0);
             return CommandResult.Handled;
         }
         var plan = decision.Options;
@@ -1035,6 +1046,7 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
             });
             await context.Reply(CmdPacketType.AUCTION_BUY_ITEM_APIECE,
                 AuctionPackets.BuyApieceFailure(code), "auction_buy_apiece_rejected");
+            await NotifyBuyRejection(context, character, commit.Buy.Error, 0);
             return CommandResult.Handled;
         }
         log.Write("auction_buy_apiece", new
@@ -1056,21 +1068,40 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
             plan.SellerName,
             SettledAtUnix = plan.SettledAtUnix
         });
-        NotifyDeliveredMail(context, commit.Buy);
+        NotifyDeliveredMail(context, commit.Buy, plan);
         await context.Reply(CmdPacketType.AUCTION_BUY_ITEM_APIECE,
             AuctionPackets.BuyApieceSuccess(), "auction_buy_apiece");
         return CommandResult.Handled;
     }
 
-    void NotifyDeliveredMail(GameConnectionContext context, AuctionListingBuyResult result)
+    static Task NotifyBuyRejection(GameConnectionContext context, Character character, AuctionBuyError error, byte mode)
+    {
+        string? text = error switch
+        {
+            AuctionBuyError.NotFound or AuctionBuyError.NotActive or AuctionBuyError.Expired or AuctionBuyError.RaceLost =>
+                mode == 1 ? "金币寄售中不存在该物品。" : "拍卖行中不存在该物品。",
+            AuctionBuyError.SelfBuy => "无法购买自己上架的物品。",
+            _ => null
+        };
+        // ACK完成原窗口失败收尾；独立信息窗保持两个市场的准确文案，不将dstr编号当成wire错误码。
+        return text is null ? Task.CompletedTask : context.NotifyNotice(ServerNoticeDisplay.Information, text,
+            "auction_buy_prompt", () => context.Session.Ready && ReferenceEquals(context.Session.Selected, character));
+    }
+
+    void NotifyDeliveredMail(GameConnectionContext context, AuctionListingBuyResult result, AuctionBuyPlan plan)
     {
         // BuyListing 已退出买方 owner；这里只根据已提交回执定位收件人，不嵌套账号锁，也不等待卖方 socket。
+        byte mode = plan.CustodySource == AuctionCustodySource.GoldBalance ? (byte)1 : (byte)0;
+        // 本金来源只按已验证的券模板显示名称，不依赖无实体资产意义的条目快照。
+        var core = mode == 1 ? new ItemCore(plan.ItemTemplateId, ItemKind.Material, 1) :
+            AuctionPackets.ItemCoreFromEntry(plan.SourceItemEntry.ToArray(), (ItemKind)plan.ItemKind);
         foreach (long recipient in result.Custody.Where(mail => mail.Delivered).Select(mail => mail.RecipientCharacterId).Distinct())
         {
             if (recipient is <= 0 or > ushort.MaxValue)
                 continue;
             var session = recipient == result.Character!.Id ? context.Session : online.FindReadyCharacter((ushort)recipient);
-            session?.NotifyMailbox((ushort)recipient);
+            session?.NotifyMailbox((ushort)recipient, auctionNotice: new(mode,
+                recipient == result.Character!.Id ? AuctionMailAction.Bought : AuctionMailAction.Sold, core));
         }
     }
 
@@ -1364,7 +1395,11 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
             DepositGold = AuctionService.ListingDepositGold
         });
         await context.Reply(CmdPacketType.AUCTION_REGIST_CANCEL, AuctionPackets.CancelSuccess(request.Leading), "auction_cancel");
-        context.Session.NotifyMailbox(commit.Listing.Character!.Id);
+        context.Session.NotifyMailbox(commit.Listing.Character!.Id, auctionNotice: new(
+            plan.CustodySource == AuctionCustodySource.GoldBalance ? (byte)1 : (byte)0,
+            AuctionMailAction.Cancelled,
+            plan.CustodySource == AuctionCustodySource.GoldBalance ? new ItemCore(plan.ItemTemplateId, ItemKind.Material, 1) :
+                AuctionPackets.ItemCoreFromEntry(plan.SourceItemEntry.ToArray(), (ItemKind)plan.ItemKind)));
         return CommandResult.Handled;
     }
 }

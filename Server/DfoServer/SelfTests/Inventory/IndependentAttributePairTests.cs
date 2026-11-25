@@ -87,18 +87,31 @@ internal static class IndependentAttributePairTests
             That(!result.Accepted && result.Plan is null && receipt is null && rejection == reason &&
                 JsonSerializer.Serialize(role) == before, "实际资源材料不足、不匹配、安全锁和过期仍无消耗拒绝");
         }
-        foreach (int petId in new[] { 400990444, 400990445, 400990446, 400990447 })
+        foreach (int beadId in Enumerable.Range(490705315, 66))
+        foreach (int petId in new[] { 400990444, 400990445, 400990446, 400990447, 400990454, 400990455 })
+        foreach (var position in new[] { new InventorySlot(InventoryListType.Pet, 0), new InventorySlot(InventoryListType.Equipment, 26) })
         {
             var template = resources.Items.Get(petId);
-            var pet = InventoryRewardGrantService.CreateItem(template, new(InventoryListType.Pet, 0), Core(petId)) with
+            var pet = InventoryRewardGrantService.CreateItem(template, position, Core(petId)) with
                 { Uid = 2, Core = Core(petId) with { Value = 2, ExpireTime = 0 } };
-            var role = Role([new(1, new(InventoryListType.Main, 82), Core(490705319)), pet]);
+            var role = Role([new(1, new(InventoryListType.Main, 82), Core(beadId)), pet]);
             var result = new InventoryEnchantmentService(resources.Items, resources.Enchantments).Plan(role,
                 new(new(InventoryListType.Main, 82), pet.Position, 0), Now.ToUnixTimeSeconds());
-            That(result.Accepted && result.Plan!.After.Find(pet.Position)?.Core.EnchantCardId == 490705457 &&
+            var beadDefinition = resources.Enchantments.Get(beadId)!;
+            That(result.Accepted && result.Plan!.After.Find(pet.Position) is { Uid: 2 } changed &&
+                changed.Core == pet.Core with { EnchantCardId = beadDefinition.CardItemId, EnchantUpgrade = beadDefinition.Upgrade } &&
                 result.Plan.After.Find(new(InventoryListType.Main, 82)) is null,
-                "现场319宝珠在四个PVF成年宠物白名单目标上均可右键安装，不依赖重掷策略");
+                "全部66颗宝珠支持四只普通及两只至尊宠物，宠物栏和穿戴槽均保留实例字段并仅消耗一颗");
         }
+        var excludedTemplate = resources.Items.Get(400990450);
+        var excludedPet = InventoryRewardGrantService.CreateItem(excludedTemplate, new(InventoryListType.Pet, 0), Core(400990450)) with
+            { Uid = 2, Core = Core(400990450) with { Value = 2, ExpireTime = 0 } };
+        var excludedRole = Role([new(1, new(InventoryListType.Main, 82), Core(490705319)), excludedPet]);
+        string excludedBefore = JsonSerializer.Serialize(excludedRole);
+        var excludedResult = new InventoryEnchantmentService(resources.Items, resources.Enchantments).Plan(excludedRole,
+            new(new(InventoryListType.Main, 82), excludedPet.Position, 0), Now.ToUnixTimeSeconds());
+        That(!excludedResult.Accepted && excludedResult.Plan is null && JsonSerializer.Serialize(excludedRole) == excludedBefore,
+            "扩展至尊仍拒绝白名单外宠物，不消耗宝珠也不修改目标");
         Character RerollRole(int targetId) => Role([new(1, new(InventoryListType.Main, 84), Core(TicketId) with { Value = 3 }),
             new(2, new(InventoryListType.Main, 82), Core(targetId))]);
         static Character ChangeTarget(Character role, Func<ItemCore, ItemCore> change) => role with
@@ -227,6 +240,9 @@ internal static class IndependentAttributePairTests
             Change(fixture.Json, root => root[0]!["Pairs"]![0]!["CardId"] = 1),
             Change(fixture.Json, root => root[0]!["Pairs"]![0]!["Index"] = 2),
             Change(fixture.Json, root => root[0]!["LimitedPetIds"]![0] = 1),
+            Change(fixture.Json, root => root[0]!["LimitedPetIds"]!.AsArray().RemoveAt(5)),
+            Change(fixture.Json, root => root[0]!["LimitedPetIds"]![5] = 400990454),
+            Change(fixture.Json, root => root[0]!["LimitedPetIds"]!.AsArray().Add(400990450)),
             Change(fixture.Json, root => root[0]!["Bases"]![4]!["Values"]!.AsArray().RemoveAt(1))
         };
         var missing = IndependentAttributePairCatalog.Load(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".json"),
@@ -338,7 +354,7 @@ internal static class IndependentAttributePairTests
                 Paths[row.Bead] = $"bead-{row.Bead}.stk";
                 Paths[row.Card] = $"card-{row.Card}.stk";
                 Effects[row.Card] = row.Effects;
-                Files["stackable/" + Paths[row.Bead]] = $"[stackable type]\n`[enchant waste]` 0\n[monster card id]\n{row.Card}\n[enchant index]\n0\n[bead limited usable item]\n400990444 400990445 400990446 400990447\n";
+                Files["stackable/" + Paths[row.Bead]] = $"[stackable type]\n`[enchant waste]` 0\n[monster card id]\n{row.Card}\n[enchant index]\n0\n[bead limited usable item]\n400990444 400990445 400990446 400990447 400990454 400990455\n";
                 Files["stackable/" + Paths[row.Card]] = "[stackable type]\n`[material expert job]` 1\n[string data]\n`card` `[creature]`\n[/string data]\n[enchant table]\n[enchant index]\n0\n" +
                     string.Join('\n', row.Effects.Select(effect => effect.Tag + "\n" + string.Join(' ', effect.IntegerValues))) +
                     "\n[/enchant index]\n[/enchant table]\n";
@@ -360,10 +376,10 @@ internal static class IndependentAttributePairTests
             typeof(BoosterCatalog).GetField("definitions", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(Boosters, definitions);
             typeof(BoosterCatalog).GetField("<DirectActivationItems>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .SetValue(Boosters, Array.Empty<int>().ToFrozenSet());
-            Json = JsonSerializer.Serialize(new[] { new AttributePairConfiguration("golden-pet-bead", "golden-pet-bead.11x11.v1", true,
+            Json = JsonSerializer.Serialize(new[] { new AttributePairConfiguration("golden-pet-bead", "golden-pet-bead.11x11.v2", true,
                 [new(BoosterId, AttributePairEntryKind.Booster), new(TicketId, AttributePairEntryKind.LimitCube)], Bases,
                 [.. Rows.Select(row => new AttributePairMapping(row.First, row.Second, row.Bead, row.Card, 0))],
-                [400990444, 400990445, 400990446, 400990447]) }, JsonOptions);
+                [400990444, 400990445, 400990446, 400990447, 400990454, 400990455]) }, JsonOptions);
             Policy = Parse(Json);
         }
 

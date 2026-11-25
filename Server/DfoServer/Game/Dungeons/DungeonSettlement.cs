@@ -24,8 +24,10 @@ internal sealed record DungeonSettlementCommit(Character Character, bool Duplica
     public GuildDungeonProgress? GuildDungeon { get; init; }
     public DfoServer.Game.Adventure.AdventureProgressionCommit? Adventure { get; init; }
     public GriefTowerReward? GriefReward { get; init; }
+    public DazzlementFloorClear? DazzlementClear { get; init; }
     public BossRushClearReward? BossRushReward { get; init; }
     public int EndlessAdventureAmount { get; init; }
+    public DungeonBestClearTimeRecord? BestClearTime { get; init; }
 }
 
 // 冻结首份报告与经验候选；只有原实例保存的同一对象能取得提交资格。
@@ -53,6 +55,14 @@ internal sealed class PreparedDungeonSettlement(DungeonClearFact fact, ReadOnlyS
     public DfoServer.Game.Inventory.Models.InventoryPlan? CreatureInventory { get; } = creatureInventory;
     public GriefTowerClearReward? Grief { get; } = grief;
     public BossRushClearReward? BossRush { get; } = bossRush;
+    public DazzlementFloorClear? Dazzlement { get; private set; }
+    public void FreezeDazzlement(DazzlementFloorClear? clear)
+    {
+        if (clear is null) return;
+        if (Dazzlement is not null && !ReferenceEquals(Dazzlement, clear))
+            throw new InvalidOperationException("同一眩惑通关不能替换原冻结层数与奖励");
+        Dazzlement = clear;
+    }
     public DfoServer.Game.Events.DailyAttendancePlan? DailyAttendance { get; private set; }
     public DfoServer.Game.MonsterMockBattle.MockBattleVictory? MockBattle { get; private set; }
     public void FreezeMockBattle(DfoServer.Game.MonsterMockBattle.MockBattleVictory? victory)
@@ -119,5 +129,17 @@ internal sealed class PreparedDungeonSettlement(DungeonClearFact fact, ReadOnlyS
             GuildDungeonCatalog = dungeonCatalog;
             GuildDungeonReward = dungeonReward;
         }
+    }
+    public uint ClearTimeMilliseconds { get; private set; }
+    public byte Difficulty { get; private set; }
+    public bool PersistBestClearTime { get; private set; }
+    bool bestClearTimeFrozen;
+    public void FreezeBestClearTime(uint clearTimeMilliseconds, byte difficulty, bool persistBestClearTime)
+    {
+        if (bestClearTimeFrozen) return;
+        ClearTimeMilliseconds = clearTimeMilliseconds;
+        Difficulty = difficulty;
+        PersistBestClearTime = persistBestClearTime;
+        bestClearTimeFrozen = true;
     }
 }

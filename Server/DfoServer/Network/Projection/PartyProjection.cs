@@ -17,16 +17,14 @@ internal static class PartyProjection
                 identity.PremiumPcRoom, returningAdventurerType: identity.ReturningAdventurerType, marriage: context.MarriageAppearance), "party_actor");
         if (notice.Kind == PartyNoticeKind.SettlementCard && notice.Dungeon is { } dungeon)
         {
-            if (context.Stop.IsCancellationRequested || context.PartyCardTemplate is not { } template ||
-                !ReferenceEquals(template.Instance, dungeon) || !ReferenceEquals(context.Session.PartyDungeon, dungeon)) return;
+            if (context.Stop.IsCancellationRequested || context.PartyCardScene is not { } scene ||
+                !ReferenceEquals(scene.Instance, dungeon) || !ReferenceEquals(context.Session.PartyDungeon, dungeon)) return;
             IReadOnlyList<DfoServer.Game.Dungeons.DungeonCardView?> cards = notice.CardEvent.IsDefault
                 ? dungeon.CardSnapshot() : notice.CardEvent;
-            var own = cards[template.Receipt.PartySlot] ?? new DfoServer.Game.Dungeons.DungeonCardView(null, false, null) { Slot = template.Receipt.PartySlot };
+            var own = cards[scene.Receipt.PartySlot] ?? new DfoServer.Game.Dungeons.DungeonCardView(null, false, null) { Slot = scene.Receipt.PartySlot };
             bool Current() => Guard() && !context.Stop.IsCancellationRequested &&
-                ReferenceEquals(context.Session.PartyDungeon, dungeon) && context.Session.CanPublishPartyCards(template.Receipt) &&
+                ReferenceEquals(context.Session.PartyDungeon, dungeon) && context.Session.CanPublishPartyCards(scene.Receipt) &&
                 (notice.CardEvent.IsDefault ? dungeon.IsCardSnapshotCurrent(cards) : dungeon.CanPublishCardSnapshot(cards));
-            context.Sender.Post(0, (ushort)NotiPacketType.CLEAR_DUNGEON_REWARD,
-                DungeonSettlementPackets.PartyCardReward(template.Body, template.Receipt.PartySlot, cards), "party_card_reward", Current);
             context.Sender.Post(1, (ushort)CmdPacketType.SELECT_CARD,
                 DungeonSettlementPackets.CardSelected(own, cards), "party_card_selected", Current);
             return;

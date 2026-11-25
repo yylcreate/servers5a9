@@ -2,8 +2,10 @@ using System.Text.Json;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Guild;
+using DfoServer.Game.Inventory.Models;
 using DfoServer.Game.Party;
 using DfoServer.Game.Session;
+using DfoServer.GameWorld.Items;
 using DfoServer.GameWorld.Towns;
 using DfoServer.Network.Builders;
 using DfoServer.Network.Parsers;
@@ -22,10 +24,11 @@ internal static class GuildTeleportTests
     {
         int before = Count;
         That(GuildTeleportRequests.TryBegin([2, 0, 20, 0, 20, 0, 5, 0], out var parsed) && parsed == Destination &&
+            GuildTeleportRequests.TryBegin([2, 0, 20, 0, 20, 0, 5, 5], out var coinParsed) && coinParsed == Destination with { Source = 5 } &&
             !GuildTeleportRequests.TryBegin([2, 0, 20, 0, 20, 0, 5, 1], out _) &&
             !GuildTeleportRequests.TryBegin([2, 0, 0, 128, 20, 0, 5, 0], out _) &&
             !GuildTeleportRequests.TryBegin([2, 0, 20, 0, 20, 0, 5, 0, 0], out _),
-            "434公会来源0与光环来源1严格区分，坐标保留有符号16位边界且消费完整包体");
+            "434公会来源0/5与光环来源1严格区分，坐标保留有符号16位边界且消费完整包体");
         Bytes(GuildTeleportPackets.Rejected(2), [0, 7, 0, 2, 0, 0, 0, 0, 0],
             "95公会传送拒绝使用u16错误及完整434失败尾部");
         SoloTransaction();
@@ -115,6 +118,24 @@ internal static class GuildTeleportTests
         That(f.Travels.Count == 4 && f.Statuses.Last().Phase == 1 &&
             f.Parties.Current(leader)?.Members.Length == 4 && f.Number("SELECT count(*) FROM guild_teleport_receipts") == 1,
             "提交后每人收到实际旅行回执，真实四人队伍保留，只有一份耐久消费回执");
+
+        // source=5：使用队长个人公会贡献币(490011648)全队传送，不消耗guild_benefits type=7公共次数。
+        f.Sql($"UPDATE guild_benefits SET value=0 WHERE guild_id=1 AND type=7");
+        That(!f.Service.Begin(leader, Destination with { Source = 5 }, Key(14)).Success,
+            "source=5缺少5枚公会贡献币时在Begin阶段拒绝");
+        using (var coinF = new Fixture(2, leaderCoins: 10))
+        {
+            var coinLeader = coinF.Sessions[0];
+            var coinOffer = coinF.Service.Begin(coinLeader, Destination with { Source = 5 }, Key(15)).Offer!;
+            coinF.Service.Activate(coinOffer);
+            That(GuildTeleportPackets.Status(coinF.Statuses[0])[29] == 5, "377通知保留source=5");
+            var coinFinal = coinF.Service.Confirm(coinF.Sessions[1], 1, 1);
+            That(coinFinal.Success && coinFinal.Travels?.Length == 2 && coinF.Remaining == 3 &&
+                coinLeader.Selected!.Inventory.Find(new(InventoryListType.Main, 121))?.Core.Count == 5 &&
+                coinF.Sessions.All(s => s.Selected!.Position == Destination.Target) &&
+                coinF.Owners.All(o => coinF.Repository.LoadCharacter(o, 0).Position == Destination.Target),
+                "source=5在公共次数保留的同时从队长背包扣除5枚公会贡献币并原子传送全队");
+        }
     }
 
     static void ChangedIdentity()
@@ -152,7 +173,7 @@ internal static class GuildTeleportTests
         string Database => Path.Combine(root, "game.db");
         public long Remaining => Number("SELECT value FROM guild_benefits WHERE guild_id=1 AND type=7");
 
-        public Fixture(int count)
+        public Fixture(int count, int leaderCoins = 0)
         {
             Directory.CreateDirectory(root); Repository = new(Database);
             var accounts = new AccountOwners();
@@ -162,8 +183,14 @@ internal static class GuildTeleportTests
                 new("teleport.map", [new(new(0, 0, 100, 100), [], [])], [], isRoom, []), [], []);
             var towns = new TownCatalog(new() { [(1, 0)] = Area(1, true, []), [(2, 0)] = Area(2, false, []),
                 [(3, 0)] = Area(3, false, [42]) }, room, new(2, 0, 10, 10), new(0, [], []), [], new Dictionary<uint, uint[]>());
-            var roles = Owners.Select((owner, index) => Repository.Create(owner,
-                new("Tp" + index, room, towns.InitialReturn) { Level = 60 })).ToArray();
+            var roles = Owners.Select((owner, index) =>
+            {
+                var nc = new NewCharacter("Tp" + index, room, towns.InitialReturn) { Level = 60 };
+                if (index == 0 && leaderCoins > 0)
+                    nc = nc with { Inventory = InventorySnapshot.Empty with { Items = [new(0, new(InventoryListType.Main, 121),
+                        new(DfoServer.GameWorld.Guilds.GuildNpcCatalog.MemberCoinItem, ItemKind.Material, leaderCoins))] } };
+                return Repository.Create(owner, nc);
+            }).ToArray();
             Sql($"""
                 INSERT INTO guilds(guild_id,name,address,master_character_id,created_at_unix)
                 VALUES(1,'传送公会','teleport',{roles[0].Id},1000);
@@ -176,14 +203,15 @@ internal static class GuildTeleportTests
             {
                 session.Select(0); session.MarkReady(); session.CurrentParty = () => Parties.Current(session);
                 session.GuildTeleportStatusArrived = Statuses.Add;
-                session.GuildTeleportTravelArrived = receipt => { Travels.Add(receipt.Character.Id); return Task.CompletedTask; };
+                session.GuildTeleportTravelArrived = (receipt, _) => { Travels.Add(receipt.Character.Id); return Task.CompletedTask; };
             }
             if (count > 1)
                 foreach (var member in Sessions.Skip(1))
                     That(Parties.Invite(Sessions[0], member, 1).Accepted &&
                         Parties.Respond(member, roles[0].Id, 2, true).Accepted, "传送夹具使用真实队伍邀请及接受");
             var management = new GuildManagementService(Repository, new(), invitations, new());
-            Service = new(Repository, Parties, towns, management, Clock, Errors.Add);
+            Service = new(Repository, Parties, towns, management, Clock, Errors.Add,
+                coinCost: 5, pieces: new EpicPieceCatalog("[piece list]\n1 2\n[/piece list]"));
         }
         public string Assets() => JsonSerializer.Serialize(Owners.Select(owner => Repository.LoadCharacter(owner, 0))) +
             JsonSerializer.Serialize(Sessions.Select(session => session.Selected));

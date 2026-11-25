@@ -452,9 +452,23 @@ internal sealed class LukePhaseExitProjection(GameConnectionContext context, Par
                     }
                 }
             }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested)
+            {
+                relinquish = true;
+            }
             catch (InvalidOperationException) when (!context.Owner.IsCurrent)
             {
                 // 等待命令门禁时原owner也可能被接管；EnterAsync已释放取得的门禁。
+                relinquish = true;
+            }
+            catch (Exception restoreError) when (restoreError is IOException or InvalidOperationException or DbException)
+            {
+                log.Write("fiendwar_takeover_restore_failed", new
+                {
+                    Connection = context.Id,
+                    Transition = transfer.Id,
+                    Error = restoreError.GetType().Name
+                });
                 relinquish = true;
             }
             if (relinquish)
@@ -464,7 +478,8 @@ internal sealed class LukePhaseExitProjection(GameConnectionContext context, Par
                 AntonRaidBattle.DispatchFiendwarTakeoverFailure(transfer);
                 return;
             }
-            await PartyDungeonProjection.PublishAsync(notices);
+            try { await PartyDungeonProjection.PublishAsync(notices); }
+            catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException) { }
         }
     }
 

@@ -5,7 +5,7 @@ namespace DfoServer.Network.Builders;
 
 internal static class Strongway2019NpcPackets
 {
-    // 当前地图没有原活动NPC声明；此处为兼容摆放坐标，沿原生639登记及交互，不改地图资源。
+    // 复用 2.2.1 实际投影的坐标，活动 NPC 仍通过 639 登记。
     public static byte[] Display(bool active)
     {
         byte[] text = Encoding.ASCII.GetBytes("[map] 38 1 [/map] [npc] 400001051 `[right]` 685 240 0 [/npc]");

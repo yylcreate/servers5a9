@@ -34,7 +34,9 @@ internal sealed partial class GameSession
         CancelHostedDungeonEligibility();
         var capture = CaptureHostedDungeonEligibility(receipt);
         var cts = new CancellationTokenSource();
-        Interlocked.Exchange(ref hostedEligibilityCts, cts)?.Dispose();
+        var previous = Interlocked.Exchange(ref hostedEligibilityCts, cts);
+        try { previous?.Cancel(); }
+        catch (ObjectDisposedException) { }
         hostedEligibilityProbeId = capture.ProbeId;
         var applied = new TaskCompletionSource<HostedDungeonEligibilityResult?>(TaskCreationOptions.RunContinuationsAsynchronously);
         hostedEligibilityApplied = applied;

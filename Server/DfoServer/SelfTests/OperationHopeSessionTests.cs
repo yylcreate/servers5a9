@@ -139,6 +139,7 @@ internal static class OperationHopeSessionTests
                 "重选清理真实入场遗留任务，不重发旧实例奖励");
         }
         OperationHopePartyTests.Run(pvf,items);
+        VerifyRetryReplacesUncompletedMission(resources,pvf);
         TimerBusy(resources,pvf).GetAwaiter().GetResult();
         HopeTimerBattlePass(resources,pvf).GetAwaiter().GetResult();
         Console.WriteLine($"PASS {Count-before} 代号希望Session入场与领奖链断言");
@@ -686,5 +687,93 @@ internal static class OperationHopeSessionTests
         That(f.Session.EnterCountsFor(8523).Single() == new DungeonEnterCount(8523, 3, 1), "周一05:59尚未跨希望周界，周剩余仍为1");
         clock.Now = new DateTimeOffset(2026, 11, 2, 6, 0, 0, TimeSpan.FromHours(8)).ToUniversalTime();
         That(f.Session.EnterCountsFor(8523).Single() == new DungeonEnterCount(8523, 3, 3), "周一06:00跨希望周界后日周恢复3/3");
+    }
+
+    static void VerifyRetryReplacesUncompletedMission(Resources resources, PvfArchive pvf)
+    {
+        var maze0 = resources.Hope.Mazes.Values.First(row => !row.HiddenBoss);
+        var reachable = OperationHopePlan.ReachableMissions(resources.Hope, maze0.Layout.SourceOrdinal);
+        int pickedMissionIdx = -1;
+        for (int idx = 0; idx < reachable.Length && pickedMissionIdx < 0; idx++)
+        {
+            var mMaps = maze0.MissionMaps[reachable[idx]];
+            var q = new Queue<DungeonPoint>();
+            var v = new HashSet<DungeonPoint>();
+            var startPos = maze0.Layout.Starts[0];
+            var startMap = maze0.Layout.MapSpecification!.Single(row => row.Position == startPos);
+            if (mMaps.Contains(startMap.Id)) continue;
+            q.Enqueue(startPos); v.Add(startPos);
+            while (q.TryDequeue(out var pt))
+            {
+                var cur = maze0.Layout.MapSpecification!.Single(row => row.Position == pt);
+                if (OperationHopePlan.IsDeclaredTerminal(resources.Hope, maze0.Layout.SourceOrdinal, cur.Id))
+                { pickedMissionIdx = idx; break; }
+                foreach (var nx in maze0.Layout.MapSpecification!.Where(row => !mMaps.Contains(row.Id) &&
+                    OperationHopePlan.IsDeclaredTransition(resources.Hope, maze0.Layout.SourceOrdinal, pt, row.Position) && v.Add(row.Position)))
+                    q.Enqueue(nx.Position);
+            }
+        }
+        That(pickedMissionIdx >= 0, "代号希望非隐藏迷宫至少存在可绕开目标房间的Boss路线");
+
+        using var f = new Fixture(resources);
+        That(f.Session.BeginOperationHope(resources.Hope, resources.Dungeons, bound => bound == reachable.Length ? pickedMissionIdx : 0), "未完成重开夹具抽签成功");
+        var entry = f.Enter();
+        var run1Quest = f.Session.Selected!.ActiveMainQuests.Single(row => resources.Hope.Missions.ContainsKey(row.QuestId));
+        var maze = resources.Hope.Mazes[entry.Entry.Maze.SourceOrdinal];
+        var missionMaps = maze.MissionMaps[run1Quest.QuestId];
+        var maps = maze.Layout.MapSpecification!;
+        var queue = new Queue<(DungeonPoint Point, DungeonMap[] Path)>();
+        var visited = new HashSet<DungeonPoint> { entry.Snapshot.CurrentMap.Position };
+        queue.Enqueue((entry.Snapshot.CurrentMap.Position, [entry.Snapshot.CurrentMap]));
+        DungeonMap[]? bossPath = null;
+        while (queue.TryDequeue(out var node))
+        {
+            if (OperationHopePlan.IsDeclaredTerminal(resources.Hope, maze.Layout.SourceOrdinal, node.Path[^1].Id) &&
+                !missionMaps.Contains(node.Path[^1].Id))
+            { bossPath = node.Path; break; }
+            foreach (var next in maps.Where(m => !missionMaps.Contains(m.Id) &&
+                OperationHopePlan.IsDeclaredTransition(resources.Hope, maze.Layout.SourceOrdinal, node.Point, m.Position) &&
+                visited.Add(m.Position)))
+                queue.Enqueue((next.Position, [.. node.Path, next]));
+        }
+        That(bossPath is { Length: > 0 }, "测试迷宫存在绕开本次目标房间的终点Boss路线");
+        for (int at = 0; at < bossPath!.Length; at++)
+        {
+            if (at > 0)
+                That(f.Session.MoveFormalDungeon(checked((byte)bossPath[at].Position.X), checked((byte)bossPath[at].Position.Y)) is not null,
+                    "绕开目标房间推进至Boss");
+            var loaded = f.Session.CompleteFormalDungeonLoading() ?? throw new InvalidOperationException("未完成重开加载失败");
+            foreach (var monster in loaded.Monsters.Monsters.Where(row => row.CanReportDeath && row.IsBlocking))
+            {
+                if (!f.Session.DungeonSnapshot!.LivingMonsters.Contains(monster.ObjectKey)) continue;
+                var obs = new NativeDungeonDeathObservation(monster.ObjectKey, loaded.Character.Id, 0x111, loaded.Character.Id,
+                    600, 1, 0, checked((uint)monster.CandidateLevel), 504, 650, 1, true, new string('D', 64));
+                That(f.Session.ObserveFormalDungeonDeath(obs, resources.Kills, resources.Growth).Outcome == DungeonRunOutcome.Accepted,
+                    "Boss路线非目标怪物死亡提交成功");
+            }
+        }
+        That(f.Session.Phase == SessionPhase.Settlement &&
+            f.Session.Selected.ActiveMainQuests.Single(row => row.AcceptanceId == run1Quest.AcceptanceId).ConditionState == 1,
+            "首轮仅击杀终点Boss后原希望任务保持ConditionState=1");
+        var cards = new DungeonCardRewardPolicy(SelfTestCatalogs.DropRules(pvf), resources.Items.DungeonDropItems,
+            resources.Items.Items, resources.Items.GoldLimits, resources.Items.EpicPieces, prices: SelfTestCatalogs.CardPrices(pvf),
+            hopeRewards: new(new OperationHopeRewardCatalog(pvf, resources.Items.Items), resources.Items.Items));
+        var enabled = f.Session.EnableFormalDungeonSettlement() ?? throw new InvalidOperationException("首轮无法启用结算");
+        f.Session.ConfirmFormalDungeonSettlementEnabled(enabled.Receipt);
+        var settled = f.Session.SettleFormalDungeon(f.Created.Id, 99, 99, DungeonSettlementProtocolTests.Report(f.Created.Id, 99),
+            resources.Dungeons, SelfTestCatalogs.ClearExperience(pvf), resources.Growth, cards);
+        That(settled.Outcome == DungeonRunOutcome.Accepted &&
+            f.Session.AdvanceFormalDungeonCards(false) is not null &&
+            f.Session.AdvanceFormalDungeonCards(true) is not null &&
+            f.Session.SelectFormalDungeonFreeCard(0, 0) is not null, "首轮正常领取免费牌后仍保留未完成任务");
+        var focus = f.Session.FormalDungeonResultFocus() ?? throw new InvalidOperationException("首轮选牌后无法获取结算焦点");
+        var retried = f.Session.RetryFormalDungeon(focus, resources.Dungeons, resources.Rooms);
+        That(retried is { Entry.Hope: { PreviousAcceptance: { } prev } hopeRetry } &&
+            prev == run1Quest &&
+            hopeRetry.Acceptance.Slot == run1Quest.Slot &&
+            hopeRetry.Acceptance.AcceptanceId != run1Quest.AcceptanceId &&
+            f.Read().ActiveMainQuests.Where(row => resources.Hope.Missions.ContainsKey(row.QuestId)).ToArray() is [var dbActive] &&
+            dbActive == hopeRetry.Acceptance,
+            "未完成希望任务时再次挑战原子替换原槽接取并落库唯一新接取身份");
     }
 }

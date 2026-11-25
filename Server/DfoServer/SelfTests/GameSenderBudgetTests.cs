@@ -4,7 +4,7 @@ using DfoServer.Testing;
 
 namespace DfoServer;
 
-internal static class GameSenderBudgetTests
+internal static partial class GameSenderBudgetTests
 {
     public static async Task RunAsync()
     {
@@ -27,6 +27,7 @@ internal static class GameSenderBudgetTests
         await QueuedPartyCommandAsync();
         await AcceptedPostAsync();
         await ConfirmedAreaAsync();
+        await RunBatchAsync();
         Console.WriteLine($"PASS {TestCheck.Count - checks} game sender budget assertions");
     }
 

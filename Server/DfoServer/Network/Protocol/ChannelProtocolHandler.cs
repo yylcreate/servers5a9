@@ -8,6 +8,7 @@ namespace DfoServer.Network.Protocol;
 
 internal sealed class ChannelProtocolHandler(ServerOptions options, GameChannelListeners gameChannels, ChannelCatalog channels, ServerLog log) : IConnectionProtocol
 {
+    static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(15);
     readonly ReadOnlyMemory<byte> scriptFrame = ScriptFrame(channels.SourceText);
 
     static byte[] ScriptFrame(string source)
@@ -26,7 +27,7 @@ internal sealed class ChannelProtocolHandler(ServerOptions options, GameChannelL
         bool hello = false, script = false;
         while (true)
         {
-            byte[] b = await connection.ReadAsync();
+            byte[] b = await connection.ReadAsync(HandshakeTimeout);
             if (b[0] != 0 || BinaryPrimitives.ReadInt32LittleEndian(b.AsSpan(6)) != 0 || b[10] != 1)
                 throw new InvalidDataException("Channel header");
             byte[] reply;

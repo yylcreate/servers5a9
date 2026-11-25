@@ -86,6 +86,29 @@ internal sealed partial class CharacterRepository
         return new MailboxPage(entries, total - entries.Count(entry => entry.State != 3));
     });
 
+    public ImmutableArray<uint> PendingMailIds(AccountOwners.Lease owner, ushort characterId, long now) => owner.Execute(() =>
+    {
+        using var db = database.Open();
+        using var tx = db.BeginRead();
+        RequireMailOwner(db, tx, owner, characterId);
+        using var command = db.CreateCommand();
+        command.Transaction = tx;
+        command.CommandText = "SELECT m.mail_id " + PendingMailFilter + " ORDER BY m.created_at,m.mail_id";
+        command.Parameters.AddWithValue("$id", characterId);
+        command.Parameters.AddWithValue("$now", now);
+        var ids = ImmutableArray.CreateBuilder<uint>();
+        using (var reader = command.ExecuteReader())
+            while (reader.Read()) ids.Add(checked((uint)reader.GetInt64(0)));
+        tx.Commit();
+        return ids.ToImmutable();
+    });
+
+    const string PendingMailFilter = """
+        FROM mailbox_messages m WHERE m.recipient_id=$id AND m.state>0
+          AND (m.state=3 OR m.expires_at IS NULL OR m.expires_at>$now)
+          AND (m.gold>0 OR EXISTS(SELECT 1 FROM mailbox_attachments a WHERE a.mail_id=m.mail_id AND a.claimed=0))
+        """;
+
     static MailboxEntry? ReadMail(SqliteConnection db, SqliteTransaction tx, ushort characterId, uint id)
     {
         using var command = db.CreateCommand();
@@ -135,19 +158,19 @@ internal sealed partial class CharacterRepository
         return entry with { Attachments = attachments.ToImmutable(), GoldSource = ReadAuctionGoldSource(db, tx, id) };
     }
 
-    public ImmutableArray<MailboxClaim> LoadMailClaims(AccountOwners.Lease owner, ushort characterId, ImmutableArray<uint> ids, long now) => owner.Execute(() =>
+    public ImmutableArray<MailboxClaim> LoadMailClaims(AccountOwners.Lease owner, ushort characterId, ImmutableArray<uint> ids, long now, bool allPending = false) => owner.Execute(() =>
     {
         using var db = database.Open();
         using var tx = db.BeginRead();
         RequireMailOwner(db, tx, owner, characterId);
-        var claims = ReadClaims(db, tx, characterId, ids, now);
+        var claims = ReadClaims(db, tx, characterId, ids, now, allPending);
         tx.Commit();
         return claims;
     });
 
-    static ImmutableArray<MailboxClaim> ReadClaims(SqliteConnection db, SqliteTransaction tx, ushort characterId, ImmutableArray<uint> ids, long now)
+    static ImmutableArray<MailboxClaim> ReadClaims(SqliteConnection db, SqliteTransaction tx, ushort characterId, ImmutableArray<uint> ids, long now, bool allPending = false)
     {
-        ValidateMailIds(ids);
+        ValidateMailIds(ids, allPending);
         var mails = new Dictionary<uint, MailboxEntry?>();
         var claims = ImmutableArray.CreateBuilder<MailboxClaim>();
         using var command = db.CreateCommand();
@@ -176,9 +199,11 @@ internal sealed partial class CharacterRepository
         return claims.ToImmutable();
     }
 
-    static void ValidateMailIds(ImmutableArray<uint> ids)
+    static void ValidateMailIds(ImmutableArray<uint> ids, bool allPending = false)
     {
-        if (ids.IsDefault || ids.Length is < 1 or > 100 || ids.Any(id => id == 0 || id >= 0x80000000 || id == MailboxAttachment.ClaimFlag) ||
+        // 普通请求维持原100条上限；GM全部领取只放行服务端枚举的真实邮件号，不接受附件引用。
+        if (ids.IsDefaultOrEmpty || !allPending && ids.Length > 100 || allPending && ids.Any(id => id >= MailboxAttachment.ClaimFlag) ||
+            ids.Any(id => id == 0 || id >= 0x80000000 || id == MailboxAttachment.ClaimFlag) ||
             ids.Distinct().Count() != ids.Length)
             throw new InvalidDataException("邮件对象列表无效");
     }
@@ -248,7 +273,7 @@ internal sealed partial class CharacterRepository
         RequireMailOwner(db, tx, owner, expected.Id);
         var ids = plan.Claims.Select(claim => claim.ClaimId).ToImmutableArray();
         long now = Math.Max(plan.Now, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-        var current = ReadClaims(db, tx, expected.Id, ids, now);
+        var current = ReadClaims(db, tx, expected.Id, ids, now, plan.AllPending);
         if (current.Length != plan.Claims.Length || current.Where((claim, index) =>
             claim.Mail.Revision != plan.Claims[index].Mail.Revision || claim.Mail.Gold != plan.Claims[index].Mail.Gold ||
             claim.Mail.GoldSource != plan.Claims[index].Mail.GoldSource ||
@@ -296,9 +321,18 @@ internal sealed partial class CharacterRepository
         // 原成功附件已真实入包并完成原认领/审计；来源随本笔原事务一起提交。
         ApplyBattlePassUndefeatedSongMail(db, tx, owner.Account, expected.Id, plan, DateTimeOffset.FromUnixTimeSeconds(now));
         var continuedRecipient = continuedGold ? FindMailRecipientById(db, tx, expected.Id) : null;
+        int? pendingCount = null;
+        if (plan.IncludePendingCount)
+        {
+            command.Parameters.Clear();
+            command.Parameters.AddWithValue("$id", character.Id);
+            command.Parameters.AddWithValue("$now", now);
+            command.CommandText = "SELECT COUNT(*) " + PendingMailFilter;
+            pendingCount = checked((int)(long)command.ExecuteScalar()!);
+        }
         tx.Commit();
         return new(MailboxError.None, character) { Claimed = plan.Results,
-            Recipient = continuedRecipient };
+            Recipient = continuedRecipient, PendingCount = pendingCount };
     });
 
     // force：仅供开发 GM 强制删除（state=0）。跳过「未领取资产」「已过期」两条常规限制，

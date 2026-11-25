@@ -23,7 +23,7 @@ internal static partial class Strongway2019DungeonHandlerTests
         await RunEntryFeedbackResourcesAsync(pvf, towns, items);
         int before = Count;
         var activity = new Strongway2019Catalog(pvf);
-        using var f = new Strongway2019MatchingTests.Fixture(towns, activity);
+        using var f = new Strongway2019MatchingTests.Fixture(towns, activity, rewardItems: items.Items);
         var first = f.Team(); var second = f.Team();
         var matching = new Strongway2019MatchingService(f.Parties, activity, f.Clock);
         var ticket = matching.Queue(first[0], first.Select(session => session.PrepareStrongway2019Admission(5360, true)!).ToArray())!;
@@ -74,7 +74,7 @@ internal static partial class Strongway2019DungeonHandlerTests
     {
         var activity = new Strongway2019Catalog(pvf);
         var growth = CharacterGrowthCatalog.Load(pvf);
-        using var f = new Strongway2019MatchingTests.Fixture(towns, activity, growth);
+        using var f = new Strongway2019MatchingTests.Fixture(towns, activity, growth, rewardItems: items.Items);
         var first = f.Team(count: members); var second = f.Team(count: members); var sessions = first.Concat(second).ToArray();
         var matching = new Strongway2019MatchingService(f.Parties, activity, f.Clock);
         var ticket = matching.Queue(first[0], first.Select(session => session.PrepareStrongway2019Admission(5360, true)!).ToArray())!;
@@ -219,8 +219,8 @@ internal static partial class Strongway2019DungeonHandlerTests
         Task Drain() => Task.WhenAll(senders.Select(sender => sender.DrainAsync()));
         Task<CommandResult> Symbol(int index, uint side, uint value) => registry.DispatchAsync(contexts[index],
             new Packet(1, 1525, Network.Builders.Strongway2019Packets.Symbol(side, 6, value)[1..]));
-        int MailCount(DfoServer.Game.Session.GameSession session) => f.Repository.LoadMailbox(
-            session.CaptureSocialActor()!.Owner, session.Selected!.Id, f.Clock.GetUtcNow().ToUnixTimeSeconds()).Entries.Length;
+        int MailCount(DfoServer.Game.Session.GameSession session) => Strongway2019MatchingTests.Delivered(f.Repository,
+            session.CaptureSocialActor()!.Owner, session.Selected!.Id, f.Clock.GetUtcNow().ToUnixTimeSeconds());
     }
 
     static uint[] Progress(List<(byte Kind, ushort Opcode, byte[] Body)> frames, uint side, uint kind) => frames

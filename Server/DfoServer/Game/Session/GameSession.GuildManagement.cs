@@ -9,6 +9,7 @@ internal sealed record GuildManagementReceipt(Character Character, GuildManageme
     public bool EvacuatedHall { get; init; }
     public bool GradeChanged { get; init; }
     public bool ActorChanged { get; init; }
+    public bool AuraChanged { get; init; }
 }
 
 internal sealed partial class GameSession
@@ -61,6 +62,8 @@ internal sealed partial class GameSession
                 bool gradeChanged = character.Guild?.Grade != state?.Grade;
                 bool actorChanged = character.Guild?.Id != state?.Guild.Id || character.Guild?.Name != state?.Guild.Name ||
                     character.Guild?.Appearance != state?.Guild.Appearance;
+                bool auraChanged = (character.Guild?.Appearance.AuraMark ?? uint.MaxValue) != (state?.Guild.Appearance.AuraMark ?? uint.MaxValue) ||
+                    (character.Guild?.Appearance.AuraFrame ?? uint.MaxValue) != (state?.Guild.Appearance.AuraFrame ?? uint.MaxValue);
                 Selected = character with { Guild = state?.Guild };
                 bool evacuated = state is null && Phase == SessionPhase.Town && towns.IsGuildHall(character.Position, completed);
                 if (evacuated)
@@ -75,7 +78,7 @@ internal sealed partial class GameSession
                 bool Current() => owner.IsCurrent && Ready && SelectionEpoch == epoch &&
                     guildManagementVersion == version && ReferenceEquals(Selected, installed);
                 return new GuildManagementReceipt(installed, state, joined, Current)
-                    { EvacuatedHall = evacuated, GradeChanged = gradeChanged, ActorChanged = actorChanged };
+                    { EvacuatedHall = evacuated, GradeChanged = gradeChanged, ActorChanged = actorChanged, AuraChanged = auraChanged };
             });
         }
         catch (InvalidOperationException) when (!owner.IsCurrent) { return null; }

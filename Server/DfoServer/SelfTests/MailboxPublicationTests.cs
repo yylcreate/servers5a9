@@ -101,6 +101,23 @@ internal static class MailboxPublicationTests
             session.Phase == SessionPhase.Unselected && !session.Ready, "匹配角色强制小退后回到选角（角色名不区分大小写）");
         TestCheck.That(!await online.ForceReturnToSelectionAsync(account) && hookCalls == 1, "已在选角界面时再次强制小退无效果");
         session.Select(0); session.MarkReady();
+        session.ReturnToSelectionRequested = () => throw new InvalidOperationException("unguarded-should-not-run");
+        session.ReturnToSelectionGuardedRequested = guard =>
+        {
+            if (!guard()) return Task.FromResult(false);
+            session.ReturnToRoster();
+            return Task.FromResult(true);
+        };
+        TestCheck.That(!await online.ForceReturnToSelectionAsync(account, "OtherRole") && session.Selected is not null,
+            "安装守卫小退钩子且角色名不符时拒绝踢下线");
+        session.ReturnToSelectionGuardedRequested = _ => Task.FromException<bool>(new OperationCanceledException());
+        TestCheck.That(!await online.ForceReturnToSelectionAsync(account),
+            "强制小退遇到取消异常时受控返回false");
+        session.ReturnToSelectionGuardedRequested = _ => Task.FromException<bool>(new IOException("disconnect-race"));
+        TestCheck.That(!await online.ForceReturnToSelectionAsync(account),
+            "强制小退遇到断线IO异常时受控返回false");
+        session.ReturnToSelectionGuardedRequested = null;
+        session.ReturnToSelectionRequested = null;
         var ownerReceipt = new MailboxReceipt(session.Selected!, fixture.ReceiverOwner.Generation, session.SelectionEpoch);
         using var replacement = fixture.Owners.Acquire(fixture.ReceiverOwner.Account, () => { });
         session.NotifyMailbox(fixture.Receiver.Id);

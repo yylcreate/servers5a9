@@ -31,6 +31,11 @@ internal static class ClearAvatarTcpTests
         else
         {
             cases.Add(("ClearWeapon", 10, weaponTemplate.Id, 0, 0));
+            const int ordinaryWeaponAvatar = 101600226;
+            That(resources.ItemResources.Items.Get(ordinaryWeaponAvatar) is
+                { Kind: ItemKind.Avatar, EquipmentSlot: 10, CloneAvatar: false },
+                "实物回归使用名册中已登记的普通武器装扮");
+            cases.Add(("WeaponSwap", 10, weaponTemplate.Id, ordinaryWeaponAvatar, 0));
             Console.WriteLine($"Clear weapon TCP fixture: template={weaponTemplate.Id}, slot=10, job=0, level=95, minimumLevel={weaponTemplate.MinimumLevel}, jobs={weaponTemplate.Jobs}, requiredSkill={weaponTemplate.RequiredSkill}");
         }
         var roles = new List<Character>();
@@ -56,10 +61,10 @@ internal static class ClearAvatarTcpTests
                     That(role.Job == 0 && role.Level == 95 && role.GrowType == 0 &&
                         role.Inventory.Skins.Selected == 0 && role.Inventory.AccountSkins.Selected == 0 &&
                         clone.Avatar is { ClearAvatarId: 0, ClearAvatarSourceUid: 0 } &&
-                        role.Inventory.Find(new(InventoryListType.Equipment, 10)) is null &&
+                        (role.Inventory.Find(new(InventoryListType.Equipment, 10))?.Core.ItemId ?? 0) == row.Original &&
                         role.Inventory.Find(new(InventoryListType.Equipment, 12)) is not null &&
                         InventoryMoveService.Allows(role, new(InventoryListType.Equipment, 10), clone.Core, resources.ItemResources.Items),
-                        "真实候选可供原角色穿戴，初始克隆无外观来源、武器装扮槽为空且普通武器独立存在");
+                        "克隆可供原角色穿戴且初始无来源，武器装扮槽符合夹具配置，真实武器独立存在");
                 }
             }
         await fixture.StartAsync();
@@ -74,7 +79,7 @@ internal static class ClearAvatarTcpTests
                 peer.Send(19, Move(row.Clone, row.Slot, row.Original));
                 peer.Expect(1, 19, Build(w => { w.Write((byte)1); w.Write((byte)1); w.Write((short)0);
                     w.Write(1); w.Write((byte)3); w.Write(row.Slot); }));
-                InventoryDeltaTestChecks.Read(peer, 1, 0, row.Original);
+                // 返回包裹的原件内容未变，ACK后直接进入来源/橱窗同步，不销毁重建。
                 if (row.Original != 0)
                 {
                     peer.Expect(0, 1449, Sources(row.Slot, 0));
@@ -148,7 +153,7 @@ internal static class ClearAvatarTcpTests
         {
             peer.Select(roles[0].Slot); peer.Barrier();
             peer.Send(19, MoveFrom(1, cases[0].Clone, 0));
-            peer.Expect(1, 19); InventoryDeltaTestChecks.Read(peer, 1, 1, 0); peer.Expect(0, 0x063F);
+            peer.Expect(1, 19); peer.Expect(0, 0x063F);
             Verify(peer.Expect(0, 2).Body, peer.Expect(0, 2).Body, cases[0].Name, 3, cases[0].Clone, 0, 0);
             peer.Barrier();
             var detail = JsonSerializer.Deserialize<AvatarDetail>((string)fixture.Query("""
@@ -163,7 +168,7 @@ internal static class ClearAvatarTcpTests
                 w.Write((byte)3); w.Write((short)3); w.Write(cases[0].Clone); w.Write(1);
                 w.Write((byte)1); w.Write((short)1); w.Write(0); w.Write(0); w.Write(-1); w.Write((ushort)0);
             }));
-            peer.Expect(1, 19); InventoryDeltaTestChecks.Read(peer, 1, 1, cases[0].Clone); peer.Expect(0, 0x063F);
+            peer.Expect(1, 19); peer.Expect(0, 0x063F);
             peer.Expect(0, 2); peer.Expect(0, 2); peer.Barrier();
         }
         // 已有克隆卸下后覆盖另一真实实例，必须重采样该实例，而不是沿用旧来源UID。
@@ -171,9 +176,9 @@ internal static class ClearAvatarTcpTests
         {
             peer.Select(roles[0].Slot); peer.Barrier();
             peer.Send(19, MoveFrom(3, cases[0].Original, 0));
-            peer.Expect(1, 19); InventoryDeltaTestChecks.Read(peer, 1, 3, 0); peer.Expect(0, 0x063F); peer.Expect(0, 2); peer.Expect(0, 2); peer.Barrier();
+            peer.Expect(1, 19); peer.Expect(0, 0x063F); peer.Expect(0, 2); peer.Expect(0, 2); peer.Barrier();
             peer.Send(19, MoveFrom(1, cases[0].Clone, cases[0].Original));
-            peer.Expect(1, 19); InventoryDeltaTestChecks.Read(peer, 1, 1, cases[0].Original);
+            peer.Expect(1, 19);
             peer.Expect(0, 1449, Sources(3, 1)); peer.Expect(0, 0x063F); peer.Expect(0, 2); peer.Expect(0, 2); peer.Barrier();
             var detail = JsonSerializer.Deserialize<AvatarDetail>((string)fixture.Query("""
                 SELECT a.detail FROM inventory_avatar_details a JOIN character_inventory_slots s ON s.item_uid=a.item_uid
@@ -190,7 +195,8 @@ internal static class ClearAvatarTcpTests
                 peer.Send(19, MoveFrom(1, id, 0));
                 peer.Expect(1, 19, Build(w => { w.Write((byte)1); w.Write((byte)1); w.Write((short)1);
                     w.Write(1); w.Write((byte)3); w.Write((short)3); }));
-                InventoryDeltaTestChecks.Read(peer, 1, 1, id == cases[0].Original ? cases[0].Clone : cases[0].Original);
+                if (id == cases[0].Original)
+                    InventoryDeltaTestChecks.Read(peer, 1, 1, cases[0].Clone);
                 peer.Expect(0, 1449); peer.Expect(0, 0x063F); peer.Expect(0, 2); peer.Expect(0, 2);
                 peer.Barrier();
             }
@@ -237,12 +243,54 @@ internal static class ClearAvatarTcpTests
             Verify(packets[2].Body, packets[3].Body, cases[1].Name, 3, 101500878, 0, 0);
             peer.Barrier();
         }
+        int weaponSwap = cases.FindIndex(entry => entry.Slot == 10 && entry.Original > 0);
+        if (weaponSwap >= 0)
+        {
+            var row = cases[weaponSwap];
+            using var peer = Open(fixture);
+            peer.Select(roles[weaponSwap].Slot);
+            peer.Barrier();
+            // 城镇脱下当前克隆，穿普通武器装扮，再换穿克隆。
+            peer.Send(19, Build(writer =>
+            {
+                writer.Write((byte)3); writer.Write(row.Slot); writer.Write(row.Clone); writer.Write(1);
+                writer.Write((byte)1); writer.Write((short)1); writer.Write(0);
+                writer.Write(0); writer.Write(-1); writer.Write((ushort)0);
+            }));
+            peer.Expect(1, 19);
+            InventoryDeltaTestChecks.Read(peer, 1, 1, row.Clone);
+            peer.Expect(0, 1449, Sources(row.Slot, -1));
+            peer.Expect(0, 0x063F);
+            peer.Expect(0, 2);
+            peer.Expect(0, 2);
+            peer.Barrier();
+            peer.Send(19, Move(row.Original, row.Slot, 0));
+            peer.Expect(1, 19);
+            peer.Expect(0, 0x063F);
+            Verify(peer.Expect(0, 2).Body, peer.Expect(0, 2).Body, row.Name, row.Slot, row.Original, 0, 7);
+            peer.Barrier();
+            peer.Send(19, Move(row.Clone, row.Slot, row.Original, source: 1));
+            peer.Expect(1, 19);
+            peer.Expect(0, 1449, Sources(row.Slot, 1));
+            peer.Expect(0, 0x063F);
+            Verify(peer.Expect(0, 2).Body, peer.Expect(0, 2).Body, row.Name, row.Slot, row.Clone, row.Original, 7);
+            peer.Barrier();
+            That(fixture.Query("""
+                SELECT json_extract(a.detail,'$.ClearAvatarId'),json_extract(a.detail,'$.ClearAvatarSourceUid'),source.item_uid
+                FROM inventory_avatar_details a JOIN character_inventory_slots worn ON worn.item_uid=a.item_uid
+                JOIN character_inventory_slots source ON source.character_id=worn.character_id
+                WHERE worn.character_id=$p0 AND worn.list_type=3 AND worn.slot_index=10
+                  AND source.list_type=1 AND source.slot_index=1
+                """, peer.Id) is [[long sourceId, long sourceUid, long bagUid]] &&
+                sourceId == row.Original && sourceUid == bagUid,
+                "按城镇换穿流程保留克隆本体、刚被替换的真实武器装扮及其实例关联");
+        }
 
         static InventoryItem Item(long uid, InventorySlot position, int id) =>
             new(uid, position, new(id, ItemKind.Avatar, checked((int)uid))) { Avatar = new() { Color1 = 7, Color2 = 8 } };
-        static byte[] Move(int id, short slot, int original) => Build(w =>
+        static byte[] Move(int id, short slot, int original, short source = 0) => Build(w =>
         {
-            w.Write((byte)1); w.Write((short)0); w.Write(id); w.Write(1); w.Write((byte)3); w.Write(slot);
+            w.Write((byte)1); w.Write(source); w.Write(id); w.Write(1); w.Write((byte)3); w.Write(slot);
             w.Write(original); w.Write(0); w.Write(-1); w.Write((ushort)0);
         });
         static byte[] MoveFrom(short source, int id, int original) => Build(w =>

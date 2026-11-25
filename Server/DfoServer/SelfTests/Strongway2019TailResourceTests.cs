@@ -46,7 +46,7 @@ internal static class Strongway2019TailResourceTests
     static void RunAllowedAndExpiry(PvfArchive pvf, TownCatalog towns, ItemResources resources)
     {
         var activity = new Strongway2019Catalog(pvf);
-        using var f = new Strongway2019MatchingTests.Fixture(towns, activity);
+        using var f = new Strongway2019MatchingTests.Fixture(towns, activity, rewardItems: resources.Items);
         // 先走到06点前再入场，避免将活动3600秒限时与药品到期混为一谈。
         f.Clock.Advance(TimeSpan.FromHours(18) - TimeSpan.FromSeconds(30));
         var team = f.Team();
@@ -140,7 +140,7 @@ internal static class Strongway2019TailResourceTests
             pool.Rewards[^1] == new BoosterReward(108020483, 73, 1) &&
             pool.Rewards.All(row => resources.Items.Get(row.ItemId).Kind == ItemKind.Equipment),
             "027真实849件独立装备奖池保完整权重47109；need material不是开罐材料");
-        using var f = new Strongway2019MatchingTests.Fixture(towns);
+        using var f = new Strongway2019MatchingTests.Fixture(towns, rewardItems: resources.Items);
         var session = f.Team()[0];
         var owner = session.CaptureSocialActor()!.Owner;
         That(session.PlanAndCommitInventory(character => InventoryRewardGrantService.TryGrantBatch(character,

@@ -100,7 +100,8 @@ internal static partial class Strongway2019RewardTests
             reopened.ClaimStrongway2019Event(f.Owner, second, Plan(0)).MailId == 0, "删除领奖角色仍保留账号资格，其他角色不能重领");
         f.Sql("DROP TABLE account_strongway2019_event_claims; PRAGMA user_version=214");
         _ = new CharacterRepository(f.Path, rewardItems: f.Items);
-        That(f.Scalar("PRAGMA user_version") is 215L && f.Scalar("SELECT count(*) FROM account_strongway2019_event_claims") is 0L,
+        That(f.Scalar("PRAGMA user_version") is long upgradedVersion && upgradedVersion == SqliteMigrations.CurrentVersion &&
+            f.Scalar("SELECT count(*) FROM account_strongway2019_event_claims") is 0L,
             "214升级新增空领奖表，不更改既有通关和资产");
         Console.WriteLine($"PASS {Count - before} 强者之路五档活动任务与账号领奖原子性断言");
     }

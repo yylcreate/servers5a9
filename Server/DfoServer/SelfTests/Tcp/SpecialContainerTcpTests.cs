@@ -56,7 +56,6 @@ internal static class SpecialContainerTcpTests
             wornAvatar = peer.SpecialContainers[1].Body.AsSpan(5, 165).ToArray();
             peer.Send(19, Move(1, 0, 101550507, 3, 0, 0));
             peer.Expect(1, 19, Ack(1, 0, 3, 0));
-            InventoryDeltaTestChecks.Read(peer, 1, 0, 0);
             var presetSync = peer.Expect(0, 1599).Body;
             That(presetSync.Length == 49 && presetSync[0] == 0 && presetSync[5] == 1,
                 "穿戴变化实时回写1号橱窗：0x063F单条在Actor之前补发且部位数为1");
@@ -88,8 +87,7 @@ internal static class SpecialContainerTcpTests
             That(packets[3].Body[126] == 3, "reconnect Player includes avatar, pet and pet equipment together");
             peer.Send(19, Move(1, 2, 0, 3, 0, 101550507));
             peer.Expect(1, 19, Ack(1, 2, 3, 0));
-            var avatar = InventoryDeltaTestChecks.Read(peer, 1, 2, 101550507);
-            Bytes(avatar.AsSpan(5, 163), wornAvatar!.AsSpan(2), "时装卸下的局部差量保留原165B核心");
+            // ACK沿用原时装对象，下一帧必须是橱窗清空；完整包裹详情在重登后核对。
             var presetCleared = peer.Expect(0, 1599).Body;
             That(presetCleared is [0, 0, 0, 0, 0, 0], "卸下全部时装后1号橱窗同步为空部位");
             CreatureActor(peer.Expect(0, 2).Body, 63000, defaultPetName, "时装脱下不会清空仍穿戴的宠物");
@@ -113,6 +111,11 @@ internal static class SpecialContainerTcpTests
         {
             peer.Select();
             That(U16(peer.SpecialContainers[1].Body, 3) == 2 && U16(peer.SpecialContainers[2].Body, 1) == 3, "failed move remains rolled back after reconnect");
+            var restoredAvatar = peer.SpecialContainers[1].Body;
+            int restoredAt = 5 + Enumerable.Range(0, U16(restoredAvatar, 3))
+                .Single(index => U16(restoredAvatar, 5 + index * 165) == 2) * 165;
+            Bytes(restoredAvatar.AsSpan(restoredAt + 2, 163), wornAvatar!.AsSpan(2),
+                "ACK移动后重登的时装核心与完整详情逐字保持，只有包裹槽号改变");
             peer.Barrier();
         }
         That(fixture.Query("PRAGMA integrity_check") is [["ok"]] && fixture.Query("PRAGMA foreign_key_check").Length == 0,

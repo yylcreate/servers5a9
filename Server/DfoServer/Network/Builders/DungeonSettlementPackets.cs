@@ -47,7 +47,27 @@ internal static class DungeonSettlementPackets
 
     public static byte[] PlayResult(ushort actorId, DungeonSettlementPresentation presentation, IReadOnlyList<ushort>? members = null)
     {
-        if (members is null || members.Count == 0) members = [actorId];
+        ArgumentNullException.ThrowIfNull(presentation);
+        if (members is null || members.Count == 0)
+            return PlayResult(presentation, [new DungeonPlayResultMember(actorId, presentation.BestClearTimeMilliseconds, presentation.IsNewRecord)]);
+        var rows = new DungeonPlayResultMember[members.Count];
+        for (int index = 0; index < members.Count; index++)
+        {
+            ushort memberId = members[index];
+            rows[index] = memberId == actorId
+                ? new DungeonPlayResultMember(memberId, presentation.BestClearTimeMilliseconds, presentation.IsNewRecord)
+                : new DungeonPlayResultMember(memberId, presentation.ClearTimeMilliseconds, false);
+        }
+        return PlayResult(presentation, rows);
+    }
+
+    // ARAD 023816A0（0238184B..023818CF）：固定9B头携带本次通关耗时，随后每名成员7B（actorId:u16, bestClearTimeMs:u32, isNewRecord:u8）。
+    public static byte[] PlayResult(DungeonSettlementPresentation presentation, IReadOnlyList<DungeonPlayResultMember> members)
+    {
+        ArgumentNullException.ThrowIfNull(presentation);
+        ArgumentNullException.ThrowIfNull(members);
+        if (members.Count is < 1 or > 8)
+            throw new InvalidDataException("结算结果成员数越界");
         byte[] body = new byte[9 + 7 * members.Count];
         body[0] = presentation.RankGrade;
         BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(1), presentation.ClearTimeMilliseconds);
@@ -56,8 +76,10 @@ internal static class DungeonSettlementPackets
         body[8] = checked((byte)members.Count);
         for (int index = 0; index < members.Count; index++)
         {
-            BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(9 + 7 * index), members[index]);
-            BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(11 + 7 * index), presentation.ClearTimeMilliseconds);
+            var member = members[index];
+            BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(9 + 7 * index), member.ActorId);
+            BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(11 + 7 * index), member.BestClearTimeMilliseconds);
+            body[15 + 7 * index] = member.IsNewRecord ? (byte)1 : (byte)0;
         }
         return body;
     }
@@ -294,9 +316,9 @@ internal static class DungeonSettlementPackets
             for (int slot = 0; slot < 8; slot++)
             {
                 int length = checked(1 + original[at] * 8);
-                if (group != 1 && cards[slot] is { FreeSelected: true } selected)
+                if (group != 1 && cards[slot] is { } member)
                 {
-                    var reward = group == 0 ? selected.Free : selected.BlackDiamond;
+                    var reward = group == 0 ? member.Free : member.BlackDiamond;
                     var items = reward is null ? [] : Display(reward);
                     stream.WriteByte(checked((byte)items.Count));
                     foreach (var item in items) { writer.Write(item.Id); writer.Write(item.Count); }

@@ -483,6 +483,11 @@ internal static class Strongway2019MatchingTests
         Console.WriteLine($"PASS {Count - before} 首期真实活动revision切换清理旧排队资格并允许重新匹配");
     }
 
+    // v214起首期活动奖励背包有空位时直接入包，溢出才进邮箱；交付份数 = 邮件条数 + 背包内首期奖励实例数。
+    internal static int Delivered(CharacterRepository repository, DfoServer.Game.Accounts.AccountOwners.Lease owner, ushort character, long now) =>
+        repository.LoadMailbox(owner, character, now).Entries.Length + repository.List(owner).Single(role => role.Id == character)
+            .Inventory.Items.Count(item => item.Core.ItemId is 490012735 or 490012736 or 490012737);
+
     internal sealed class Fixture : IDisposable
     {
         readonly string path = Path.Combine(Path.GetTempPath(), "strongway-matching-" + Guid.NewGuid().ToString("N"));
@@ -502,9 +507,10 @@ internal static class Strongway2019MatchingTests
         readonly ServerEventService events;
         internal ServerEventService Events => events;
         internal void SetStrongway2019Active(bool active) => events.Override(ServerEventService.Strongway2019Id, active);
-        public Fixture(TownCatalog? loadedTowns = null, Strongway2019Catalog? activity = null, CharacterGrowthCatalog? growth = null, CharacterLearningState? initialLearning = null)
+        public Fixture(TownCatalog? loadedTowns = null, Strongway2019Catalog? activity = null, CharacterGrowthCatalog? growth = null, CharacterLearningState? initialLearning = null,
+            DfoServer.GameWorld.Items.ItemCatalog? rewardItems = null)
         {
-            Directory.CreateDirectory(path); repository = new(Path.Combine(path, "game.db"));
+            Directory.CreateDirectory(path); repository = new(Path.Combine(path, "game.db"), rewardItems: rewardItems);
             this.activity = activity;
             this.growth = growth;
             this.initialLearning = initialLearning;

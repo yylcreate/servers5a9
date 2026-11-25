@@ -50,6 +50,7 @@ internal static class DungeonSettlementSessionTests
         RetryCollectionRules();
         FreeCards(false);
         FreeCards(true);
+        PersonalCargoSellRequiresTown();
         DisabledClearCards();
         LostCardResult();
         LostFreeResult();
@@ -66,6 +67,7 @@ internal static class DungeonSettlementSessionTests
         AdventureSettlement();
         EquipmentRarityCards();
         GmEpicCards();
+        DungeonBestClearTimeTests.RunSessionAndStorage(towns, pvf, characters, itemResources);
         Console.WriteLine($"PASS {TestCheck.Count - before} 通关Session经验、冻结报告、空翻牌及返回断言（非实机）");
 
         void ZeroExperience()
@@ -577,6 +579,31 @@ internal static class DungeonSettlementSessionTests
                 "回城后旧计时及旧牌面不影响新阶段，重开库保留全部已提交资产");
 
             FormalDungeonSettlementResult CardSettle() => f.Session.SettleFormalDungeon(f.Created.Id,99,99,[4,5,6],dungeons,clear,growth,policy,luckyStarLimit:999);
+        }
+
+        void PersonalCargoSellRequiresTown()
+        {
+            using var f = new Fixture("CargoSellTown", towns, characters, learning, quests);
+            f.EditInventory(inventory => inventory with
+            {
+                Items = inventory.Items.Add(new(0, new(InventoryListType.PersonalCargo, 0),
+                    InventoryRewardGrantService.Create(itemResources.Items.Get(10400))))
+            });
+            f.SelectEntry();
+            Enter(f);
+            ClearRun(f);
+            Settle(f, [4, 5, 6]);
+            var shop = new InventoryShopService(itemResources.Items, itemResources.Shops, itemResources.GoldLimits, itemResources.EpicPieces);
+            var before = f.Session.Selected!;
+            Check(!f.Session.SellAtShop(new(new(InventoryListType.PersonalCargo, 0), 1, 1000, 1000, 0), shop).Accepted &&
+                f.Session.Selected!.Inventory.Find(new(InventoryListType.PersonalCargo, 0)) is not null && Same(before, f.Read()),
+                "结算窗口不能通过商店出售个人仓库物品");
+            Check(f.Session.SellAtShop(new(new(InventoryListType.Equipment, 12), 1, 1000, 1000, 0), shop).Accepted,
+                "结算窗口仍允许出售角色装备/背包物品");
+            f.Session.ReturnFromFormalDungeon();
+            Check(f.Session.SellAtShop(new(new(InventoryListType.PersonalCargo, 0), 1, 0, 0, 0), shop).Accepted &&
+                f.Session.Selected!.Inventory.Find(new(InventoryListType.PersonalCargo, 0)) is null,
+                "回到城镇后仍可在商店正常出售个人仓库物品");
         }
 
         void CommittedSettlement()

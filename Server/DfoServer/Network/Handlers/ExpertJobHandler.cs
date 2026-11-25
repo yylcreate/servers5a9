@@ -263,13 +263,15 @@ internal sealed partial class ExpertJobHandler(QuestCatalog quests, ExpertJobScr
         bool Guard() => context.Owner.Execute(() => ReferenceEquals(context.Session.Selected, captured.Selected) &&
             context.Session.SelectionEpoch == captured.SelectionEpoch && context.Session.Phase == captured.Phase);
         var current = captured.Character;
-        if (current is not null && request.OwnerActor != current.Id && request.SourceList == 0 && request.SourceSlot <= short.MaxValue)
+        bool helperMachine = request.OwnerActor == 0;
+        if (!helperMachine && current is not null && request.OwnerActor != current.Id && request.SourceList == 0 && request.SourceSlot <= short.MaxValue)
             return await TradeStoreAsync(context, request.OwnerActor, 3, candidate => disassembly?.Plan(candidate,
                 new(InventoryListType.Main, (short)request.SourceSlot), ownMachine: false));
         // 本人机器与跨玩家店铺分别结算，后者必须双账号原子提交。
-        var plan = current is not null && request.OwnerActor == current.Id && request.SourceList == 0 &&
+        var sourceSlot = new InventorySlot(InventoryListType.Main, unchecked((short)request.SourceSlot));
+        var plan = current is not null && (helperMachine || request.OwnerActor == current.Id) && request.SourceList == 0 &&
             request.SourceSlot <= short.MaxValue && context.Activity?.BlocksTownActions != true
-            ? disassembly?.Plan(current, new(InventoryListType.Main, (short)request.SourceSlot)) : null;
+            ? disassembly?.Plan(current, sourceSlot, helperMachine: helperMachine) : null;
         var committed = plan is null ? InventoryResult.Reject(19) : context.Session.CommitExpertJobAction(plan, quests);
         if (!committed.Accepted || committed.Receipt is not { } receipt || plan?.Disjoint is not { } products)
         {
@@ -277,28 +279,30 @@ internal sealed partial class ExpertJobHandler(QuestCatalog quests, ExpertJobScr
             return CommandResult.Handled;
         }
         bool Current() => context.Session.CanPublishInventory(receipt);
-        // ACK235自身消费源和安装主背包产物，不能再用增量包叠加同一份奖励。
+        // ACK235自身消费源和安装产物。助手随后读取绝对槽位差量，供下一个物品做身份复核。
         await context.Reply(CmdPacketType.REQUEST_DISJOINT_ITEM,
-            ExpertJobPackets.DisjointResult(current!.Id, products, receipt.Character.Inventory.Gold, (uint)receipt.Character.ExpertMachineEndurance),
+            ExpertJobPackets.DisjointResult(request.OwnerActor, products, receipt.Character.Inventory.Gold,
+                helperMachine ? 0u : (uint)receipt.Character.ExpertMachineEndurance),
             "expert_job_machine_disjoint", Current);
         var acknowledged = plan.Inventory.ChangedSlots.Where(slot => slot.List == InventoryListType.Main).ToHashSet();
         foreach (var kind in plan.Inventory.ChangedCurrencies)
             if (ItemSlotBoundService.CurrencySlot(kind) is { } slot) acknowledged.Add(new(InventoryListType.Main, slot));
-        await inventory.RefreshAsync(context, committed, acknowledgedSlots: acknowledged);
+        await inventory.RefreshAsync(context, committed, acknowledgedSlots: helperMachine ? null : acknowledged);
         if (plan.Inventory.EquipmentDisjoint is { } fact && Current())
         {
             try { await DfoServer.Network.Projection.BattlePassMissionProjection.RefreshAsync(context, fact.Clock.GetUtcNow()); }
             catch (System.Data.Common.DbException error) { throw new IOException("Committed machine disjoint publication failed", error); }
         }
-        RefreshOpenStore(context, receipt.Character);
+        if (!helperMachine) RefreshOpenStore(context, receipt.Character);
         // gain exp允许抽到0；只有熟练度实际改变才重装Actor，避免批量分解重复重建角色。
-        if (receipt.Character.ExpertJobExperience != current.ExpertJobExperience)
+        if (!helperMachine && receipt.Character.ExpertJobExperience != plan.Expected.ExpertJobExperience)
             await context.Notify(NotiPacketType.USERINFO, TownPackets.Actor(receipt.Character, context.Session.ReadPvpGrade(receipt.Character), context.Channel,
                 sceneState: ActorSceneState(receipt.Phase), adventureName: context.Session.ReadAdventureName(), premiumPcRoom: context.Session.PremiumPcRoom, returningAdventurerType: context.Session.ReturningAdventurerType, marriage: context.MarriageAppearance), "expert_job_disjoint_actor", Current);
         // 0236FDB0已将ACK235尾部耐久写入当前机器及本人副职业；不用205再次初始化窗口。
-        log.Write("expert_job_disjoint", new { Connection = context.Id, Character = current.Id, Accepted = true,
-            Rule = "pvf-disjointer-v1", request.SourceSlot, SourceItem = current.Inventory.Find(new(InventoryListType.Main, (short)request.SourceSlot))?.Core.ItemId,
-            current.ExpertMachineGrade, Rewards = products.Rewards, receipt.Character.ExpertMachineEndurance });
+        log.Write("expert_job_disjoint", new { Connection = context.Id, Character = plan.Expected.Id, Accepted = true,
+            Rule = "pvf-disjointer-v1", request.SourceSlot, SourceItem = plan.Expected.Inventory.Find(new(InventoryListType.Main, (short)request.SourceSlot))?.Core.ItemId,
+            MachineGrade = helperMachine ? 11 : plan.Expected.ExpertMachineGrade, helperMachine,
+            Rewards = products.Rewards, receipt.Character.ExpertMachineEndurance });
         return CommandResult.Handled;
     }
 
@@ -422,22 +426,13 @@ internal sealed partial class ExpertJobHandler(QuestCatalog quests, ExpertJobScr
 
     async Task<CommandResult> CreatePrivateStoreAsync(GameConnectionContext context, Packet packet)
     {
-        PrivateStoreCreateRequest parsed;
-        try { parsed = ExpertJobRequests.ReadCreatePrivateStore(packet.Body); }
+        try { _ = ExpertJobRequests.ReadCreatePrivateStore(packet.Body); }
         catch (InvalidDataException)
         {
             await context.Reply(CmdPacketType.CREATE_PRIVATE_STORE, ExpertJobPackets.Fail(19), "private_store_create_malformed");
             return CommandResult.Handled;
         }
-        var character = context.Owner.Execute(() => context.Session.Selected);
-        if (character is null || context.Activity?.BlocksTownActions == true || stores is null)
-        {
-            await context.Reply(CmdPacketType.CREATE_PRIVATE_STORE, ExpertJobPackets.Fail(19), "private_store_create_rejected");
-            return CommandResult.Handled;
-        }
-        var record = new PrivateStoreRecord(character.Id, parsed.Title, character.Position.Town, character.Position.Area, [.. parsed.Offers]);
-        stores.OpenPrivateStore(record);
-        await context.Reply(CmdPacketType.CREATE_PRIVATE_STORE, ExpertJobPackets.PrivateStoreOpened(character.Id, parsed.Title), "private_store_opened");
+        await context.Reply(CmdPacketType.CREATE_PRIVATE_STORE, ExpertJobPackets.Fail(19), "private_store_create_rejected");
         return CommandResult.Handled;
     }
 
@@ -458,13 +453,7 @@ internal sealed partial class ExpertJobHandler(QuestCatalog quests, ExpertJobScr
             await context.Reply(CmdPacketType.ENTER_PRIVATE_STORE, ExpertJobPackets.Fail(19), "private_store_enter_malformed");
             return CommandResult.Handled;
         }
-        ushort actor = ExpertJobRequests.ReadEnterStore(packet.Body);
-        if (actor == 0 || stores is null || !stores.TryGetPrivateStore(actor, out var store))
-        {
-            await context.Reply(CmdPacketType.ENTER_PRIVATE_STORE, ExpertJobPackets.Fail(19), "private_store_enter_missing");
-            return CommandResult.Handled;
-        }
-        await context.Reply(CmdPacketType.ENTER_PRIVATE_STORE, ExpertJobPackets.PrivateStoreEntered(store), "private_store_entered");
+        await context.Reply(CmdPacketType.ENTER_PRIVATE_STORE, ExpertJobPackets.Fail(19), "private_store_enter_rejected");
         return CommandResult.Handled;
     }
 
@@ -476,31 +465,19 @@ internal sealed partial class ExpertJobHandler(QuestCatalog quests, ExpertJobScr
 
     async Task<CommandResult> VerifyPrivateStoreItemAsync(GameConnectionContext context, Packet packet)
     {
-        await context.Reply(CmdPacketType.VERIFY_PRIVATE_STORE_ITEM, [1], "private_store_item_verified");
+        await context.Reply(CmdPacketType.VERIFY_PRIVATE_STORE_ITEM, ExpertJobPackets.Fail(19), "private_store_item_rejected");
         return CommandResult.Handled;
     }
 
     async Task<CommandResult> BuyPrivateStoreItemAsync(GameConnectionContext context, Packet packet)
     {
-        PrivateStoreBuyRequest parsed;
-        try { parsed = ExpertJobRequests.ReadBuyPrivateStoreItem(packet.Body); }
+        try { _ = ExpertJobRequests.ReadBuyPrivateStoreItem(packet.Body); }
         catch (InvalidDataException)
         {
             await context.Reply(CmdPacketType.BUY_PRIVATE_STORE_ITEM, ExpertJobPackets.Fail(19), "private_store_buy_malformed");
             return CommandResult.Handled;
         }
-        var buyer = context.Owner.Execute(() => context.Session.Selected);
-        if (buyer is null || stores is null || !stores.TryGetPrivateStore(parsed.OwnerActor, out var store) ||
-            !store.TryPurchase(parsed.StallSlot, parsed.Count, parsed.UnitPrice, out var purchased, out var updated, out uint totalPrice) ||
-            purchased.ItemId != parsed.ItemId || buyer.Inventory.Gold < totalPrice || !stores.TryUpdatePrivateStore(store, updated))
-        {
-            await context.Reply(CmdPacketType.BUY_PRIVATE_STORE_ITEM, ExpertJobPackets.Fail(19), "private_store_buy_rejected");
-            return CommandResult.Handled;
-        }
-        int remaining = updated.Offers.FirstOrDefault(row => row.StallSlot == parsed.StallSlot)?.Count ?? 0;
-        await context.Reply(CmdPacketType.BUY_PRIVATE_STORE_ITEM,
-            ExpertJobPackets.PrivateStoreBought(parsed.OwnerActor, parsed.StallSlot, remaining, buyer.Inventory.Gold - totalPrice),
-            "private_store_bought");
+        await context.Reply(CmdPacketType.BUY_PRIVATE_STORE_ITEM, ExpertJobPackets.Fail(19), "private_store_buy_rejected");
         return CommandResult.Handled;
     }
 

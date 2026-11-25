@@ -30,6 +30,7 @@ internal sealed partial class DungeonHandler
         if (despairRewards is null || titles is null || titleProjection is null || inventoryProjection is null)
             throw new InvalidOperationException("绝望正式通关缺少完整奖励与称号投影依赖");
         if (context.Session.CompleteDungeonDespair(despairRewards, dungeons.Despair, titles) is not { } receipt) return;
+        DungeonClearAnnouncementProjection.Despair(context, receipt, announcementOnline);
         bool Guard() => context.Session.CanPublishDespairClear(receipt);
         if (receipt.Title.Plan is not null)
             await titleProjection.PublishAsync(context, receipt.Title, inventoryProjection);

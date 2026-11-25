@@ -13,18 +13,21 @@ internal static class StartupTcpTests
         TestCheck.That(File.Exists(fixture.Database) && Directory.GetFiles(fixture.Options.DataDirectory, "*.db").Length == 1,
             "CLI startup creates one database for accounts and game data");
         TestCheck.That(File.Exists(Path.Combine(fixture.Root, "Data", "Pvf", "Script.pvf")), "PVF is consumed from the fixed Data/Pvf directory");
-        using (var peer = new TcpPeer(fixture.Options.GamePort, "127.0.0.2"))
+        using (var peer = new TcpPeer(fixture.Options.GamePort, "127.0.0.2", fixture: fixture, account: "different-source"))
         {
             peer.Expect(0, 1);
             peer.Send(1562, NativeLoginWire.Precheck("different-source"));
             peer.Expect(1, 1562, [1]);
             peer.Send(1, NativeLoginWire.Login("different-source", NativeLoginWire.Digest));
             peer.Expect(1, 1);
+            peer.ReadPrivilegeSelectionEvent();
+            TestCheck.That(peer.Expect(0, 1643).Body.Length == 496, "startup login sends privilege roster before player roster");
             peer.Expect(0, 2);
             peer.Send(65535, [0xca, 0xfe, 0xba, 0xbe]);
             peer.Send(65534, []);
             peer.Send((ushort)CmdPacketType.GIVEUP_GAME, [0xab]);
             peer.Send((ushort)CmdPacketType.CLIENT_SPEC_STATISTIC, Encoding.ASCII.GetBytes(NativeLoginWire.Digest));
+            peer.Send((ushort)CmdPacketType.SOUND_MEMORY_USAGE, [0, 0, 0, 0]);
             // 后继合法命令同时证明未处理包没有伪造ACK，也没有关闭连接。
             peer.Send((ushort)CmdPacketType.EXIT, [1]);
             peer.Expect(1, 3, [1]);
@@ -39,9 +42,12 @@ internal static class StartupTcpTests
             stdout.Contains("#ch.10") && stdout.Contains("disabled"), "actual startup exposes channel, game, GM and disabled capture");
         TestCheck.That(stdout.Contains("Opcode=65535 (0xFFFF)") && stdout.Contains("Body=CAFEBABE") && stdout.Contains("Body=empty") &&
             stdout.Contains("Name=GIVEUP_GAME Length=1 Body=AB"), "stdout covers unknown, empty, and registered-but-unhandled packets");
-        TestCheck.That(stdout.Split("Unhandled packet:").Length == 5 && stdout.Contains("Body=[login-redacted]") &&
+        TestCheck.That(stdout.Split("Unhandled packet:").Length == 4 &&
+            stdout.Split("[INFO] [client_telemetry]").Length == 3 &&
+            stdout.Contains("Name=SOUND_MEMORY_USAGE Length=4 Body=00000000") &&
+            stdout.Contains("Body=[login-redacted]") &&
             !stdout.Contains(NativeLoginWire.Digest) && !stdout.Contains(Convert.ToHexString(Encoding.ASCII.GetBytes(NativeLoginWire.Digest))),
-            "unhandled events print once and authentication bytes remain redacted");
+            "unknown packets warn once, known telemetry is informational, and authentication bytes remain redacted");
         TestCheck.That(stdout.Contains("[authenticated]") && stdout.Contains("[connected]") && stdout.Contains("[disconnected]") &&
             stdout.Contains("[stopped]") && !stdout.Contains("[send]") && !stdout.Contains("[recv]"), "stdout shows lifecycle without routine packet events");
         TestCheck.That(stdout.Contains("Loading Script.pvf...") && stdout.Contains("Game server listening on TCP") &&

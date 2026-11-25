@@ -33,10 +33,10 @@ internal static partial class TagEvildomTcpTests
     static Task VerifyExpiredStandbyAsync(TcpTestFixture fixture, TcpTestResources resources, int port, Character primary, Character standby)
     {
         long now = fixture.UtcNow.ToUnixTimeSeconds();
-        var definition = resources.Learning.Get(0, 5);
+        var definition = resources.Learning.Get(standby.Job, 5);
         int Cap(int extra)
         {
-            int rank = Math.Min(definition.GetMaximum(0), definition.DeclaredMaximumLevels![0]);
+            int rank = Math.Min(definition.GetMaximum(standby.GrowType), definition.DeclaredMaximumLevels![standby.GrowType]);
             while (rank > 0 && definition.GetOrdinaryNextRequiredCharacterLevel(rank - 1) > 95 + extra) rank--;
             return rank;
         }
@@ -46,14 +46,14 @@ internal static partial class TagEvildomTcpTests
         int before = active.Trees[0].Skills.Single(skill => skill.Id == 5).Level;
         // 期限和资格沿同一fixture时钟；Catalog重载内部读墙钟，改用其既有显式资格规划入口。
         int contractLevels = resources.Learning.ActiveExpertContractLevels(active.ExpertContractExpiresAt, now);
-        var synchronized = SkillPointLedger.Synchronize(0, 0, 95, active, resources.Learning, contractLevels);
-        var purchase = SkillLearning.Plan(0, 0, 95, synchronized, new(0, 0, [new(5, false, checked((byte)(contracted - before)))]),
-            resources.Learning.Get, SkillPointLedger.FreeBaseline(0, 0, 95, resources.Learning, contractLevels),
+        var synchronized = SkillPointLedger.Synchronize(standby.Job, standby.GrowType, standby.Level, active, resources.Learning, contractLevels);
+        var purchase = SkillLearning.Plan(standby.Job, standby.GrowType, standby.Level, synchronized, new(0, 0, [new(5, false, checked((byte)(contracted - before)))]),
+            resources.Learning.Get, SkillPointLedger.FreeBaseline(standby.Job, standby.GrowType, standby.Level, resources.Learning, contractLevels),
             synchronized.BonusSp is int bonus ? checked(resources.Learning.TotalSp(95) + bonus) : null, contractLevels,
             synchronized.BonusTp is int tpBonus ? checked(resources.Learning.TotalTp(95) + tpBonus) : null);
         That(purchase.Success, "95级在有效达人下真实规划付费技能而非捏造超上限等级");
         var stale = purchase.State! with { ExpertContractExpiresAt = now - 1 };
-        var normalized = SkillPointLedger.Synchronize(0, 0, 95, stale, resources.Learning);
+        var normalized = SkillPointLedger.Synchronize(standby.Job, standby.GrowType, standby.Level, stale, resources.Learning);
         That(!TagEvildomLearning.IsCurrent(standby with { Learning = stale }, resources.Learning, now) &&
             TagEvildomLearning.IsCurrent(standby with { Learning = normalized }, resources.Learning, now),
             "到期且需要回退拒绝；相同已到期期限规范化后仍允许，不把所有过期账号永久封锁");

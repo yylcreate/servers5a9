@@ -125,10 +125,10 @@ internal sealed partial class CharacterRepository : IGuildEconomyStore
         if (content.Type == 4)
         {
             if (content.Days != -1 || content.Mode != 0 || content.Value is not (8 or 16)) return new(14);
-            command.CommandText = "INSERT INTO guild_cargo_state(guild_id) VALUES($guild) ON CONFLICT(guild_id) DO NOTHING";
+            command.Parameters.AddWithValue("$amount", content.Value); command.Parameters.AddWithValue("$limit", cargoLimit);
+            command.CommandText = "INSERT INTO guild_cargo_state(guild_id,capacity) VALUES($guild,$limit) ON CONFLICT(guild_id) DO NOTHING";
             command.ExecuteNonQuery();
             command.CommandText = "UPDATE guild_cargo_state SET capacity=capacity+$amount,revision=revision+1 WHERE guild_id=$guild AND capacity+$amount<=$limit";
-            command.Parameters.AddWithValue("$amount", content.Value); command.Parameters.AddWithValue("$limit", cargoLimit);
             if (command.ExecuteNonQuery() != 1) return new(13);
         }
         else if (content.Type == 6)

@@ -22,7 +22,7 @@ internal sealed record InventoryDiscardPlan(InventoryDiscardRequest Request, Inv
             template.Id != source.Core.ItemId || template.Kind != source.Core.Kind)
             return (null, 19);
         string attach = template.AttachType.Replace("`", "").Trim().Trim('[', ']').Trim().ToLowerInvariant();
-        bool tradable = attach is "free" or "trade" || attach is "sealing" or "seal" && source.Core.SealFlag != 0 ||
+        bool tradable = attach == "free" || attach is "sealing" or "seal" && source.Core.SealFlag != 0 ||
             attach == "trade limit" && source.Core.Attr >> 5 != 0;
         if (!tradable) return (null, 19);
         var deleted = InventoryDeleteService.Plan(character.Inventory, source.Position, source.Core.Value, checked((int)request.Count));

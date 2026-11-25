@@ -67,7 +67,7 @@ internal static class MailboxTests
         var accountAmplifyItem = new InventoryItem(1, stack.Position, InventoryRewardGrantService.Create(accountAmplify, utcNow: nowForPlan));
         TestCheck.That(blackIron.Name.Contains("黑铁装备增幅券") && blackIron.AttachType.Contains("[free]", StringComparison.OrdinalIgnoreCase) &&
             blackIron.Expiration is { Days: 30, AbsoluteTime: 0, DailyDelete: 0, WeeklyDeleteDay: null } &&
-            blackIronCore.ExpireTime == blackIron.Expiration.Resolve(nowForPlan) && blackIronCore.ExpireTime > ticketNow &&
+            blackIronCore.ExpireTime == blackIron.Expiration.Resolve(nowForPlan, stackable: true) && blackIronCore.ExpireTime > ticketNow &&
             MailboxService.TransferError(blackIronItem, blackIron, "a", "b", ticketNow) == MailboxError.None &&
             MailboxService.TransferError(blackIronItem, blackIron, "a", "b", blackIronCore.ExpireTime) == MailboxError.ExpiredItem &&
             accountAmplify.AttachType.Contains("[account]", StringComparison.OrdinalIgnoreCase) && accountAmplify.Expiration.Days == 30 &&
@@ -261,6 +261,7 @@ internal static class MailboxTests
     }
     sealed class BlockingStore(IMailboxStore inner) : IMailboxStore, IDisposable
     {
+        public ImmutableArray<uint> PendingMailIds(AccountOwners.Lease owner, ushort characterId, long now) => inner.PendingMailIds(owner, characterId, now);
         public ManualResetEventSlim Started { get; } = new();
         public ManualResetEventSlim Release { get; } = new();
         public MailboxRecipient? FindMailRecipient(string name)
@@ -271,7 +272,7 @@ internal static class MailboxTests
             return result;
         }
         public MailboxPage LoadMailbox(AccountOwners.Lease owner, ushort id, long now) => inner.LoadMailbox(owner, id, now);
-        public ImmutableArray<MailboxClaim> LoadMailClaims(AccountOwners.Lease owner, ushort id, ImmutableArray<uint> ids, long now) => inner.LoadMailClaims(owner, id, ids, now);
+        public ImmutableArray<MailboxClaim> LoadMailClaims(AccountOwners.Lease owner, ushort id, ImmutableArray<uint> ids, long now, bool allPending = false) => inner.LoadMailClaims(owner, id, ids, now, allPending);
         public void ExpireMailbox(AccountOwners.Lease owner, ushort id, long now) => inner.ExpireMailbox(owner, id, now);
         public void RebalanceAuctionGoldMails(AccountOwners.Lease owner, Character expected, int chunkLimit, long now) => inner.RebalanceAuctionGoldMails(owner, expected, chunkLimit, now);
         public MailboxResult SendMail(AccountOwners.Lease owner, Character expected, MailboxSendPlan plan) => inner.SendMail(owner, expected, plan);

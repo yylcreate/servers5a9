@@ -57,6 +57,8 @@ internal sealed class MailboxService(IMailboxStore store, ItemCatalog items, Gol
         var seen = new HashSet<InventorySlot>();
         foreach (var input in request.Items)
         {
+            if (ItemTemplate.IsGrantForbiddenId(input.ItemId))
+                return MailboxError.InvalidAttachment;
             // 原生02DFF2C0把来源容器号直接保存到附件Type，02DFFC20原样发送。
             InventoryListType? list = input.Type switch
             {
@@ -130,6 +132,7 @@ internal sealed class MailboxService(IMailboxStore store, ItemCatalog items, Gol
 
     public static MailboxError TransferError(InventoryItem item, ItemTemplate template, bool sameAccount, long now)
     {
+        if (template.IsGrantForbidden) return MailboxError.InvalidAttachment;
         if (item.Core.SortLockFlag != 0 || item.Core.EquipmentLockId != 0)
             return MailboxError.LockedItem;
         if (item.IsExpired(now))
@@ -170,10 +173,10 @@ internal sealed class MailboxService(IMailboxStore store, ItemCatalog items, Gol
 
     public MailboxResult Send(AccountOwners.Lease owner, Character character, MailboxSendPlan plan) => store.SendMail(owner, character, plan);
 
-    public MailboxError PlanClaim(AccountOwners.Lease owner, Character character, ImmutableArray<uint> ids, DateTimeOffset now, out MailboxClaimPlan? plan)
+    public MailboxError PlanClaim(AccountOwners.Lease owner, Character character, ImmutableArray<uint> ids, DateTimeOffset now, out MailboxClaimPlan? plan, bool allPending = false)
     {
         plan = null;
-        var claims = store.LoadMailClaims(owner, character.Id, ids, now.ToUnixTimeSeconds());
+        var claims = store.LoadMailClaims(owner, character.Id, ids, now.ToUnixTimeSeconds(), allPending);
         if (claims.Length != ids.Length)
             return MailboxError.MailMissing;
         var targets = ImmutableArray.CreateBuilder<MailboxClaim>();
@@ -267,6 +270,8 @@ internal sealed class MailboxService(IMailboxStore store, ItemCatalog items, Gol
     public MailboxResult Claim(AccountOwners.Lease owner, Character character, MailboxClaimPlan plan) => store.ClaimMail(owner, character, plan);
     // 只读查看：不触发过期清理，供开发GM在原 owner 内读取。
     public MailboxPage Inspect(AccountOwners.Lease owner, ushort characterId, DateTimeOffset now) => store.LoadMailbox(owner, characterId, now.ToUnixTimeSeconds());
+    public ImmutableArray<uint> PendingIds(AccountOwners.Lease owner, ushort characterId, DateTimeOffset now) =>
+        store.PendingMailIds(owner, characterId, now.ToUnixTimeSeconds());
     public MailboxResult ChangeState(AccountOwners.Lease owner, ushort characterId, ImmutableArray<uint> ids, ushort state, DateTimeOffset now, bool force = false) =>
         store.ChangeMailState(owner, characterId, ids, state, now.ToUnixTimeSeconds(), force);
     // GM 强制删除：跳过未领取资产/过期检查，附件直接销毁（审计 action=gm-delete）。
@@ -278,6 +283,9 @@ internal sealed class MailboxService(IMailboxStore store, ItemCatalog items, Gol
             return MailboxResult.Reject(MailboxError.InvalidRequest);
         foreach (var item in delivery.Items)
         {
+            // 禁发定义保留或退役后仍按编号拒绝，不依赖资源查询成功。
+            if (ItemTemplate.IsGrantForbiddenId(item.Core.ItemId))
+                return MailboxResult.Reject(MailboxError.InvalidAttachment);
             if (item.IsExpired(delivery.Created))
                 return MailboxResult.Reject(MailboxError.ExpiredItem);
             var walletMaterial = AttachmentCurrency(item.Core.ItemId).HasValue;
@@ -286,7 +294,7 @@ internal sealed class MailboxService(IMailboxStore store, ItemCatalog items, Gol
                 return MailboxResult.Reject(MailboxError.InvalidAttachment);
             var template = items.Get(item.Core.ItemId);
             bool legacyRune = item.Core.Kind == ItemKind.Consumable && template.Kind == ItemKind.Rune;
-            if (!InventoryKindCompatibility.AcceptsKind(item.Core.Kind, template) || !walletMaterial && !legacyRune && item.Core.Count > template.StackLimit ||
+            if (template.IsGrantForbidden || !InventoryKindCompatibility.AcceptsKind(item.Core.Kind, template) || !walletMaterial && !legacyRune && item.Core.Count > template.StackLimit ||
                 walletMaterial && (template.Kind != ItemKind.Material || item.ExpireTime != 0))
                 return MailboxResult.Reject(MailboxError.InvalidAttachment);
         }

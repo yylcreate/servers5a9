@@ -13,6 +13,7 @@ internal static class NativeFrame
 {
     const int HeaderLength = 13;
     const int MaximumBodyLength = ushort.MaxValue;
+    static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(90);
 
     public static NativePacket Parse(ReadOnlySpan<byte> frame)
     {
@@ -63,12 +64,20 @@ internal static class NativeFrame
         return frame;
     }
 
-    public static async Task<NativePacket> ReadAsync(Stream stream, CancellationToken stop)
+    public static async Task<NativePacket> ReadAsync(Stream stream, CancellationToken stop,
+        bool allowIdleBeforeFrame = false, TimeProvider? timeProvider = null, TimeSpan? readTimeout = null)
     {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
-        timeout.CancelAfter(TimeSpan.FromSeconds(90));
         byte[] head = new byte[HeaderLength];
-        await stream.ReadExactlyAsync(head, timeout.Token);
+        int read = 0;
+        if (allowIdleBeforeFrame)
+        {
+            // 已关联连接两帧之间只等待连接取消；一旦收到数据，剩余头和正文共用一次期限。
+            read = await stream.ReadAsync(head, stop);
+            if (read == 0) throw new EndOfStreamException();
+        }
+        using var deadline = new CancellationTokenSource(readTimeout ?? ReadTimeout, timeProvider ?? TimeProvider.System);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop, deadline.Token);
+        await stream.ReadExactlyAsync(head.AsMemory(read), timeout.Token);
         int length = BinaryPrimitives.ReadUInt16LittleEndian(head.AsSpan(2));
         if (length < HeaderLength || BinaryPrimitives.ReadUInt16LittleEndian(head) > 1 || head[12] > 1)
             throw new InvalidDataException("Invalid native frame bounds");

@@ -13,6 +13,22 @@ internal sealed partial class CharacterRepository : IGuildHallWaitStore
         return ReadHallWaitMembership(db, null, actor);
     });
 
+    public int ReadGuildHallWaitDailyPoints(GuildManagementIdentity actor, long businessDay) => actor.Owner.Execute(() =>
+    {
+        if (!actor.IsCurrent()) return 0;
+        using var db = database.Open();
+        return ReadHallWaitDailyPoints(db, null, actor.CharacterId, businessDay);
+    });
+
+    static int ReadHallWaitDailyPoints(SqliteConnection db, SqliteTransaction? tx, ushort characterId, long businessDay)
+    {
+        using var command = ManagementCommand(db, tx, """
+            SELECT COALESCE(SUM(points),0) FROM guild_contribution_events
+            WHERE character_id=$id AND business_day_unix=$day AND source=7
+            """, ("$id", characterId), ("$day", businessDay));
+        return checked((int)Convert.ToInt64(command.ExecuteScalar()));
+    }
+
     static GuildDungeonMembership? ReadHallWaitMembership(SqliteConnection db, SqliteTransaction? tx, GuildManagementIdentity actor)
     {
         using var command = ManagementCommand(db, tx, """
@@ -36,13 +52,10 @@ internal sealed partial class CharacterRepository : IGuildHallWaitStore
         using var tx = write.Transaction;
         var membership = ReadHallWaitMembership(db, tx, actor);
         if (membership is null || membership != credit.Membership || membership.JoinedAtUnix > now) return new(new(0), 0, false);
-        using var command = ManagementCommand(db, tx, """
-            SELECT COALESCE(SUM(points),0) FROM guild_contribution_events
-            WHERE character_id=$id AND business_day_unix=$day AND source=7
-            """, ("$id", actor.CharacterId), ("$day", credit.BusinessDay));
-        int earned = checked((int)Convert.ToInt64(command.ExecuteScalar()));
-        command.CommandText = "SELECT character_id,source,business_day_unix,joined_at_unix,guild_id FROM guild_contribution_events WHERE event_id=$event";
-        command.Parameters.AddWithValue("$event", credit.EventId);
+        int earned = ReadHallWaitDailyPoints(db, tx, actor.CharacterId, credit.BusinessDay);
+        using var command = ManagementCommand(db, tx,
+            "SELECT character_id,source,business_day_unix,joined_at_unix,guild_id FROM guild_contribution_events WHERE event_id=$event",
+            ("$event", credit.EventId));
         using (var row = command.ExecuteReader())
             if (row.Read())
             {

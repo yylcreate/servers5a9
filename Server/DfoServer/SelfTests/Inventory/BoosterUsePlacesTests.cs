@@ -113,10 +113,15 @@ internal static class BoosterUsePlacesTests
             var roles = BoosterNativeSelectionTests.ResourceRoles(towns, characters, source, now).ToArray();
             That(roles.Aggregate(0, (mask, role) => mask | 1 << role.Job) == jobs,
                 "真实十二包枚举全部资源合法职业，不能静默跳过角色定义 " + sourceId);
+            // cba7837b5 起固定清单中的装扮也走属性选择校验：空请求拒绝，需提交帽子装扮的合法属性。
+            byte hatAbility = resources.AvatarPackages.GetAvatar(hatId).Abilities.Min();
             foreach (var role in roles)
             {
                 string snapshot = JsonSerializer.Serialize(role);
-                var opened = service.OpenCeraPackage(role, new(65, []), out var receipt, now);
+                That(service.OpenCeraPackage(role, new(65, []), out var emptyReceipt, now) is { Accepted: false, Plan: null } &&
+                    emptyReceipt is null && JsonSerializer.Serialize(role) == snapshot,
+                    "真实固定十二包空选择不代选装扮属性且不消费源 " + sourceId + ":" + role.Job);
+                var opened = service.OpenCeraPackage(role, new(65, [new(hatId, hatAbility)]), out var receipt, now);
                 That(opened.Accepted && opened.Plan is not null && receipt is not null &&
                     receipt.Rewards.SequenceEqual(expected.Select(row => new BoosterGrantedItem(row.ItemId, row.Count))) &&
                     JsonSerializer.Serialize(role) == snapshot,

@@ -153,6 +153,15 @@ internal static class RentalTests
         That(service.Rent(full, 408030023, 14, 0, now) is { Accepted: false, Error: 17 }, "租赁满包仍返回原错误");
         That(before.Inventory.Items.SequenceEqual(character.Inventory.Items) && before.Inventory.AccountWallet.RentalPoints == 50,
             "租赁规划与拒绝不修改原快照");
+        var rentalEquip = service.Rent(before with { Level = 95 }, 408030023, 14, 0, now).Plan!.After.Find(new(InventoryListType.Main, 9))! with { Uid = 77 };
+        var rentalHolder = before with { Level = 95, Inventory = before.Inventory with { Items = [rentalEquip] } };
+        var rentalShop = new InventoryShopService(resources.Items, resources.Shops, resources.GoldLimits, resources.EpicPieces);
+        var rentalDisjoint = new InventoryDisjointService(resources.Items, resources.Disjoint, resources.GoldLimits, resources.EpicPieces);
+        That(!rentalShop.Sell(rentalHolder, new(new(InventoryListType.Main, 9), 1, 0, 0, 0)).Accepted &&
+            !rentalDisjoint.Disjoint(rentalHolder, new(new(InventoryListType.Main, 9), -1, 0), out _).Accepted &&
+            !InventoryCargoService.AllowsInsert(rentalEquip.Core, InventoryListType.PersonalCargo, resources.Items.Get(rentalEquip.Core.ItemId)) &&
+            !InventoryCargoService.AllowsInsert(rentalEquip.Core, InventoryListType.AccountCargo, resources.Items.Get(rentalEquip.Core.ItemId)),
+            "租赁装备禁止出售、分解及存入个人与账号仓库");
         Console.WriteLine("PASS rental resource assertions");
     }
 

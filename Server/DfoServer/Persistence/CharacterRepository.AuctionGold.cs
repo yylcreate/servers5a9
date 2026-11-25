@@ -65,7 +65,7 @@ internal sealed partial class CharacterRepository
             command.Parameters.AddWithValue("$key", source.Key);
             command.Parameters.AddWithValue("$pending", source.Pending);
             command.Parameters.AddWithValue("$remaining", remaining);
-            command.Parameters.AddWithValue("$body", GoldContinuationText(source.Total, checked((uint)chunkLimit), remaining));
+            command.Parameters.AddWithValue("$body", GoldContinuationText(source.Total, checked((uint)chunkLimit), remaining, mail.Text));
             command.CommandText = """
                 UPDATE mailbox_messages SET gold=$limit,body=$body,revision=revision+1
                 WHERE mail_id=$mail AND recipient_id=$id AND recipient_account=$account AND revision=$mailRevision AND gold=$pending
@@ -113,7 +113,7 @@ internal sealed partial class CharacterRepository
         uint gold = checked((uint)Math.Min(mail.PrincipalGold, mail.PrincipalChunkLimit));
         long remaining = mail.PrincipalGold - gold;
         var result = DeliverMailInTransaction(db, tx, new(mail.Key, recipient, mail.SenderName,
-            GoldContinuationText(mail.PrincipalGold, gold, remaining), gold, [], mail.Created));
+            GoldContinuationText(mail.PrincipalGold, gold, remaining, mail.Text), gold, [], mail.Created));
         if (result.Error != MailboxError.None) return result;
         command.CommandText = """
             INSERT INTO auction_gold_deliveries(source_key,recipient_id,recipient_account,total_gold,pending_gold,remaining_gold,active_mail_id)
@@ -129,8 +129,10 @@ internal sealed partial class CharacterRepository
         return result;
     }
 
-    static string GoldContinuationText(long total, uint current, long remaining) =>
-        $"金币寄售：本来源合计 {total} 金币，本封 {current}，待续发 {remaining}。领取本封后自动续发下一封。";
+    // 固定到期正文沿当前封传递；旧本金说明仍随本封金额重算，不把旧汇总数字永久保留。
+    static string GoldContinuationText(long total, uint current, long remaining, string previousText) =>
+        previousText.StartsWith(AuctionCustodyMail.ExpiryTitle, StringComparison.Ordinal) ? previousText :
+            $"金币寄售：本来源合计 {total} 金币，本封 {current}，待续发 {remaining}。领取本封后自动续发下一封。";
 
     static AuctionGoldMailSource? ReadAuctionGoldSource(SqliteConnection db, SqliteTransaction tx, uint mailId)
     {
@@ -162,7 +164,7 @@ internal sealed partial class CharacterRepository
             var recipient = FindMailRecipientById(db, tx, characterId) ?? throw new InvalidOperationException("本金续封角色不存在");
             string key = source.Key + ":gold:" + claimed.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var result = DeliverMailInTransaction(db, tx, new(key, recipient, mail.SenderName,
-                GoldContinuationText(source.Total, nextGold, remaining), nextGold, [], now));
+                GoldContinuationText(source.Total, nextGold, remaining, mail.Text), nextGold, [], now));
             if (result.Error != MailboxError.None) throw new InvalidOperationException("本金续封投递失败：" + result.Error);
             nextMail = result.MailId;
         }

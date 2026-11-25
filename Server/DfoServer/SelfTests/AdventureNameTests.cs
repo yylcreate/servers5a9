@@ -113,6 +113,15 @@ internal static class AdventureNameTests
                     "只读重名检查和同名重放可在外部writer下完成，不重复增加revision");
                 writer.Rollback();
             }
+            using (var uninit = owners.Acquire("uninit-adv", () => { }))
+            {
+                authentication.Create("uninit-adv", "fixture-password");
+                repository.Create(uninit, new("UninitRole", new(1, 0, 10, 10), null));
+                repository.InitializeAdventure(uninit, catalog, now);
+                Execute(db, "UPDATE account_adventures SET name='UninitGroup',name_initialized=0 WHERE account='uninit-adv'");
+                That(!repository.AdventureNameExists(owner, "UninitGroup") && !repository.AdventureNameExists(owner, "uninitgroup"),
+                    "未完成初始化命名(name_initialized=0)的占位冒险团名不占用查重");
+            }
             var otherBefore = repository.ReadAdventure(other, catalog, now);
             var collision = service.Prepare(otherBefore, null, "FIRSTGROUP", true, 0, 0, now).Plan!;
             That(repository.CommitAdventureName(other, collision, catalog, now) is { Accepted: false, Error: 20 } &&

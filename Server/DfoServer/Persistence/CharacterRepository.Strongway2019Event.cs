@@ -58,7 +58,7 @@ internal sealed partial class CharacterRepository : IStrongway2019EventStore
         plan.Item.ValidateDetails(allocating: true);
         using var db = database.Open();
         using var write = db.BeginWrite("Strongway2019.EventClaim");
-        var tx = write.Transaction;
+        using var tx = write.Transaction;
         RequireWeeklyAttendanceCharacter(db, tx, owner, expected);
         var state = ReadStrongway2019Event(db, tx, owner.Account, plan.At);
         if (!state.Active || state.Week != plan.State.Week || state.Revision != plan.State.Revision ||

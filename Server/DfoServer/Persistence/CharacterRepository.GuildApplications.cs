@@ -142,8 +142,8 @@ internal sealed partial class CharacterRepository : IGuildApplicationsStore
         var guild = ReadApplicationDirectory(db, transaction, name: name);
         if (guild is null) return new(23);
         var current = ReadManagement(db, transaction, actor.Owner.Account, actor.CharacterId);
-        if (current is not null)
-            return current.Guild.Id == guild.Id ? new(0, guild, true, current.Revision, current.Members) : new(39);
+        // ACK 348 (0234EA70): 成功flag=1固定提示100002001「已申请加入公会。」；错误18 (0234EAD2) 提示46316「已加入公会」，错误39不在ACK 348失败表中。
+        if (current is not null) return new(18);
         using var identity = ManagementCommand(db, transaction,
             "SELECT name FROM characters WHERE id=$id AND account=$account",
             ("$id", actor.CharacterId), ("$account", actor.Owner.Account));

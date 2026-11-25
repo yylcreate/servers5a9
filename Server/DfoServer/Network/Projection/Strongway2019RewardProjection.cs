@@ -106,7 +106,12 @@ internal sealed class Strongway2019RewardProjection(ItemCatalog items, IStrongwa
         }
         try
         {
-            await ClearRewardProjection.PublishAsync(context, receipt.Commit.Delivery, () => context.Session.CanPublishStrongway2019Reward(receipt));
+            try
+            {
+                await ClearRewardProjection.PublishAsync(context, receipt.Commit.Delivery, () => context.Session.CanPublishStrongway2019Reward(receipt));
+            }
+            // 奖励已在此前提交；单连接发送失败只放弃本连接的入包展示，不能打断原比赛其余成员的终局与退场。
+            catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException) { return; }
             if (!context.Session.CanPublishStrongway2019Reward(receipt)) return;
             // 原MailboxArrived已绑定有界Sender入口，不再另发第二份alarm。
             if (receipt.Commit.MailId != 0 && receipt.Commit.Delivery is null)

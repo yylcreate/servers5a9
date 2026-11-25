@@ -114,7 +114,8 @@ internal sealed partial class GameSession
             if (planned.Plan is { } feedPlan)
                 planned = planned with { Plan = feedPlan.WithAfter(feedPlan.After, usedItems: [new(request.ItemId, 1)]) };
             var committed = CommitInventory(character, planned);
-            if (committed.Accepted) CommitDungeonItemUse(request.ItemId);
+            if (!committed.Accepted) return Reject(committed.RejectReason ?? "creature-feed-commit-rejected");
+            CommitDungeonItemUse(request.ItemId);
             creatureFeedUses[request.ItemId] = new(request, SelectionEpoch, service.Clock.GetTimestamp(), coolTime, coolGroup);
             return new ConsumableUseResult(ConsumableUseOutcome.Committed, "creature-fed", committed, UseGuard()) { SourceUid = source.Uid };
         });

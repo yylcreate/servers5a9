@@ -17,7 +17,16 @@ internal static class EquipmentEmblemTcpTests
         var targetTemplate = resources.Characters.Get(0).Equipment
             .Select(row => row.Template).First(template => template.EquipmentSlot == 14);
         var emblemTemplate = SelectGreenEmblem(resources);
+        var openerTemplate = resources.ItemResources.Items.Get(2749124);
+        That(openerTemplate.Kind == ItemKind.Consumable && openerTemplate.IsEquipmentSocketOpener &&
+            resources.ItemResources.Items.Get(10005065).IsEquipmentSocketOpener &&
+            resources.ItemResources.Items.Get(490704363).IsEquipmentSocketOpener &&
+            resources.ItemResources.Items.Get(490013850).IsEquipmentSocketOpener &&
+            !emblemTemplate.IsEquipmentSocketOpener &&
+            !resources.ItemResources.Items.Get(7421).IsEquipmentSocketOpener,
+            "PVF真实装备镶嵌栏开启装置解析为消耗品开孔器，徽章与装扮开孔道具不混用");
         const short targetSlot = 9;
+        short openerSlot = ItemSlotBoundService.Range(ItemKind.Consumable, InventorySnapshot.Empty).Start;
         short materialSlot = ItemSlotBoundService.Range(ItemKind.Emblem, InventorySnapshot.Empty).Start;
         var targetCore = InventoryRewardGrantService.Create(targetTemplate) with
         {
@@ -29,9 +38,17 @@ internal static class EquipmentEmblemTcpTests
         };
         var target = InventoryRewardGrantService.CreateItem(targetTemplate,
             new(InventoryListType.Main, targetSlot), targetCore);
+        var opener = InventoryRewardGrantService.CreateItem(openerTemplate,
+            new(InventoryListType.Main, openerSlot), InventoryRewardGrantService.Create(openerTemplate, 2));
         var material = InventoryRewardGrantService.CreateItem(emblemTemplate,
-            new(InventoryListType.Main, materialSlot), InventoryRewardGrantService.Create(emblemTemplate, 3));
+            new(InventoryListType.Main, materialSlot), InventoryRewardGrantService.Create(emblemTemplate, 2));
         byte[] openBody = Build(writer =>
+        {
+            writer.Write(targetSlot);
+            writer.Write(targetTemplate.Id);
+            writer.Write(openerSlot);
+        });
+        byte[] wrongOpenBody = Build(writer =>
         {
             writer.Write(targetSlot);
             writer.Write(targetTemplate.Id);
@@ -58,7 +75,7 @@ internal static class EquipmentEmblemTcpTests
                     Level = 95,
                     AcceptedStoryLevel = 1,
                     Skills = resources.Characters.Get(0).Skills,
-                    Inventory = new([target, material])
+                    Inventory = new([target, opener, material])
                 });
         string original = Snapshot();
         string originalTargetUid = TargetUid();
@@ -76,6 +93,10 @@ internal static class EquipmentEmblemTcpTests
             peer.Expect(1, 916, [0, 4, 0]);
             peer.Barrier();
             That(before == Snapshot(), "C916非8字节正文拒绝且连接可继续");
+            peer.Send(916, wrongOpenBody);
+            peer.Expect(1, 916, [0, 4, 0]);
+            peer.Barrier();
+            That(before == Snapshot(), "C916使用非开孔器材料拒绝且不扣除库存或增加revision");
 
             fixture.Sql("CREATE TRIGGER fail_equipment_socket_late BEFORE INSERT ON inventory_audit_log " +
                 "WHEN NEW.action_name='equipment_socket_open' BEGIN SELECT RAISE(ABORT,'socket rollback'); END");
@@ -100,10 +121,10 @@ internal static class EquipmentEmblemTcpTests
             That(openedRow[60] == 2 && I32(openedRow, 61) == -1 && I32(openedRow, 65) == -1 &&
                 openedRow[10] == targetCore.Attr && U16(openedRow, 11) == targetCore.Durability,
                 "C916先投影目标完整核心并把上衣两个孔初始化为-1");
-            peer.Expect(1, 916, [1, (byte)targetSlot, 0, (byte)materialSlot, (byte)(materialSlot >> 8)]);
+            peer.Expect(1, 916, [1, (byte)targetSlot, 0, (byte)openerSlot, (byte)(openerSlot >> 8)]);
             peer.Barrier();
-            That(MaterialCount() == 2 && SocketState() is [[2L, -1L, -1L]],
-                "C916 ACK处理材料槽，数据库同次提交保存开放孔位和剩余数量");
+            That(OpenerCount() == 1 && MaterialCount() == 2 && SocketState() is [[2L, -1L, -1L]],
+                "C916 ACK处理开孔器槽，数据库同次提交保存开放孔位和剩余数量");
             string opened = Snapshot();
             peer.Send(916, openBody);
             peer.Expect(1, 916, [0, 4, 0]);
@@ -162,7 +183,8 @@ internal static class EquipmentEmblemTcpTests
         using (var owner = new AccountOwners().Acquire(fixture.Options.DevelopmentAccount, () => { }))
         {
             var saved = new CharacterRepository(fixture.Database).List(owner).Single();
-            That(saved.Inventory.Find(new(InventoryListType.Main, materialSlot)) is null &&
+            That(saved.Inventory.Find(new(InventoryListType.Main, openerSlot))?.Core.Count == 1 &&
+                saved.Inventory.Find(new(InventoryListType.Main, materialSlot)) is null &&
                 saved.Inventory.Find(new(InventoryListType.Main, targetSlot))!.Core ==
                 targetCore with
                 {
@@ -170,17 +192,19 @@ internal static class EquipmentEmblemTcpTests
                     Emblem1 = emblemTemplate.Id,
                     Emblem2 = emblemTemplate.Id
                 },
-                "仓储重开保留目标UID外的全部核心字段，材料同栈恰好消费三件");
+                "仓储重开保留目标UID外的全部核心字段，开孔器消费一件且徽章同栈恰好消费两件");
         }
         That(TargetUid() == originalTargetUid && fixture.Query("PRAGMA integrity_check") is [["ok"]] &&
             fixture.Query("PRAGMA foreign_key_check").Length == 0,
             "开孔和镶嵌不重建目标实例且无孤立资产或外键损坏");
 
-        int MaterialCount() => fixture.Query("""
+        int OpenerCount() => CountAt(openerSlot);
+        int MaterialCount() => CountAt(materialSlot);
+        int CountAt(short slot) => fixture.Query("""
             SELECT json_extract(i.item_core,'$.Value') FROM character_inventory_items i
             JOIN character_inventory_slots s USING(item_uid)
             WHERE s.list_type=0 AND s.slot_index=$p0
-            """, materialSlot) is [[long count]] ? checked((int)count) : 0;
+            """, slot) is [[long count]] ? checked((int)count) : 0;
         object[][] SocketState() => fixture.Query("""
             SELECT json_extract(i.item_core,'$.EmblemSocketCount'),
                    json_extract(i.item_core,'$.Emblem1'),

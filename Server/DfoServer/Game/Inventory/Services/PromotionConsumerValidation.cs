@@ -778,7 +778,8 @@ internal sealed class PromotionConsumerValidation(ItemCatalog items, BoosterCata
                 if (consumable.TownGiftItem > 0) Edge(new(consumable.TownGiftItem, 1), source + "/town-gift", freeSource: id);
                 return;
             }
-            var boxes = collectBoxes.Entries.Where(entry => entry.TrySlot(id, out _)).ToArray();
+            var boxes = collectBoxes.Entries.Where(entry => entry.Index != EpicCollectionCatalog.NativeBoxIndex &&
+                !EpicCollectionCatalog.IsDisplayBox(entry) && entry.TrySlot(id, out _)).ToArray();
             if (boxes.Length != 0)
             {
                 foreach (var box in boxes)

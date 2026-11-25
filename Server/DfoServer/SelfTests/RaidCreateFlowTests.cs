@@ -81,18 +81,15 @@ internal static class RaidCreateFlowTests
             new RaidDefinition(1, "luke", 8, 1, 2), new RaidDefinition(2, "fiend", 8, 1, 1),
             new RaidDefinition(3, "prey", 12, 1, 2), new RaidDefinition(4, "dnfaos", 4, 2, 1),
             new RaidDefinition(5, "dnfaos", 4, 2, 1) }.ToImmutableDictionary(raid => raid.Type));
-        That(ReferenceEquals(new RaidStartSettings().Apply(defaults), defaults), "无覆盖时原样读取PVF人数");
-        var overridden = new RaidStartSettings { StartMinimumOverride = 1 }.Apply(defaults);
+        That(new RaidStartSettings().Apply(defaults).Definitions.Values.All(raid => raid.StartMinimum == 1), "缺省固定最低一人");
+        var overridden = new RaidStartSettings { StartMinimumOverride = 8 }.Apply(defaults);
         That(overridden.Definitions.Values.All(raid => raid.StartMinimum == 1) && defaults.Find(0)!.StartMinimum == 10 &&
             overridden.Definitions.Values.All(raid => raid.MemberMax == defaults.Find(raid.Type)!.MemberMax),
-            "全部攻坚队显式覆盖最低一人，不修改原目录或各类型容量");
-        foreach (int invalid in new[] { -1, 0, 9, int.MaxValue })
-            Reject<InvalidDataException>(() => new RaidStartSettings { StartMinimumOverride = invalid }.Apply(defaults),
-                "非法人数或超过任一团本容量拒绝装配");
+            "旧配置统一为最低一人，原目录与各类型容量保持");
         That(RaidStartCheck.Evaluate(true, 1, defaults.Find(0)).Error == 22 &&
             RaidStartCheck.Evaluate(true, 0, overridden.Find(0)).Error == 22 &&
             RaidStartCheck.Evaluate(false, 1, overridden.Find(0)).Error == 8,
-            "覆盖不开放零人、无覆盖单人仍拒绝，团长权限优先");
+            "资源原值仍可独立核读，实际开战要求至少一人并检查团长权限");
         Console.WriteLine($"PASS {Count - before} 团本建队包体、频道类型表、队伍 key 与脚本解析断言");
     }
 

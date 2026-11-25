@@ -196,6 +196,7 @@ internal sealed partial class AntonRaidBattle
                 return null;
             }
             lukePhaseCommits.Add(candidate.Phase, receipt);
+            if (candidate.FinalPhase) SealClearAnnouncement(candidate.Event, candidate.Phase);
             if (candidate.SongLimit is not null) PublishSealedSongOffers(candidate.Phase, receipt);
             var transition = CommitPendingTransition();
             if (transition is not null || !(Kind == RaidKind.Luke || Kind == RaidKind.Prey && (!PreyGuide || candidate.FinalPhase)) ||

@@ -330,6 +330,16 @@ internal static class AvatarPackageTests
         var timed = avatar with { Types = shortTable.SetItem(3, new AvatarPackageType(30, default)) };
         That(InventoryAvatarPackageService.ValidateRowDefinition(row, template, timed) is not null,
             "末行非永久时不把 type4 改写成有限期");
+        var permanentOnly = new AvatarPackageItemDefinition(ImmutableArray.Create(
+            new AvatarPackageType(7, default), new AvatarPackageType(0, default)), [0]) { RequiresAbilityChoice = false };
+        var fate = new AvatarPackageRow(401600001, 1, 3, 0);
+        That(InventoryAvatarPackageService.ValidateRowDefinition(fate, template, permanentOnly) is null &&
+            InventoryAvatarPackageService.TryResolveGiftType(fate, template, permanentOnly, out var fateType) && fateType.Days == 0,
+            "只声明永久一项的皮肤装扮接受标准表永久下标3（Fate/Zero 2683028）");
+        var monthOnly = new AvatarPackageItemDefinition(ImmutableArray.Create(
+            new AvatarPackageType(7, default), new AvatarPackageType(30, default)), [0]) { RequiresAbilityChoice = false };
+        That(InventoryAvatarPackageService.ValidateRowDefinition(fate, template, monthOnly) is not null,
+            "单项有限期表仍拒绝越界下标3");
         var empty = new AvatarPackageItemDefinition([], [0]) { RequiresAbilityChoice = false };
         That(InventoryAvatarPackageService.ValidateRowDefinition(row, template, empty) is null &&
             InventoryAvatarPackageService.TryResolveGiftType(row, template, empty, out var fallback) &&
@@ -904,7 +914,8 @@ internal static class AvatarPackageTests
         var category = definition.Categories.Single(row => row.Category == 0 && row.Subcategory == 0);
         var row = category.Rows.Single();
         var avatar = packages.GetAvatar(avatarId);
-        That(definition.Available && definition.SelectionCount == 0 && definition.Categories.Length == 16 &&
+        // 职业分类数量随资源调整（旧PVF 16、当前15），本用例只依赖男鬼剑0/0行与其他职业分类存在。
+        That(definition.Available && definition.SelectionCount == 0 && definition.Categories.Length > 1 &&
             row == new AvatarPackageRow(avatarId, 1, 4, 0) && !avatar.RequiresAbilityChoice &&
             avatar.PendingRule is null && avatar.Types.Length == 4 && avatar.Types[^1].Days == 0 &&
             row.Type >= avatar.Types.Length,
@@ -951,11 +962,13 @@ internal static class AvatarPackageTests
             (108600044, 415600013)
         };
         var definition = packages.Get(boxId);
-        var category = definition.Categories.Single(row => row.Category == 8 && row.Subcategory == 0);
+        // 男圣职者分类坐标随PVF变化（旧版8/0，当前7/0），按分类实际登记的男圣职者武器装扮取得，不写死坐标。
+        var category = definition.Categories.Single(row => row.Subcategory == 0 && row.Rows.Any(item => item.ItemId == pairs[0].MaleId));
+        byte maleCategory = category.Category;
         That(definition.Available && definition.SelectionCount == 1 &&
             category.Rows.Select(row => row.ItemId).SequenceEqual(pairs.Select(pair => pair.MaleId)) &&
             category.Rows.All(row => row is { Count: 1, Type: 2, ForcedAbility: null }),
-            "#1262 490700958 真实PVF仅登记8/0男圣职者5件15天武器装扮");
+            "#1262 490700958 真实PVF仅在男圣职者分类登记5件15天武器装扮");
 
         var now = new DateTimeOffset(2026, 11, 15, 12, 0, 0, TimeSpan.Zero);
         int expectedExpiry = checked((int)(now.ToUnixTimeSeconds() + 15L * 86400));
@@ -976,7 +989,7 @@ internal static class AvatarPackageTests
                 avatar.Types.Length > 2 && avatar.Types[2].Days == 15,
                 $"#1262 女圣职者武器装扮 {femaleId} 资源与15天档位完整且男版 {maleId} 不可被Job14穿戴");
 
-            var request = new AvatarPackageOpenRequest(73, 1, 8, 0, [maleId], []);
+            var request = new AvatarPackageOpenRequest(73, 1, maleCategory, 0, [maleId], []);
             var result = service.Open(atPriest, request, out var receipt, now);
             That(result.Accepted && result.Error == 0 && receipt is { ItemId: boxId, Slot: 73 } &&
                 receipt.Rewards.Single() is { ItemId: var grantedId, Count: 1 } && grantedId == femaleId,
@@ -1002,7 +1015,7 @@ internal static class AvatarPackageTests
         }
 
         // 哨兵空属性 choices=[new(maleId, 0)] 也兼容转换；一次开启2份礼盒正确发放2件且均带15天期限。
-        var sentinelResult = service.Open(atPriest, new AvatarPackageOpenRequest(73, 2, 8, 0, [108600040], [new(108600040, 0)]),
+        var sentinelResult = service.Open(atPriest, new AvatarPackageOpenRequest(73, 2, maleCategory, 0, [108600040], [new(108600040, 0)]),
             out var sentinelReceipt, now);
         That(sentinelResult.Accepted && sentinelReceipt?.Rewards.Single() is { ItemId: 415600009, Count: 2 } &&
             sentinelResult.Plan!.After.Items.Count(item => item.Position.List == InventoryListType.Avatar &&
@@ -1016,7 +1029,7 @@ internal static class AvatarPackageTests
         {
             var control = new Character((ushort)(2 + job), 0, "Control1262_" + job, 0, towns.Room, towns.InitialReturn)
                 { Job = job, Level = 95, Inventory = new([source]) };
-            var controlResult = service.Open(control, new AvatarPackageOpenRequest(73, 1, 8, 0, [108600040], []), out var controlReceipt, now);
+            var controlResult = service.Open(control, new AvatarPackageOpenRequest(73, 1, maleCategory, 0, [108600040], []), out var controlReceipt, now);
             That(controlResult.Accepted && controlReceipt?.Rewards.Single() is { ItemId: 108600040, Count: 1 } &&
                 controlResult.Plan!.After.Items.Single(item => item.Position.List == InventoryListType.Avatar) is
                     { Core: { ItemId: 108600040, ExpireTime: 0 }, ExpireTime: var controlExpiry, Avatar.ExpireTime: var detailExpiry } &&
@@ -1029,10 +1042,10 @@ internal static class AvatarPackageTests
         foreach (var bad in new[]
         {
             new AvatarPackageOpenRequest(73, 1, 9, 0, [415600009], []),
-            new AvatarPackageOpenRequest(73, 1, 8, 0, [415600009], []),
-            new AvatarPackageOpenRequest(73, 1, 8, 0, [108600040, 108600041], []),
-            new AvatarPackageOpenRequest(73, 1, 8, 0, [108600040], [new(108600040, 1)]),
-            new AvatarPackageOpenRequest(73, 1, 8, 0, [108600040], [new(415600009, 0)])
+            new AvatarPackageOpenRequest(73, 1, maleCategory, 0, [415600009], []),
+            new AvatarPackageOpenRequest(73, 1, maleCategory, 0, [108600040, 108600041], []),
+            new AvatarPackageOpenRequest(73, 1, maleCategory, 0, [108600040], [new(108600040, 1)]),
+            new AvatarPackageOpenRequest(73, 1, maleCategory, 0, [108600040], [new(415600009, 0)])
         })
         {
             That(!service.Open(atPriest, bad, out _, now).Accepted && atPriest.Inventory == before,
@@ -1049,7 +1062,7 @@ internal static class AvatarPackageTests
             });
         var fullCharacter = atPriest with { Inventory = new([source, .. fullAvatars]) };
         var fullBefore = fullCharacter.Inventory;
-        var fullResult = service.Open(fullCharacter, new AvatarPackageOpenRequest(73, 1, 8, 0, [108600040], []), out _, now);
+        var fullResult = service.Open(fullCharacter, new AvatarPackageOpenRequest(73, 1, maleCategory, 0, [108600040], []), out _, now);
         That(!fullResult.Accepted && fullResult.Error == 4 && fullCharacter.Inventory == fullBefore,
             "#1262 装扮栏满页返回容量错误4且整笔回滚不扣源");
 
@@ -1179,7 +1192,9 @@ internal static class AvatarPackageTests
             {
                 var template = resources.Items.Get(row.ItemId);
                 var avatar = packages.GetAvatar(row.ItemId);
-                That(template.Kind == ItemKind.Avatar && avatar.PendingRule is null && (avatar.Types.IsEmpty || row.Type < avatar.Types.Length) &&
+                // 期限类型沿生产同一解析：2683028 的 Fate/Zero 皮肤只声明永久一项，礼包下标3按唯一永久类型授予（b25b1186c）。
+                That(template.Kind == ItemKind.Avatar && avatar.PendingRule is null &&
+                    InventoryAvatarPackageService.TryResolveGiftType(row, template, avatar, out _) &&
                     avatar.Abilities.Contains(row.ForcedAbility ?? checked((byte)row.DefaultAbility)), "全部实际无分类奖励的类型、期限及默认属性有效 " + row.ItemId);
                 var source = new InventoryItem(1000, Bag(), InventoryRewardGrantService.Create(resources.Items.Get(id), 2, shopExpiration: true));
                 var role = new Character(1, 0, "RankZero", 0, towns.Room, towns.InitialReturn) { Job = template.Jobs == 0 ? (byte)0 :

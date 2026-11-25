@@ -2,10 +2,13 @@ using static DfoServer.Testing.TestCheck;
 using System.Collections.Concurrent;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
+using DfoServer.Game.Inventory.Models;
 using DfoServer.GameWorld.Channels;
+using DfoServer.GameWorld.Items;
 using DfoServer.GameWorld.Towns;
 using DfoServer.Network;
 using DfoServer.Network.Builders;
+using DfoServer.Network.Builders.Inventory;
 using DfoServer.Network.Projection;
 
 namespace DfoServer;
@@ -74,6 +77,39 @@ internal static class TownPresenceIndexTests
             await Drain();
             That(Body(1, 2).Equals(Body(2, 2)) && Body(1, 2).Span.SequenceEqual(TownPackets.Actor(source, 0)), "appearance shares one complete actor body");
             That(peers.Skip(3).All(peer => peer.Sent.All(row => row.Opcode == 1347)), "appearance stays within the indexed scene");
+            Clear();
+            var withoutSets = source;
+            var firstSet = new EchonSet(1, 3, 1, 2, 0, 0, 1);
+            var secondSet = new EchonSet(2, 4, 3, 4, 0, 0, 2);
+            ItemCore Core(EchonSet set) => new EchonEquipmentState(1, 2, 0, set.Index, set.Grade)
+                .Apply(new(100 + set.Index, ItemKind.Equipment, 1)) with { EchonSet = set };
+            source = source with { Inventory = new([
+                new(1, new(InventoryListType.Main, 9), Core(secondSet)),
+                new(2, new(InventoryListType.PersonalCargo, 0), Core(firstSet)),
+                new(3, new(InventoryListType.Main, 10), Core(firstSet)),
+                new(4, new(InventoryListType.AccountCargo, 0), Core(new(3, 3, 5, 6, 0, 0, 1)))]) };
+            ushort setOpcode = (ushort)NotiPacketType.CUSTOM_ABILITY_PART_SET_OPTION;
+            ReadOnlyMemory<byte>[] Sets(int peer) => peers[peer].Sent.Where(row => row.Opcode == setOpcode).Select(row => row.Body).ToArray();
+            presence.Refresh(peers[0].Owner, peers[0].Sender, source);
+            await Drain();
+            var before = Sets(1);
+            var otherBefore = Sets(2);
+            That(before.Length == 2 && otherBefore.Length == 2, "多接收者套装通知去重并排除账号仓库");
+            That(before[0].Span.SequenceEqual(EchonEquipmentPackets.Set(source.Id, firstSet)) &&
+                before[1].Span.SequenceEqual(EchonEquipmentPackets.Set(source.Id, secondSet)), "套装通知保留完整内容及索引顺序");
+            That(before.Zip(otherBefore).All(pair => pair.First.Equals(pair.Second)), "同次外观广播共享只读套装包体");
+            That(peers.Skip(3).All(peer => Sets(Array.IndexOf(peers, peer)).Length == 0), "套装包体共享不扩展场景可见性");
+            var saved = before.Select(body => body.ToArray()).ToArray();
+            Clear();
+            firstSet = firstSet with { Grade = 3 };
+            source = source with { Inventory = new([new(5, new(InventoryListType.Main, 9), Core(firstSet))]) };
+            presence.Refresh(peers[0].Owner, peers[0].Sender, source);
+            await Drain();
+            That(Sets(1) is { Length: 1 } changed && changed[0].Span.SequenceEqual(EchonEquipmentPackets.Set(source.Id, firstSet)) &&
+                changed[0].Equals(Sets(2).Single()) && !changed[0].Equals(before[0]), "下次广播按新快照重新构造套装而不沿用旧缓存");
+            That(before.Zip(saved).All(pair => pair.First.Span.SequenceEqual(pair.Second)), "后续广播不改写已排队的旧套装包体");
+            source = withoutSets;
+            Clear();
             foreach (bool refresh in new[] { false, true })
             {
                 bool rejected = false;

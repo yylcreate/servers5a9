@@ -99,6 +99,7 @@ internal sealed record DungeonEntryPlan(
     public bool IsOrdinaryHunt { get; init; }
     public bool IsOrdinary => MockBattle is null && !IsTutorial && RouteQuestId == 0 && (QuestId == 0 || IsOrdinaryHunt);
     public bool IsTrainingRoom => DungeonId == 5000 && Maze.IsTrainingRoom;
+    public bool IsDazzlementTower { get; init; }
     public bool IsClassExperience => DungeonId == 7142 && Maze.IsClassExperience;
     public LostLandAdmission? LostLand { get; init; }
     // 远古无限（dungeon/ancient_infinited，[ancient dungeon] 1）：双材料入场与专用入场一样在末段仍可能失败，
@@ -375,7 +376,7 @@ internal sealed record DungeonEntryPlan(
                 QuestId = questId, ActiveQuestSlot = accepted?.Slot ?? byte.MaxValue,
                 QuestAcceptanceId = accepted?.AcceptanceId ?? Guid.Empty,
                 QuestAcceptances = hope is null ? character.ActiveMainQuests.ToImmutableArray() :
-                    character.ActiveMainQuests.ToImmutableArray().Add(hope.Acceptance), Hope = hope,
+                    WithHopeAcceptance(character.ActiveMainQuests, hope), Hope = hope,
                 BypassedQuestTerrain = bypassedTerrain,
                 HopeRewardProfession = hope is null ? null : (character.Job,character.GrowType),
                 EvildomWarProfession = shared.EvildomWarMode is null ? null : (character.Job, character.GrowType, character.Level),
@@ -790,9 +791,7 @@ internal sealed record DungeonEntryPlan(
             CoinLimit = definition.Id is >= 11006 and <= 11107 ? definition.CoinLimit : null,
             DisableFatigueConsumption = definition.DisableFatigueConsumption,
             TournamentRoundFatigue = definition.TournamentRoundFatigue ?? 0,
-            // 本服仅解除两张原活动图的史诗来源限制；模板禁分及其它来源继续保留。
-            DisjointForbiddenDropRarities = EpicRoadResourcePaths.Dungeons.GetValueOrDefault(definition.Id) == definition.Path
-                ? definition.DisjointForbiddenDropRarities.Remove(4) : definition.DisjointForbiddenDropRarities,
+            DisjointForbiddenDropRarities = definition.DisjointForbiddenDropRarities,
             MonsterBasisLevel = definition.BasisLevel,
             QuestAcceptanceId = active?.AcceptanceId ?? Guid.Empty,
             BaseBossMap = bosses[0],
@@ -844,11 +843,23 @@ internal sealed record DungeonEntryPlan(
         plan = WithEntryCost(plan, definition, hellParty || isReplay || grief is not null || definition.IsBossRushDungeon);
         if (hope is not null)
             plan = plan with { Hope = hope, HopeRewardProfession = (character.Job,character.GrowType), StartFatigue = checked((ushort)hope.Catalog.FatigueValue),
-                QuestAcceptances = plan.QuestAcceptances.Add(hope.Acceptance) };
+                QuestAcceptances = WithHopeAcceptance(plan.QuestAcceptances, hope) };
         plan = plan with { SpringTreasurePotential = SpringTreasureDropPolicy.IsPotential(definition, plan),
             SpringTreasureRecommended = SpringTreasureDropPolicy.IsRecommended(definition, plan, character.Level) };
         reason = "resource-plan-ready";
         return true;
+    }
+
+    static ImmutableArray<ActiveMainQuest> WithHopeAcceptance(
+        IEnumerable<ActiveMainQuest> active,
+        OperationHopeAdmission hope)
+    {
+        var previous = hope.PreviousAcceptance;
+        return active
+            .Where(row => previous is null || row.AcceptanceId != previous.AcceptanceId)
+            .Append(hope.Acceptance)
+            .OrderBy(row => row.Slot)
+            .ToImmutableArray();
     }
 
     // #510/#511 入场票与入场一次性疲劳只用于普通入场；深渊派对、练习、比赛、回放、修炼场、职业体验及任务路线保持各自规则。

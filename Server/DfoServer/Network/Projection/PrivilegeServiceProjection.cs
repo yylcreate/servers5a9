@@ -8,9 +8,15 @@ internal static class PrivilegeServiceProjection
     public static async Task SelectionAsync(GameConnectionContext context, DfoServer.Game.Characters.CharacterRosterSnapshot selection)
     {
         if (context.Session.CapturePrivilegeSelection(selection) is not { } snapshot) return;
-        // 00978F60只缓存62个槽，不重画选角；须在NOTI2创建角色框体之前安装资格。
+        bool Current() => context.Session.CanPublishRoster(snapshot.Selection);
+        // 首次选角03B51C00先检查活动2484，再查009789A0资格缓存。
+        // 此入口仅用于新连接首份名册；入城仍由TownProjection发布完整活动目录，不能用此最小表刷新城镇。
+        await context.NotifyProtected(NotiPacketType.EVENT_INFO,
+            SeriaLuckPackets.EventInfoCompressed([PrivilegeServicePackets.WindowEventId], includeSeriaLuck: false),
+            "privilege_selection_event", Current);
+        // 00978F60只缓存62个槽，不重画选角；目录和资格都必须在NOTI2之前到达。
         await context.Notify(NotiPacketType.PRIVILEGE_SERVICE_BUY_CHARAC_VIEW, PrivilegeServicePackets.Roster(snapshot),
-            "privilege_selection_roster", () => context.Session.CanPublishRoster(snapshot.Selection));
+            "privilege_selection_roster", Current);
     }
 
     public static async Task PostAsync(GameConnectionContext context, DfoServer.Game.Inventory.Models.InventoryCommitReceipt? expected = null,

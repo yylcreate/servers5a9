@@ -105,11 +105,14 @@ internal static class GuildEconomyTests
                 Buy(Content(16, 6, 500, -1, 100000), 6).Success &&
                 repository.ReadGuildMemberLimit(owner, master.Id) == 500 && Buy(Content(16, 6, 500, -1, 100000), 7).Error == 116,
                 "成员扩容按300到500到700到1000前置推进，不能越级或重复收费");
-            That(Buy(Content(11, 4, 16, -1, 10000), 8).Success &&
-                Number("SELECT capacity FROM guild_cargo_state WHERE guild_id=1") == 24,
-                "内容仓库扩容是16格增量，并更新E唯一容量事实源");
-            Sql("UPDATE guild_cargo_state SET capacity=56 WHERE guild_id=1");
-            That(Buy(Content(12, 4, 8, -1, 5000), 9).Error == 13, "仓库满容量拒绝扣积分");
+            funds = Number("SELECT public_funds FROM guilds WHERE guild_id=1");
+            That(Buy(Content(11, 4, 16, -1, 10000), 8).Error == 13 && Number("SELECT public_funds FROM guilds WHERE guild_id=1") == funds &&
+                Number("SELECT count(*) FROM guild_cargo_state WHERE guild_id=1") == 0,
+                "仓库缺省即资源上限，扩容内容按满容量拒绝且不扣积分、不留半建仓库");
+            Sql("INSERT INTO guild_cargo_state(guild_id,capacity) VALUES(1,48)");
+            That(Buy(Content(12, 4, 8, -1, 5000), 9).Success && Number("SELECT capacity FROM guild_cargo_state WHERE guild_id=1") == 56 &&
+                Buy(Content(12, 4, 8, -1, 5000), 15).Error == 13,
+                "尚未提升的旧容量仍按8格增量补到上限，满容量拒绝扣积分");
             That(Buy(Content(13, 7, 10, -1, 300, 1), 10).Success &&
                 Buy(Content(14, 7, 100, -1, 2850, 1), 11).Success &&
                 Number("SELECT value FROM guild_benefits WHERE type=7") == 110,

@@ -54,6 +54,8 @@ internal static partial class ExpertJobActionTcpTests
                 DungeonState = DfoServer.Game.Characters.CharacterDungeonState.NewOrdinary,
                 Inventory = new([new(0, Bag(3), InventoryRewardGrantService.Create(targetTemplate)),
                     new(0, Bag(4), InventoryRewardGrantService.Create(targetTemplate)),
+                    new(0, Bag(10), InventoryRewardGrantService.Create(machineTemplate)),
+                    new(0, Bag(11), InventoryRewardGrantService.Create(machineTemplate) with { SortLockFlag = 1 }),
                     new(0, Bag(cardSlot), InventoryRewardGrantService.Create(items.Get(cardRecipe.CardId))),
                     new(0, Bag(scrollSlot), InventoryRewardGrantService.Create(items.Get(2600141)))], Gold: 1000000)
             });
@@ -193,7 +195,7 @@ internal static partial class ExpertJobActionTcpTests
 
         using (var peer = Open(fixture))
         {
-            peer.Select(1, expertJobInfo: enchanterInfo);
+            peer.Select(1, expertJobInfo: enchanterInfo, inventoryNotices: [(1, 713)]);
             FormalDungeonTcpTests.EntryTown(peer);
             FormalDungeonTcpTests.Enter(peer);
             FormalDungeonTcpTests.Load(peer);
@@ -209,6 +211,20 @@ internal static partial class ExpertJobActionTcpTests
             peer.Send(239); peer.Expect(1, 239, [0, 19, 0]);
             peer.Barrier();
             That(Snapshot() == before, "战斗阶段附魔师拒绝摆摊、跨玩家附魔与放弃副职业");
+
+            UseMachine(peer, 11, enchanterId, helper: true);
+            peer.Expect(1, 235, [0, 19, 0]);
+            UseMachine(peer, 3, enchanterId, helper: true);
+            peer.Expect(1, 235, [0, 19, 0]);
+            UseMachine(peer, 10, enchanterId, helper: true);
+            var portable = peer.Expect(1, 235).Body;
+            That(portable[0] == 1 && U16(portable, 1) == 10 && U16(portable, 4) == 0 &&
+                portable[6] > 0 && U32(portable, portable.Length - 4) == 0,
+                "非分解师在副本内用原生请求直接分解，获得所得回执");
+            peer.Expect(0, 14);
+            UseMachine(peer, 10, enchanterId, helper: true);
+            peer.Expect(1, 235, [0, 19, 0]);
+            peer.Barrier();
 
             peer.Send(44, Build(w =>
             {

@@ -43,6 +43,14 @@ internal static class CreatureEggTcpTests
             using (var owner = new AccountOwners().Acquire(fixture.Options.DevelopmentAccount, () => { }))
                 walletBeforeHatch = repository.LoadAccountWallet(owner);
             string before = Snapshot();
+            peer.Send(19, Build(writer =>
+            {
+                writer.Write((byte)7); writer.Write((short)0); writer.Write(eggId); writer.Write(1);
+                writer.Write((byte)3); writer.Write((short)26); writer.Write(0); writer.Write(0); writer.Write(-1); writer.Write((ushort)0);
+            }));
+            peer.Expect(1, 19, [0, 23, 0, 7, 3]);
+            peer.Barrier();
+            That(Snapshot() == before, "旧蛋即使蛋态标志为0，也不能移动到真实宠物槽，且不改变资产");
             foreach (byte[] invalid in new byte[][] { [7, 2, 0], [7, 3, 0], [3, 26, 0], [7, 0, 1], [7, 0], [7, 0, 0, 0] })
             {
                 peer.Send(102, invalid);

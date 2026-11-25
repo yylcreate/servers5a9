@@ -33,7 +33,7 @@ internal sealed record EquipmentDisjointFact(Guid Id, DateTimeOffset PlannedAt, 
         bool reason = Reason switch
         {
             "equipment_disjoint" => Enum.IsDefined(Mode),
-            "expert_job_machine_disjoint" => Mode is DisjointMode.OwnMachine or DisjointMode.OtherMachine,
+            "expert_job_machine_disjoint" => Mode is DisjointMode.OwnMachine or DisjointMode.OtherMachine or DisjointMode.HelperMachine,
             "expert_job_trade_customer" => Mode == DisjointMode.OtherMachine,
             _ => false
         };

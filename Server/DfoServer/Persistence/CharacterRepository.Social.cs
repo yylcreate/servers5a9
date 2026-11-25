@@ -50,8 +50,8 @@ internal sealed partial class CharacterRepository : ISocialStore
             return true;
         });
     }
-    const string SocialPersonColumns = "c.account,c.id,c.name,c.level,c.job,c.grow_type,COALESCE(a.name,''),COALESCE(a.level,1)";
-    const string AccountPersonColumns = "x.account_id,COALESCE(c.id,0),COALESCE(c.name,''),COALESCE(c.level,1),COALESCE(c.job,0),COALESCE(c.grow_type,0),COALESCE(a.name,''),COALESCE(a.level,1)";
+    const string SocialPersonColumns = "c.account,c.id,c.name,c.level,c.job,c.grow_type,CASE WHEN a.name_initialized=1 THEN a.name ELSE '' END,COALESCE(a.level,1)";
+    const string AccountPersonColumns = "x.account_id,COALESCE(c.id,0),COALESCE(c.name,''),COALESCE(c.level,1),COALESCE(c.job,0),COALESCE(c.grow_type,0),CASE WHEN a.name_initialized=1 THEN a.name ELSE '' END,COALESCE(a.level,1)";
     static SocialPerson ReadSocialPerson(SqliteDataReader row) => new(row.GetString(0), checked((ushort)row.GetInt32(1)),
         row.GetString(2), checked((byte)row.GetInt32(3)), checked((byte)row.GetInt32(4)), checked((byte)row.GetInt32(5)),
         row.GetString(6), row.GetInt32(7));
@@ -61,7 +61,7 @@ internal sealed partial class CharacterRepository : ISocialStore
         query.Transaction = tx;
         query.CommandText = adventure
             ? $"SELECT {AccountPersonColumns} FROM accounts x JOIN account_adventures a ON a.account=x.account_id " +
-                "LEFT JOIN characters c ON c.id=(SELECT c2.id FROM characters c2 WHERE c2.account=x.account_id ORDER BY c2.slot,c2.id LIMIT 1) WHERE a.name=$name"
+                "LEFT JOIN characters c ON c.id=(SELECT c2.id FROM characters c2 WHERE c2.account=x.account_id ORDER BY c2.slot,c2.id LIMIT 1) WHERE a.name_initialized=1 AND a.name=$name COLLATE NOCASE"
             : $"SELECT {SocialPersonColumns} FROM characters c LEFT JOIN account_adventures a ON a.account=c.account WHERE c.name=$name";
         query.Parameters.AddWithValue("$name", name);
         using var row = query.ExecuteReader();
@@ -266,7 +266,7 @@ internal sealed partial class CharacterRepository : ISocialStore
         command.Transaction = tx;
         command.CommandText = blocked
             ? "UPDATE character_social_links SET memo=$memo WHERE owner_id=$owner AND kind=1 AND target_id=(SELECT id FROM characters WHERE name=$name)"
-            : "UPDATE account_social_links SET memo=$memo,group_id=$group WHERE owner_account=$owner AND target_account=(SELECT account FROM account_adventures WHERE name=$name)";
+            : "UPDATE account_social_links SET memo=$memo,group_id=$group WHERE owner_account=$owner AND target_account=(SELECT account FROM account_adventures WHERE name_initialized=1 AND name=$name COLLATE NOCASE)";
         command.Parameters.AddWithValue("$memo", memo);
         command.Parameters.AddWithValue("$name", name);
         command.Parameters.AddWithValue("$owner", blocked ? (object)actor.Character.Id : actor.Owner.Account);

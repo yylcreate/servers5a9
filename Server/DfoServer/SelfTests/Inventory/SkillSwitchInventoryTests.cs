@@ -178,6 +178,17 @@ internal static class SkillSwitchInventoryTests
             "售出或销毁后没有原实例即清除登记");
         That(state.Reconcile(new([equipment with { Core = equipment.Core with { ItemId = itemId + 1 } }])).Items.IsEmpty,
             "实例模板变化清除原登记绑定");
+        var ambiguous = new InventorySnapshot([
+            equipment,
+            equipment with { Position = new(InventoryListType.Main, 23), Core = equipment.Core with { ItemId = itemId + 1 } },
+            equipment with { Position = new(InventoryListType.Main, 24) }
+        ]);
+        That(state.Reconcile(ambiguous).Items.IsEmpty && state.Locate(ambiguous).IsEmpty,
+            "重复UID无法确认归属，即使后续候选有正确模板也不能绑定");
+        var mixed = new InventorySnapshot([equipment, stored.Items.Single()]);
+        That(state.Reconcile(mixed).Items.IsEmpty && state.Locate(mixed).Single().Item == equipment,
+            "库存核对识别个人仓库冲突，位置投影只检查随身容器");
+        DungeonEntryInputs(character, state, equipment, nowSeconds);
         That(state.Reconcile(character.Inventory).Same(state),
             "库存核对不根据技能学习状态清除目标偏好");
 
@@ -214,6 +225,120 @@ internal static class SkillSwitchInventoryTests
             new(SkillSwitchInventoryRequestKind.SetItem, 77, 4, 0, 20));
         That(unchanged.Accepted && unchanged.Plan is { Changed: false },
             "重复登记返回权威成功但不产生状态变化");
+
+        var emptyIndex = new InventoryIndex(InventorySnapshot.Empty);
+        var unbound = new InventoryItem(599, new(InventoryListType.Main, 21), new(itemId, ItemKind.Equipment, 1));
+        var beforeWithUnbound = new InventorySnapshot([equipment, unbound]);
+        var afterMoveUnbound = new InventorySnapshot([equipment, unbound with { Position = new(InventoryListType.Equipment, 14) }]);
+        That(!SkillSwitchInventoryState.Empty.TouchesAnyBinding([new(InventoryListType.Main, 21)], emptyIndex, new InventoryIndex(beforeWithUnbound)) &&
+            !state.TouchesAnyBinding([new(InventoryListType.Main, 21), new(InventoryListType.Equipment, 14)],
+                new InventoryIndex(beforeWithUnbound), new InventoryIndex(afterMoveUnbound)),
+            "空登记及移动未登记物品时TouchesAnyBinding快速返回false");
+        var afterMoveBound = new InventorySnapshot([equipment with { Position = new(InventoryListType.PersonalCargo, 0) }, unbound]);
+        That(state.TouchesAnyBinding([new(InventoryListType.Main, 20), new(InventoryListType.PersonalCargo, 0)],
+                new InventoryIndex(beforeWithUnbound), new InventoryIndex(afterMoveBound)),
+            "移动或存仓涉及已登记UID时TouchesAnyBinding返回true");
+        var duplicateUid = new InventorySnapshot([equipment, unbound with { Uid = equipment.Uid }]);
+        That(state.TouchesAnyBinding([new(InventoryListType.Main, 21)],
+                new InventoryIndex(duplicateUid), new InventoryIndex(beforeWithUnbound)),
+            "存在重复非零UID槽变更时TouchesAnyBinding保守返回true交由精确Locate复核");
+    }
+
+    static void DungeonEntryInputs(Character character, SkillSwitchInventoryState state, InventoryItem registered, long now)
+    {
+        Guid instance = Guid.NewGuid();
+        That(DungeonSkillSwitchInput.Capture(character with { SkillSwitchInventory = SkillSwitchInventoryState.Empty },
+                instance, now) is null,
+            "未指定技能的副本不建立登记快照");
+
+        var worn = registered with { Uid = registered.Uid + 1, Position = new(InventoryListType.Equipment, 4) };
+        var fallback = worn with { Uid = worn.Uid + 1, Position = new(InventoryListType.Equipment, 7) };
+        var timed = registered with { Core = registered.Core with { ExpireTime = checked((int)now + 5) } };
+        var subWeapon = new InventoryItem(worn.Uid + 2, new(InventoryListType.Equipment, 24), new(1010, ItemKind.Equipment, 1));
+        var talisman = new InventoryItem(worn.Uid + 3, new(InventoryListType.Equipment, 34), new(1011, ItemKind.Talisman, 1));
+        var rune = new InventoryItem(worn.Uid + 4, new(InventoryListType.Talisman, 210), new(1012, ItemKind.Rune, 1));
+        var orphanRune = rune with { Uid = rune.Uid + 1, Position = new(InventoryListType.Talisman, 213) };
+        var quickSlot = new InventoryItem(rune.Uid + 2, new(InventoryListType.Main, 3), new(1013, ItemKind.Equipment, 1));
+        var quickPotion = new InventoryItem(rune.Uid + 3, new(InventoryListType.Main, 4), new(1014, ItemKind.Consumable, 1));
+        var expiredQuickSlot = quickSlot with
+        {
+            Uid = quickSlot.Uid + 3,
+            Position = new(InventoryListType.Main, 5),
+            Core = quickSlot.Core with { ExpireTime = checked((int)now) }
+        };
+        var before = character with
+        {
+            SkillSwitchInventory = state.WithBinding(new(12, subWeapon.Uid, subWeapon.Core.ItemId)),
+            Inventory = new([timed, worn, fallback, subWeapon, talisman, rune, orphanRune, quickSlot, quickPotion, expiredQuickSlot]),
+            EquipmentSlotFlags = 19,
+            Learning = new(0, [new(0, 0, 0, [new(1, 77, 19)]), new(1, 0, 0, [new(1, 77, 20)])])
+            {
+                SelectedTree = 1,
+                ExpertContractExpiresAt = now + 5
+            }
+        };
+        var entry = DungeonSkillSwitchInput.Capture(before, instance, now);
+        That(entry is { SkillId: 77, ActiveSkillContext: 1, EquipmentSlotFlags: 19 } && entry.CharacterId == character.Id &&
+             entry.InstanceId == instance && entry.WornEquipment.SequenceEqual([worn, fallback, subWeapon, talisman]) &&
+             entry.LearnedSkills.SequenceEqual([new CharacterSkill(77, 20)]) && entry.ExpertContractExpiresAt == now + 5,
+            "入场保存当时穿戴和当前技能方案");
+        That(entry is not null && entry.EquippedRunes.SequenceEqual([rune]) &&
+             entry.RegisteredEquipment.Length == 2 &&
+             entry.RegisteredEquipment[0] is { Binding.EquipmentPart: 4, Item: var registeredItem } && registeredItem == timed &&
+             entry.RegisteredEquipment[1] is { Binding.EquipmentPart: 12, Slot: 24, Item: var aliasItem } && aliasItem == subWeapon,
+            "保留登记与真实穿戴的不同来源，副武器登记保留原位，符文要求存在父护石");
+        That(entry is not null && entry.QuickSlotEquipment.SequenceEqual([quickSlot]),
+            "保留入场有效的快捷栏装备，排除消耗品和已经到期的纹章");
+
+        byte[] entryBody = SkillSwitchInventoryPackets.DungeonEntry(entry!, 37);
+        using var bodyStream = new MemoryStream(entryBody);
+        using var bodyReader = new BinaryReader(bodyStream);
+        That(bodyReader.ReadBytes(4).AsSpan().SequenceEqual("DSW1"u8) &&
+             bodyReader.ReadUInt16() == character.Id && bodyReader.ReadUInt16() == 77 &&
+             new Guid(bodyReader.ReadBytes(16)) == instance &&
+             bodyReader.ReadInt64() == now && bodyReader.ReadInt64() == now + 5,
+            "副本登记正文标识本角色、本次副本和入场及契约时间");
+        That(bodyReader.ReadByte() == character.Job && bodyReader.ReadByte() == character.GrowType &&
+             bodyReader.ReadByte() == character.Level && bodyReader.ReadByte() == 1 &&
+             bodyReader.ReadByte() == 19 &&
+             bodyReader.ReadBytes(5).AsSpan().SequenceEqual(new byte[] { 1, 4, 2, 1, 1 }) &&
+             bodyReader.ReadUInt64() == 37 && bodyReader.ReadUInt16() == 77 && bodyReader.ReadByte() == 20,
+            "副本登记正文区分穿戴、登记、快捷栏、符文并发送活跃技能树");
+        foreach (var (item, part) in new (InventoryItem Item, byte Part)[]
+        {
+            (worn, 4), (fallback, 7), (subWeapon, 24), (talisman, 34),
+            (timed, 4), (subWeapon, 12), (quickSlot, 3), (rune, 210)
+        })
+        {
+            const int entryMetadataBytes = 11;
+            long nativeCoreStart = bodyStream.Position + entryMetadataBytes;
+            That(bodyReader.ReadByte() == part && bodyReader.ReadByte() == (byte)item.Position.List &&
+                 bodyReader.ReadInt64() == item.Uid && !bodyReader.ReadBoolean() &&
+                 bodyReader.ReadInt16() == item.Position.Index && bodyReader.ReadInt32() == item.Core.ItemId,
+                "快照条目的目标部位不可覆盖实际容器、槽和实例 UID");
+            if (item == timed)
+            {
+                bodyStream.Position = nativeCoreStart + 56;
+                That(bodyReader.ReadInt32() == 0 && timed.ExpireTime == now + 5,
+                    "施放临时物品不受实例内到期影响，权威登记输入保留截止时间");
+            }
+            bodyStream.Position = nativeCoreStart + ItemListProtocolWriter.EntrySize;
+        }
+        That(bodyStream.Position == bodyStream.Length, "副本登记正文逐条消费后没有尾字节");
+
+        var after = before with
+        {
+            Inventory = new([timed, worn]),
+            Learning = before.Learning with { SelectedTree = 0 }
+        };
+        var next = DungeonSkillSwitchInput.Capture(after, Guid.NewGuid(), now + 5);
+        That(next is not null && next.InstanceId != instance && next.WornEquipment.SequenceEqual([worn]) &&
+             next.RegisteredEquipment.IsEmpty &&
+             next.LearnedSkills.SequenceEqual([new CharacterSkill(77, 19)]),
+            "下一次入场重新校验期限并读取当前技能方案和穿戴");
+        That(entry is not null && entry.RegisteredEquipment[0].Item == timed &&
+             entry.WornEquipment[1] == fallback && entry.LearnedSkills[0].Level == 20,
+            "新快照不会改写原副本的输入");
     }
 
     static void Packets()

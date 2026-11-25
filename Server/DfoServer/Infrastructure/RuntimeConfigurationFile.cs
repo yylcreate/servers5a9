@@ -19,7 +19,7 @@ internal static class RuntimeConfigurationFile
                 stream.Write(bytes);
                 stream.Flush(true);
             }
-            File.Move(temporary, target, true);
+            DfoServer.Game.Settings.AtomicFileReplace.Move(temporary, target);
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }

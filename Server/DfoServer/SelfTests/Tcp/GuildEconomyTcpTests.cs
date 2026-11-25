@@ -12,9 +12,11 @@ internal static class GuildEconomyTcpTests
 {
     public static async Task RunAsync(ServerOptions source, string root, TcpTestResources resources)
     {
+        GuildDungeonScrollTests.RunCore();
         int before = Count;
         const int giftId = 10153530;
         const int scrollId = 10161083;
+        const int lockedScrollId = 10161078;
         var gift = resources.ItemResources.Items.GuildMileageGift(giftId);
         var scroll = resources.ItemResources.Items.GuildDungeonClearScroll(scrollId);
         That(gift is { Amount: > 0 }, "当前95PVF的公会积分礼袋10153530按标签装配");
@@ -43,7 +45,8 @@ internal static class GuildEconomyTcpTests
             inventory = inventory with { Items = inventory.Items
                 .Add(new(0, new(InventoryListType.Main, 68), new(giftId, ItemKind.Consumable, 2)))
                 .Add(new(0, new(InventoryListType.Main, 69), new(10006240, ItemKind.Consumable, 2)))
-                .Add(new(0, new(InventoryListType.Main, 70), new(scrollId, scrollKind, 2))) };
+                .Add(new(0, new(InventoryListType.Main, 70), new(scrollId, scrollKind, 2)))
+                .Add(new(0, new(InventoryListType.Main, 71), new(lockedScrollId, scrollKind, 1))) };
             id = repository.Create(owner, new("FWireMaster", resources.Towns.Room, resources.Towns.InitialReturn)
                 { Level = 60, AcceptedStoryLevel = 1, Skills = resources.Characters.Get(0).Skills, Inventory = inventory }).Id;
         }
@@ -70,9 +73,9 @@ internal static class GuildEconomyTcpTests
             That(fixture.Query("SELECT member_limit FROM guild_economy WHERE guild_id=94") is [[500L]],
                 "容量扩容经真实761落为500");
             peer.Send(761, Purchase(18)); Expect(peer, 761, [0, 105, 0]);
-            peer.Send(761, Purchase(11)); Expect(peer, 761, [1]); Flush(peer);
-            That(fixture.Query("SELECT capacity FROM guild_cargo_state WHERE guild_id=94") is [[24L]],
-                "仓库内容真实扩16格，保持E容量事实源");
+            peer.Send(761, Purchase(11)); Expect(peer, 761, [0, 13, 0]); Flush(peer);
+            That(fixture.Query("SELECT count(*) FROM guild_cargo_state WHERE guild_id=94") is [[0L]],
+                "仓库缺省即资源上限56格，真实761扩容按满容量拒绝且不留半建仓库");
             peer.Send(761, Purchase(2)); Expect(peer, 761, [1]);
             var updates = Flush(peer);
             var added = updates.Where(packet => packet is { Kind: 0, Opcode: 487 }).ToArray();
@@ -116,12 +119,33 @@ internal static class GuildEconomyTcpTests
                 repository.List(readOwner).Single().Inventory.Find(new(InventoryListType.Main, 70))?.Core.Count == 1 &&
                 afterScroll.Any(packet => packet is { Kind: 0, Opcode: 744 }),
                 "真实515动作167扣一张伤城净化卷轴并增加有效通关单位，744随管理刷新");
+            peer.Send(515, Build(writer =>
+            {
+                writer.Write((ushort)71); writer.Write((byte)0); writer.Write(0u); writer.Write(167u); writer.Write(0u); writer.Write(0u);
+            }));
+            Expect(peer, 515, [0, 7, 0, 71, 0, 0, 167]);
+            That(repository.List(readOwner).Single().Inventory.Find(new(InventoryListType.Main, 71))?.Core.Count == 1 &&
+                fixture.Query("SELECT count(*) FROM guild_dungeon_progress WHERE guild_id=94 AND dungeon_id=8504") is [[0L]],
+                "前置净化未达标时515动作167回复错误7且不消耗卷轴");
+            long nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            fixture.Sql("""
+                UPDATE guild_dungeon_progress SET clear_count=67,last_clear_unix=$p0 WHERE guild_id=94 AND dungeon_id=8500;
+                UPDATE guild_dungeon_effective_progress SET effective_clear_units=67,decay_anchor_unix=$p0 WHERE guild_id=94 AND dungeon_id=8500;
+                """, nowUnix);
+            peer.Send(515, Build(writer =>
+            {
+                writer.Write((ushort)70); writer.Write((byte)0); writer.Write(0u); writer.Write(167u); writer.Write(0u); writer.Write(0u);
+            }));
+            Expect(peer, 515, [0, 95, 0, 70, 0, 0, 167]);
+            That(repository.List(readOwner).Single().Inventory.Find(new(InventoryListType.Main, 70))?.Core.Count == 1 &&
+                fixture.Query("SELECT clear_count FROM guild_dungeon_progress WHERE guild_id=94 AND dungeon_id=8500") is [[67L]],
+                "净化率已满100%时515动作167回复原生错误95而非22且不消耗卷轴");
             peer.Send(747, []);
             byte[] history = Expect(peer, 747).Body;
             uint count = BitConverter.ToUInt32(history, 1);
-            That(history[0] == 1 && count == 7 && history.Length == 5 + 48 * count && history[39] == 8 &&
+            That(history[0] == 1 && count == 6 && history.Length == 5 + 48 * count && history[39] == 8 &&
                 BitConverter.ToInt32(history, 45) == gift!.Amount,
-                "747返回真实最新礼袋收入与六笔内容消费，每条48字节");
+                "747返回真实最新礼袋收入与五笔内容消费（满容量仓库扩容被拒不记消费），每条48字节");
             That(fixture.Snapshot("SELECT id,gold FROM characters ORDER BY id") == gold,
                 "公会公共积分经济从未扣角色金币");
         }

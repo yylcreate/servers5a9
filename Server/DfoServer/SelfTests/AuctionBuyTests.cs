@@ -53,6 +53,8 @@ internal static class AuctionBuyTests
 
     const int SampleTemplate = 10400;      // 整件装备（StackLimit 1）
     const int StackTemplate = 10014751;    // 可堆叠材料（StackLimit 999）
+    const int TradeLimitTemplate = 10401;
+    const int TradeLimitStackTemplate = 10014752;
     static readonly Location Room = new(38, 1, 450, 234, 0);
 
     public static void Run()
@@ -66,6 +68,7 @@ internal static class AuctionBuyTests
         DepositAccounting();
         Rollback();
         BuyApiece().GetAwaiter().GetResult();
+        TradeLimit();
         Session().GetAwaiter().GetResult();
         Console.WriteLine($"PASS {Count - checks} auction buy assertions");
     }
@@ -138,7 +141,7 @@ internal static class AuctionBuyTests
         Bytes(AuctionPackets.BuySuccess(), [0x01, 0x00],
             "★ 购买成功应答 = flag(01) + mode(00)：体首必须是 flag，第二字节刷新浏览窗口（与 183/184 同形）");
         Bytes(AuctionPackets.BuyFailure(0xd2), [0x00, 0xd2, 0], "购买失败使用完整u16错误码");
-        Bytes(AuctionPackets.BuyFailure(0x69), [0x00, 0x69, 0], "保留原买自己映射；客户端实际文案是登录保护计时，不能从旧端注释推断文本");
+        Bytes(AuctionPackets.BuyFailure(0x69), [0x00, 0x69, 0], "编码器保留登录保护兼容码，领域自买拒绝不选此码");
         Bytes(AuctionPackets.BuyFailure(0x7e), [0x00, 0x7e, 0], "保留过期操作静默码，但补齐公共u16宽度");
         Bytes(AuctionPackets.BuyFailure(0x72), [0x00, 0x72, 0, 0], "购买114继续读取模式0，不能截断");
         foreach (byte code in new byte[] { 0x00, 0x01, 0x7f, 0xd1, 0xd3, 0xff })
@@ -161,7 +164,7 @@ internal static class AuctionBuyTests
             AuctionBuyErrors.ToClientCode(AuctionBuyError.InvalidRequest) == AuctionBuyErrors.Generic &&
             AuctionBuyErrors.ToClientCode(AuctionBuyError.TemplateMismatch) == AuctionBuyErrors.Generic,
             "★「必须让玩家处理或知情」→ 通用码 0xd2（金币不足 / 数据不可用 / 陈旧计划 / 请求不完整 / 模板不符）");
-        That(AuctionBuyErrors.ToClientCode(AuctionBuyError.SelfBuy) == AuctionBuyErrors.SelfListing, "★ 0x69 只用于「买自己的挂牌」");
+        That(AuctionBuyErrors.ToClientCode(AuctionBuyError.SelfBuy) == AuctionBuyErrors.SelfListing, "★ 自买ACK静默收尾，专用信息窗不触发登录保护");
     }
 
     /// <summary>只读规划：金额口径、买自己的挂牌、金币不足、状态/过期/纯竞拍、模板不符、机器人卖家。</summary>
@@ -194,8 +197,8 @@ internal static class AuctionBuyTests
         // ③ 买自己的挂牌。
         int own = f.AddListing(f.Buyer.Id, f.Buyer.Name, SampleTemplate, 1, 12_000);
         var self = f.Plan(own);
-        That(self.Error == AuctionBuyError.SelfBuy && AuctionBuyErrors.ToClientCode(self.Error) == 0x69,
-            "★ 买自己的挂牌 ⇒ 0x69，且不产生任何计划");
+        That(self.Error == AuctionBuyError.SelfBuy && AuctionBuyErrors.ToClientCode(self.Error) == 0x7e,
+            "★ 买自己的挂牌 ⇒ 0x7e与专用信息窗，且不产生任何计划");
 
         // ④ 金币不足。
         using var poor = new Fixture(buyerGold: 100);
@@ -317,7 +320,7 @@ internal static class AuctionBuyTests
         That(f.QueryLong("SELECT count(*) FROM inventory_audit_log") == inventoryAuditBefore,
             "纯金币变更不产生 inventory_audit_log 行（那张表按「变化槽位」记账，购买不动任何槽位）");
 
-        // 真实上架路径写出的挂牌：卖方是自己的角色 ⇒ 0x69（在真实数据上成立）。
+        // 真实上架路径写出的挂牌：卖方是自己的角色 ⇒ 0x7e（在真实数据上成立）。
         using var register = new Fixture(withItem: true);
         var registerPlan = register.Service.PlanRegister(register.Buyer,
             AuctionRegisterRequest.Parse(RegisterBody()), register.Now).Options!;
@@ -325,7 +328,7 @@ internal static class AuctionBuyTests
         register.Buyer = registered.Character!;
         int registeredId = (int)register.QueryLong("SELECT max(listing_id) FROM auction_listings");
         That(register.Plan(registeredId).Error == AuctionBuyError.SelfBuy,
-            "★ 自己刚上架的挂牌（真实上架路径写的行）买不了：0x69 的前提在真实数据上成立");
+            "★ 自己刚上架的挂牌（真实上架路径写的行）买不了：自买判定的前提在真实数据上成立");
 
         // 机器人卖家：成交照常，但只有买方那一封托管。
         using var robot = new Fixture();
@@ -585,9 +588,15 @@ internal static class AuctionBuyTests
             sellerSession.MarkReady();
             online.Register(sellerOwner, sellerSession);
             int buyerAlarms = 0, sellerAlarms = 0;
-            session.MailboxArrived = _ => buyerAlarms++;
-            sellerSession.MailboxArrived = _ =>
+            session.MailboxArrived = receipt =>
             {
+                That(receipt.AuctionNotice is { Mode: 0, Action: AuctionMailAction.Bought } &&
+                    receipt.AuctionNotice.Item.ItemId == SampleTemplate, "买方收到实际成交商品的原生购买提示");
+                buyerAlarms++;
+            };
+            sellerSession.MailboxArrived = receipt =>
+            {
+                That(receipt.AuctionNotice is { Mode: 0, Action: AuctionMailAction.Sold }, "卖方收到原生售出提示");
                 That(Query(path, "SELECT count(*) FROM mailbox_messages") == 2,
                     "卖方提醒发生在两封托管邮件已经提交后");
                 sellerAlarms++;
@@ -618,15 +627,19 @@ internal static class AuctionBuyTests
             sent.Clear();
             string afterFirst = Dump(path);
             await commands.DispatchAsync(context, new Packet(1, 185, Body(listingId, 24_000, SampleTemplate, now + 86_400)));
-            That(sent.Count == 1 && sent[0].Body.SequenceEqual<byte>([0x00, 0x7e, 0]),
-                "★ 重复点击同一条挂牌 ⇒ 0x7e（静默：只刷新窗口、不弹框）");
+            That(sent.Count == 2 && sent[0].Opcode == 185 && sent[0].Body.SequenceEqual<byte>([0, 0x7e, 0]) &&
+                sent[1].Opcode == 502 && sent[1].Body[0] == 0 &&
+                BitConverter.ToInt32(sent[1].Body, 1) == sent[1].Body.Length - 5 &&
+                CharacterName.Encoding.GetString(sent[1].Body.AsSpan(5)) == "拍卖行中不存在该物品。",
+                "已下架购买先失败ACK，再发送完整CP936信息窗正文");
             That(Dump(path) == afterFirst, "★ 重复点击零副作用（整库 dump 一致）");
 
-            // ③ 买自己的挂牌 ⇒ 0x69。
+            // ③ 买自己的挂牌 ⇒ 0x7e与专用信息窗。
             sent.Clear();
             await commands.DispatchAsync(context, new Packet(1, 185, Body(ownListing, 12_000, SampleTemplate, now + 86_400)));
-            That(sent.Count == 1 && sent[0].Body.SequenceEqual<byte>([0x00, 0x69, 0]),
-                "买自己保留旧领域选码105并补齐u16；该码客户端文案是登录保护，不视为专用文案验收");
+            That(sent.Count == 2 && sent[0].Body.SequenceEqual<byte>([0, 0x7e, 0]) &&
+                sent[1].Opcode == 502 && CharacterName.Encoding.GetString(sent[1].Body.AsSpan(5)) == "无法购买自己上架的物品。",
+                "买自己不扣款，失败ACK与专用信息窗各一次");
 
             // ④ 金币不足 ⇒ 0xd2；金额不符 ⇒ 0x7e。
             sent.Clear();
@@ -1071,6 +1084,33 @@ internal static class AuctionBuyTests
     static readonly Dictionary<int, ItemTemplate> Templates = new()
     {
         [SampleTemplate] = new(SampleTemplate, ItemKind.Equipment, 15, 1, 45, 1, 1, 0, 1, "[free]", 65535, 0, "残缺的牛皮背心"),
-        [StackTemplate] = new(StackTemplate, ItemKind.Material, 0, 1, 0, 999, 1, 0, 1, "[free]", 65535, 0, "粗布腰带随机礼盒")
+        [StackTemplate] = new(StackTemplate, ItemKind.Material, 0, 1, 0, 999, 1, 0, 1, "[free]", 65535, 0, "粗布腰带随机礼盒"),
+        [TradeLimitTemplate] = new(TradeLimitTemplate, ItemKind.Equipment, 15, 1, 45, 1, 1, 0, 1, "[trade limit]", 65535, 0, "限次装备"),
+        [TradeLimitStackTemplate] = new(TradeLimitStackTemplate, ItemKind.Material, 0, 1, 0, 999, 1, 0, 1, "[trade limit]", 65535, 0, "限次材料")
     };
+
+    static void TradeLimit()
+    {
+        using var f = new Fixture();
+        var equipCore = InventoryRewardGrantService.Create(Templates[TradeLimitTemplate], 1) with { Attr = (3 << 5) | 5 };
+        var stackCore = InventoryRewardGrantService.Create(Templates[TradeLimitStackTemplate], 4) with { Attr = (2 << 5) | 7 };
+        f.Repository.InsertListings([
+            new(f.Seller.Id, f.Seller.Name, TradeLimitTemplate, (byte)equipCore.Kind, 1,
+                AuctionPackets.ItemEntrySnapshot(equipCore), 19_000, 20_000, f.Now, f.Now + 86_400),
+            new(f.Seller.Id, f.Seller.Name, TradeLimitStackTemplate, (byte)stackCore.Kind, 4,
+                AuctionPackets.ItemEntrySnapshot(stackCore), 9_000, 10_000, f.Now, f.Now + 86_400)
+        ]);
+        int singleId = (int)f.QueryLong("SELECT min(listing_id) FROM auction_listings");
+        int stackId = (int)f.QueryLong("SELECT max(listing_id) FROM auction_listings");
+
+        var singlePlan = f.Service.PlanBuy(f.Buyer, f.Service.FindListing(singleId),
+            AuctionBuyRequest.Parse(Body(singleId, 20_000, TradeLimitTemplate, f.Now + 86_400)), f.Now).Options!;
+        That(singlePlan.Custody.Single(mail => mail.Gold == 0).Items.Single().Core.Attr == ((2 << 5) | 5),
+            "拍卖一口价购买[trade limit]装备时仅扣减高3位剩余交易次数并保留低5位");
+
+        var apiecePlan = f.Service.PlanBuyApiece(f.Buyer, f.Service.FindListing(stackId),
+            AuctionBuyApieceRequest.Parse(ApieceBody(stackId, 20_000, 2, TradeLimitStackTemplate, f.Now + 86_400)), f.Now).Options!;
+        That(apiecePlan.Custody.Single(mail => mail.Gold == 0).Items.Single().Core.Attr == ((1 << 5) | 7),
+            "拍卖拆分购买[trade limit]堆叠道具时同样扣减高3位剩余交易次数并保留低5位");
+    }
 }

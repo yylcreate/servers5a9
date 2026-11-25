@@ -4,7 +4,10 @@ using DfoServer.GameWorld.Guilds;
 
 namespace DfoServer.Game.Guild;
 
-internal sealed record GuildAppearance(uint Mark = 0, uint AuraMark = uint.MaxValue, uint AuraFrame = uint.MaxValue);
+internal sealed record GuildAppearance(uint Mark = 0, uint AuraMark = uint.MaxValue, uint AuraFrame = uint.MaxValue)
+{
+    public bool HasAura => AuraMark != uint.MaxValue && AuraFrame != uint.MaxValue;
+}
 internal sealed record GuildAppearanceChange(bool Aura, uint Mark = 0, uint AuraMark = uint.MaxValue,
     uint AuraFrame = uint.MaxValue, bool LegacyMark = false);
 internal sealed record GuildAppearanceCommit(ushort Error, GuildAppearance? Appearance = null,

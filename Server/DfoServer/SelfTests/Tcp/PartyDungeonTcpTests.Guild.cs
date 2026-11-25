@@ -99,12 +99,15 @@ internal static partial class PartyDungeonTcpTests
         ClearMap();
         byte[] report = DungeonSettlementProtocolTests.Report([(first.Id, (byte)99), (second.Id, (byte)99)]);
         first.Send(46, report);
-        var committed = All(settling: true);
+        That(All().All(rows => rows.All(p => p is not { Kind: 0, Opcode: 34 or 35 })),
+            "公会地下城同样等待真实队友报告");
+        second.Send(46, report);
+        var committed = All(second, settling: true);
         That(committed[0].Any(p => p is { Kind: 0, Opcode: 34 }) && committed.All(rows =>
             rows.Any(p => p is { Kind: 0, Opcode: 744 } && U32(p.Body, 17) == 8500 && U32(p.Body, 21) == 1)),
             "8500真实击杀及结算后本人和同会队友均收到一次净化进度，不必重登");
-        second.Send(46, report); All(second, settling: true);
-        first.Send(46, report); All(settling: true);
+        second.Send(46, report); All(second);
+        first.Send(46, report); All();
         That(fixture.Query("SELECT clear_count FROM guild_dungeon_progress WHERE guild_id=71 AND dungeon_id=8500") is [[1L]] &&
             fixture.Query("SELECT count(*) FROM guild_dungeon_clear_receipts WHERE guild_id=71") is [[1L]],
             "同会队友结算及重复报告不重复增加净化，真实回执与进度一致");

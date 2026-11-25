@@ -39,7 +39,8 @@ internal sealed class ChatHandler(ChatService chat, InventoryProjection? invento
     SelfCharacterScoreProjection? selfScore = null, DfoServer.GameWorld.Characters.ChatEmoticonCatalog? emoticons = null,
     PromotionPageProjection? promotionPage = null,
     DfoServer.GameWorld.Characters.SkillLearningCatalog? learning = null,
-    Func<GameSession, bool>? isChatBlocked = null) : IGameCommandModule
+    Func<GameSession, bool>? isChatBlocked = null,
+    DfoServer.GameWorld.Items.NpcShopCatalog? helperShops = null) : IGameCommandModule
 {
 #if DEBUG
     internal Func<GameConnectionContext, Task>? DebugDungeonKill { get; init; }
@@ -80,24 +81,29 @@ internal sealed class ChatHandler(ChatService chat, InventoryProjection? invento
             }
             if (helper.Safety)
             {
-                var safety = context.Session.ReadHelperSafety(helper.CharacterId, learning);
+                if (helper.SafetyVersion == 3 && helperShops is null) return CommandResult.Handled;
+                var safety = context.Session.ReadHelperSafety(helper.CharacterId, learning,
+                    helper.SafetyVersion == 3 ? helperShops!.CanSell : null, machineOnly: helper.SafetyVersion == 4);
                 if (safety is null) return CommandResult.Handled;
                 bool CanPublish() => context.Session.CanPublishHelperSafety(safety);
                 // 同一快照的完整背包/账号仓库先于资格回执投递，避免换频道沿用旧仓库格。
-                await context.Notify(NotiPacketType.ITEM_LIST, InventoryPackets.Full(safety.Character.Inventory), "helper_safety_inventory", CanPublish);
-                await InventoryProjection.RestoreLocksAsync(context, safety.Character.Inventory,
-                    safety.Character.Inventory.Items.Where(item => item.Position.List == InventoryListType.Main).Select(item => item.Position), canSend: CanPublish);
-                await context.Notify(NotiPacketType.ITEM_LIST, CargoPackets.Full(safety.Character.Inventory, InventoryListType.AccountCargo), "helper_safety_cargo", CanPublish);
-                await InventoryProjection.RestoreLocksAsync(context, safety.Character.Inventory,
-                    safety.Character.Inventory.Items.Where(item => item.Position.List == InventoryListType.AccountCargo).Select(item => item.Position), canSend: CanPublish);
-                var entries = safety.Candidates.Select(row => helper.SafetyVersion == 2
+                if (helper.SafetyVersion != 4)
+                {
+                    await context.Notify(NotiPacketType.ITEM_LIST, InventoryPackets.Full(safety.Character.Inventory), "helper_safety_inventory", CanPublish);
+                    await InventoryProjection.RestoreLocksAsync(context, safety.Character.Inventory,
+                        safety.Character.Inventory.Items.Where(item => item.Position.List == InventoryListType.Main).Select(item => item.Position), canSend: CanPublish);
+                    await context.Notify(NotiPacketType.ITEM_LIST, CargoPackets.Full(safety.Character.Inventory, InventoryListType.AccountCargo), "helper_safety_cargo", CanPublish);
+                    await InventoryProjection.RestoreLocksAsync(context, safety.Character.Inventory,
+                        safety.Character.Inventory.Items.Where(item => item.Position.List == InventoryListType.AccountCargo).Select(item => item.Position), canSend: CanPublish);
+                }
+                var entries = safety.Candidates.Select(row => helper.SafetyVersion >= 2
                     ? HelperSafetyPackets.EntryWithWearability(row) : HelperSafetyPackets.Entry(row)).ToArray();
                 int total = Math.Max(1, (entries.Length + 11) / 12);
                 for (int index = 0; index < total; index++)
                 {
                     string safetyText = string.Join('|', "1", helper.Nonce, safety.Character.Id, safety.Epoch, index, total,
                         string.Join(',', entries.Skip(index * 12).Take(12)));
-                    var response = ServerNoticePackets.Build(helper.SafetyVersion == 2 ? "95_HELPER_SAFE/2" : "95_HELPER_SAFE/1",
+                    var response = ServerNoticePackets.Build($"95_HELPER_SAFE/{helper.SafetyVersion}",
                         safetyText, out bool safetyTruncated);
                     if (safetyTruncated) throw new InvalidDataException("助手资格回执不得截断");
                     await context.Notify(NotiPacketType.AAS_TIPS, response, "helper_safety", CanPublish);
@@ -131,17 +137,20 @@ internal sealed class ChatHandler(ChatService chat, InventoryProjection? invento
                 log.Write("helper_cargo", new { Connection = context.Id, cargo.Accepted, List = (byte)cargo.List });
                 return CommandResult.Handled;
             }
-            var result = context.Session.SetHelperHellRotation(helper.CharacterId, helper.HellRotation);
+            var result = helper.ForceTravel is { } force
+                ? context.Session.SetHelperForceTravel(helper.CharacterId, force)
+                : context.Session.SetHelperHellRotation(helper.CharacterId, helper.HellRotation);
             if (result is null) return CommandResult.Handled;
             string helperText = string.Join('|', "1", helper.Nonce,
                 result.CharacterId.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 result.Epoch.ToString(System.Globalization.CultureInfo.InvariantCulture), result.Accepted ? "ok" : "rejected",
                 result.HellRotation ? "1" : "0");
-            var body = ServerNoticePackets.Build("95_HELPER/1", helperText, out bool helperTruncated);
+            var body = ServerNoticePackets.Build(helper.ForceTravel.HasValue ? "95_HELPER_FORCE/1" : "95_HELPER/1", helperText, out bool helperTruncated);
             if (helperTruncated) throw new InvalidDataException("助手状态回执不得截断");
             await context.Notify(NotiPacketType.AAS_TIPS, body, "helper_settings",
                 () => context.Session.CanPublishHelperSettings(result));
-            log.Write("helper_settings", new { Connection = context.Id, result.Accepted, result.HellRotation });
+            log.Write("helper_settings", new { Connection = context.Id, result.Accepted,
+                Operation = helper.ForceTravel.HasValue ? "force_travel" : "hell_rotation", Enabled = result.HellRotation });
             return CommandResult.Handled;
         }
         // 预留scene机器包在宽松解码、具名私聊、正文日志和任何广播之前隔离。

@@ -62,7 +62,136 @@ internal static class ExpertJobExtractionTests
                 resources.EpicPieces, extractor.Position.Index, 0, target.Position.Index, limit => limit - 1, now, out var ordinary, out _) &&
                 ordinary.Products.Length == 2 && !ordinary.Products.SequenceEqual(bigWin.Products),
                 "普通附加与大成功使用各自完整产物池，保留绝对权重和等级区间");
+
+            var wornChar = rare with
+            {
+                Inventory = rare.Inventory with
+                {
+                    Items = rare.Inventory.Items.Replace(rare.Inventory.Find(target.Position)!,
+                        rare.Inventory.Find(target.Position)! with { Position = new(InventoryListType.Equipment, 14) })
+                }
+            };
+            That(!ExpertJobCraft.TryPlanExtract(wornChar, resources.ExpertJobs, resources.Items, resources.GoldLimits,
+                resources.EpicPieces, extractor.Position.Index, (byte)InventoryListType.Equipment, 14, _ => 0, now, out _, out _),
+                "穿戴槽装备不能萃取");
+            var rentalChar = rare with
+            {
+                Inventory = rare.Inventory with
+                {
+                    Items = rare.Inventory.Items.Replace(rare.Inventory.Find(target.Position)!,
+                        rare.Inventory.Find(target.Position)! with { Core = rare.Inventory.Find(target.Position)!.Core with { IsRental = true } })
+                }
+            };
+            That(!Plan(rentalChar, out _), "租赁装备不能萃取");
+            var forbiddenChar = rare with
+            {
+                Inventory = rare.Inventory with
+                {
+                    Items = rare.Inventory.Items.Replace(rare.Inventory.Find(target.Position)!,
+                        rare.Inventory.Find(target.Position)! with { Core = rare.Inventory.Find(target.Position)!.Core with { DisjointForbidden = true } })
+                }
+            };
+            That(!Plan(forbiddenChar, out _), "不可分解标记装备不能萃取");
+            var rareTpl = resources.Items.Get(20238);
+            foreach (var badTpl in new[]
+            {
+                rareTpl with { DisjointForbidden = true },
+                rareTpl with { PvpFreeEquipment = true },
+                rareTpl with { AttachType = "[trade delete]" }
+            })
+            {
+                var customItems = new DfoServer.GameWorld.Items.ItemCatalog(null!,
+                    new Dictionary<int, string> { [20238] = "target.equ" },
+                    new Dictionary<int, string> { [tool] = "tool.stk" }, 0);
+                customItems.PrefillTemplates(new Dictionary<int, DfoServer.GameWorld.Items.ItemTemplate>
+                {
+                    [20238] = badTpl,
+                    [tool] = resources.Items.Get(tool)
+                });
+                That(!ExpertJobCraft.TryPlanExtract(rare, resources.ExpertJobs, customItems, resources.GoldLimits,
+                    resources.EpicPieces, extractor.Position.Index, 0, target.Position.Index, _ => 0, now, out _, out _),
+                    "不可分解、决斗免费与[trade delete]模板装备均不能萃取");
+            }
         }
+        VerifyPrivateStoreRejectedAsync(towns, resources).GetAwaiter().GetResult();
         Console.WriteLine($"PASS {Count - checks} 副职业萃取资格与到期断言");
+    }
+
+    static async Task VerifyPrivateStoreRejectedAsync(TownCatalog towns, ItemResources resources)
+    {
+        string root = Path.Combine(Path.GetTempPath(), "s5a9-private-store-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var repo = new DfoServer.Persistence.CharacterRepository(Path.Combine(root, "game.db"));
+            var owners = new DfoServer.Game.Accounts.AccountOwners();
+            using var owner = owners.Acquire("store-disabled", () => { });
+            var created = repo.Create(owner, new("StoreUser", towns.Room, towns.InitialReturn)
+            {
+                Inventory = new([], Gold: 50_000)
+            });
+            var session = new DfoServer.Game.Session.GameSession(repo, towns, owner);
+            session.Select(created.Slot);
+            session.MarkReady();
+            var board = new ExpertJobStoreBoard();
+            var stats = new CharacterStatComputer(new DfoServer.GameWorld.Characters.CharacterCatalog(
+                new Dictionary<byte, DfoServer.GameWorld.Characters.CharacterProfile>()));
+            var townProjection = new DfoServer.Network.Projection.TownProjection(towns, stats, null, resources.EpicPieces);
+            var inventoryProjection = new DfoServer.Network.Projection.Inventory.InventoryProjection(stats, townProjection, resources.EpicPieces);
+            using var log = new ServerLog(root);
+            var commands = new DfoServer.Network.Protocol.GameCommandRegistry();
+            new DfoServer.Network.Handlers.ExpertJobHandler(
+                new DfoServer.GameWorld.Quests.QuestCatalog(new Dictionary<int, DfoServer.GameWorld.Quests.StoryQuest>()),
+                resources.ExpertJobs, resources.Items, resources.GoldLimits, resources.EpicPieces,
+                inventoryProjection, log, stores: board).Register(commands);
+            commands.Seal();
+            using var output = new MemoryStream();
+            using var stop = new CancellationTokenSource();
+            var frames = new List<(ushort Opcode, byte[] Body)>();
+            await using var sender = new DfoServer.Network.GameConnectionSender(owner, output, stop, 0,
+                (_, opcode, _, body, _) => frames.Add((opcode, body.ToArray())));
+            var context = new DfoServer.Network.Protocol.GameConnectionContext(
+                new(7089, System.Net.IPAddress.Loopback, output, stop), owner, session, sender);
+
+            using var createStream = new MemoryStream();
+            using (var writer = new BinaryWriter(createStream))
+            {
+                writer.Write(0);
+                writer.Write((byte)1);
+                writer.Write((byte)0);
+                writer.Write((byte)0);
+                writer.Write((short)9);
+                writer.Write(10400);
+                writer.Write(1);
+                writer.Write(1000u);
+            }
+            using var enterStream = new MemoryStream();
+            using (var writer = new BinaryWriter(enterStream)) writer.Write(created.Id);
+            using var buyStream = new MemoryStream();
+            using (var writer = new BinaryWriter(buyStream))
+            {
+                writer.Write(created.Id);
+                writer.Write((byte)0);
+                writer.Write(10400);
+                writer.Write(1);
+                writer.Write(1000u);
+            }
+            byte[] fail19 = DfoServer.Network.Builders.ExpertJobPackets.Fail(19);
+            foreach (var (opcode, body) in new (DfoServer.Network.CmdPacketType, byte[])[]
+            {
+                (DfoServer.Network.CmdPacketType.CREATE_PRIVATE_STORE, createStream.ToArray()),
+                (DfoServer.Network.CmdPacketType.ENTER_PRIVATE_STORE, enterStream.ToArray()),
+                (DfoServer.Network.CmdPacketType.VERIFY_PRIVATE_STORE_ITEM, []),
+                (DfoServer.Network.CmdPacketType.BUY_PRIVATE_STORE_ITEM, buyStream.ToArray())
+            })
+            {
+                frames.Clear();
+                await commands.DispatchAsync(context, new DfoServer.Network.Packet(1, (ushort)opcode, body));
+                That(frames.Single() is var frame && frame.Opcode == (ushort)opcode && frame.Body.SequenceEqual(fail19) &&
+                    !board.TryGetPrivateStore(created.Id, out _),
+                    "个人摆摊未完成整笔交易前统一按Fail(19)拒绝且不挂店: " + opcode);
+            }
+        }
+        finally { TestFiles.DeleteDirectory(root, true); }
     }
 }

@@ -71,12 +71,12 @@ internal static class GameFrame
         };
     }
 
-    public static async Task<byte[]> ReadAsync(Stream stream, bool channel, CancellationToken stop)
+    public static async Task<byte[]> ReadAsync(Stream stream, bool channel, CancellationToken stop, TimeSpan? readTimeout = null)
     {
         int header = channel ? 11 : 13, offset = channel ? 2 : 3;
         byte[] head = new byte[header];
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
-        timeout.CancelAfter(TimeSpan.FromSeconds(90));
+        timeout.CancelAfter(readTimeout ?? TimeSpan.FromSeconds(90));
         await stream.ReadExactlyAsync(head, timeout.Token);
         int length = BinaryPrimitives.ReadInt32LittleEndian(head.AsSpan(offset));
         if (length < header || length > 65536)

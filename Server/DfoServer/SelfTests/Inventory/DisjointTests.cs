@@ -168,6 +168,10 @@ internal static class DisjointTests
         result = service.Disjoint(overflow, request with { Position = Bag(9), ToolSlot = 4 }, out receipt);
         That(!result.Accepted && result.Error == 4 && result.Plan is null && receipt is null && JsonSerializer.Serialize(overflow) == overflowBefore,
             "reward stack overflow rejects without spilling into an empty slot or consuming source, tool or wallet");
+        var pvpCatalog = new ItemCatalog(null!, new Dictionary<int, string> { [10400] = "coat.equ" }, new Dictionary<int, string>(), 0);
+        pvpCatalog.PrefillTemplates(new Dictionary<int, ItemTemplate> { [10400] = catalog.Get(10400) with { PvpFreeEquipment = true } });
+        var pvpService = new InventoryDisjointService(pvpCatalog, itemResources.Disjoint, itemResources.GoldLimits, itemResources.EpicPieces, new FixedRandom(false));
+        That(!pvpService.Disjoint(current, request, out _).Accepted, "pvp free equipment cannot be disjointed");
 
         string root = Path.Combine(Path.GetTempPath(), "s5a9-disjoint-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);

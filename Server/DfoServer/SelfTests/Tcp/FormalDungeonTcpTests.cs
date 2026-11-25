@@ -350,7 +350,7 @@ internal static partial class FormalDungeonTcpTests
             That(DevelopmentGmClient.TryExecute(fixture.Options.GmPort,"black-diamond FormalTcp 30",out string blackReply) && blackReply.StartsWith("OK ") &&
                 DevelopmentGmClient.TryExecute(fixture.Options.GmPort,"gold-card FormalTcp 30",out string goldReply) && goldReply.StartsWith("OK "),
                 "在线GM为当前账号保存黑钻及58期限，启用魔王服务0但不隐式启用双倍");
-            peer.CheckBlackDiamondRefresh(active: true);
+            peer.CheckBlackDiamondRefresh(active: true, devilActivated: true);
             expectContractOverview = true;
             // 主线已接入黑钻通关加成；重新入图后的到账按PVF比例加入基础经验加成，评分不参与。
             clearExperience = checked(clearReward.TotalExperience + (uint)decimal.Floor(clearReward.BaseExperience *
@@ -679,6 +679,7 @@ internal static partial class FormalDungeonTcpTests
         await fixture.StopAsync();
         await VerifyMultipleStoryBlocksAsync(source,root,resources,growth);
         await VerifyHellPartyEntryAsync(source,root,resources,growth);
+        await DungeonBestClearTimeTests.RunSoloTcpAsync(source, root, resources);
         Console.WriteLine($"PASS 正式TCP静默拒绝后回城重进、全部职业和转职加载、原生统计合成击杀、六房升级、真实随机拾取{picked}件、重复拒绝及服务重启（非Windows实机；零样本不作拾取覆盖）");
     }
 

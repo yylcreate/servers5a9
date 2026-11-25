@@ -79,7 +79,11 @@ internal sealed partial class GameSession
     public DfoServer.Game.Currency.AccountWallet AccountWallet() => owner.Execute(() =>
         Selected?.Inventory.AccountWallet ?? repository.LoadAccountWallet(owner));
     public InventoryResult DeleteInventory(InventoryDeleteRequest request, InventoryService inventory) => MutateInventory(
-        character => inventory.Delete(character,request,preserveMaterials: PreservesDungeonConsumables),
+        character => Phase is SessionPhase.Loading or SessionPhase.Dungeon or SessionPhase.Settlement &&
+            request.List == InventoryListType.Equipment &&
+            request.Items.Any(item => IsTalismanEquipment(new(request.List, item.Slot)))
+            ? InventoryResult.Reject()
+            : inventory.Delete(character, request, preserveMaterials: PreservesDungeonConsumables),
         requireTown: request.List is InventoryListType.PersonalCargo or InventoryListType.AccountCargo);
     public InventoryResult MoveInventory(InventoryMoveRequest request, InventoryService inventory)
     {
@@ -89,12 +93,18 @@ internal sealed partial class GameSession
         {
             if (!ReferenceEquals(captured.Selected, Selected) || captured.Phase != Phase || captured.SelectionEpoch != SelectionEpoch)
                 return InventoryResult.Reject(1);
+            // 副本内护石与已装符文沿用入场状态，保留同槽确认和背包内移动。
+            if (Phase is SessionPhase.Loading or SessionPhase.Dungeon or SessionPhase.Settlement &&
+                request.Source != request.Destination &&
+                (IsTalismanEquipment(request.Source) || IsTalismanEquipment(request.Destination)))
+                return InventoryResult.Reject(1);
             var safety = request.Source.List == InventoryListType.Main && request.Destination.List == InventoryListType.AccountCargo
                 ? FindHelperAssetSafety(request.Source, 1) : null;
             if (safety is not null && (Selected is not { } selected || !CanUseHelperAssetSafety(safety, selected, request.Source, 1)))
                 return InventoryResult.Reject(1);
             var result = MutateInventory(character => inventory.Move(character, request, LoginWearRestatementWindowOpen,
-                allowQuickSlotEquipmentChange: Phase is SessionPhase.Town or SessionPhase.MapSelect),
+                allowQuickSlotEquipmentChange: Phase is SessionPhase.Town or SessionPhase.MapSelect,
+                saveAvatarPreset: Phase is SessionPhase.Town or SessionPhase.MapSelect),
                 requireTown: (request.Source.List is InventoryListType.PersonalCargo or InventoryListType.AccountCargo ||
                     request.Destination.List is InventoryListType.PersonalCargo or InventoryListType.AccountCargo) &&
                     !(CanAccessPortableCargo(request.Source.List) && CanAccessPortableCargo(request.Destination.List)));
@@ -102,6 +112,10 @@ internal sealed partial class GameSession
             return result;
         });
     }
+
+    static bool IsTalismanEquipment(InventorySlot slot) =>
+        slot is { List: InventoryListType.Equipment, Index:
+            >= ItemSlotBoundService.TalismanEquipmentStart and <= ItemSlotBoundService.TalismanEquipmentEnd };
 
     public InventoryResult SortInventory(InventorySortRequest request, InventoryService inventory)
     {
@@ -132,6 +146,8 @@ internal sealed partial class GameSession
 
     InventoryResult CommitInventory(Character character, InventoryResult result, ushort qualificationError = 1)
     {
+        if (result.Accepted && result.Plan is { } safetyPlan && Game.Creatures.CreatureResourceSafety.IntroducesUnavailable(safetyPlan))
+            return InventoryResult.Reject(qualificationError) with { RejectReason = Game.Creatures.CreatureResourceSafety.UnavailableReason };
         // 帝国双Actor资料在入场时冻结；所有库存用例共用提交门禁，涵盖穿脱、修理和耐久报告。
         if (IsImperialArenaCombat && result.Plan?.ChangedSlots.Any(slot => slot.List == InventoryListType.Equipment) == true)
             return InventoryResult.Reject(qualificationError);
@@ -153,6 +169,10 @@ internal sealed partial class GameSession
         catch (InventoryQualificationExpiredException)
         {
             return InventoryResult.Reject(qualificationError) with { RejectReason = "qualification_expired" };
+        }
+        catch (Game.Creatures.CreatureResourceUnavailableException)
+        {
+            return InventoryResult.Reject(qualificationError) with { RejectReason = Game.Creatures.CreatureResourceSafety.UnavailableReason };
         }
         catch (InventoryEventRejectedException)
         {
@@ -204,20 +224,22 @@ internal sealed partial class GameSession
 
     public InventoryResult SellAtShop(SellItemRequest request, InventoryShopService shop)
     {
-        var capture = CaptureInventoryPlan(requireTown: false);
+        bool requireTown = request.Position.List is InventoryListType.PersonalCargo or InventoryListType.AccountCargo;
+        var capture = CaptureInventoryPlan(requireTown: requireTown);
         if (capture is null) return InventoryResult.Reject(1);
+        const byte saleOperations = HelperSafetyPolicy.LegacyEquipment | HelperSafetyPolicy.Sell;
         var authorization = owner.Execute(() =>
         {
-            var currentSafety = FindHelperAssetSafety(request.Position, 2);
-            return (Allowed: InventoryPlanIsCurrent(capture, requireTown: false) &&
-                (currentSafety is null || CanUseHelperAssetSafety(currentSafety, capture.Character, request.Position, 2)), Safety: currentSafety);
+            var currentSafety = FindHelperAssetSafety(request.Position, saleOperations);
+            return (Allowed: InventoryPlanIsCurrent(capture, requireTown: requireTown) &&
+                (currentSafety is null || CanUseHelperAssetSafety(currentSafety, capture.Character, request.Position, saleOperations)), Safety: currentSafety);
         });
         if (!authorization.Allowed) return InventoryResult.Reject(1);
         var planned = shop.Sell(capture.Character, request);
         return owner.Execute(() =>
         {
-            if (!InventoryPlanIsCurrent(capture, requireTown: false) || authorization.Safety is { } safety &&
-                !CanUseHelperAssetSafety(safety, capture.Character, request.Position, 2))
+            if (!InventoryPlanIsCurrent(capture, requireTown: requireTown) || authorization.Safety is { } safety &&
+                !CanUseHelperAssetSafety(safety, capture.Character, request.Position, saleOperations))
                 return InventoryResult.Reject(1);
             var committed = CommitInventory(capture.Character, planned);
             if (committed is { Accepted: true, Plan.Changed: true } && authorization.Safety is { } consumed)
@@ -292,7 +314,8 @@ internal sealed partial class GameSession
 
     InventoryResult PlanAndCommitInventory(Func<Character, InventoryResult> plan, ushort invalidStateError,
         bool requireTown, bool allowSettlement, SessionPhase? requiredPhase = null, Func<bool>? additionalGuard = null,
-        int? consumableItemId = null, InventorySlot? usedItem = null, InventorySlot? effectItem = null, InventorySlot? useTarget = null)
+        int? consumableItemId = null, InventorySlot? usedItem = null, InventorySlot? effectItem = null, InventorySlot? useTarget = null,
+        Action? onCommitted = null)
     {
         bool requiresPcRoom = false;
         bool Qualified() => additionalGuard?.Invoke() != false && (!requiresPcRoom || PremiumPcRoom);
@@ -336,7 +359,17 @@ internal sealed partial class GameSession
             if (requiresPcRoom && result.Plan is { } pcRoomPlan)
                 result = result with { Plan = WithPcRoomQualification(character, pcRoomPlan) };
             var committed = CommitInventory(character, result, invalidStateError);
-            if (committed.Accepted && UsedItemId(character) is { } itemId) CommitDungeonItemUse(itemId);
+            if (committed.Accepted)
+            {
+                if (UsedItemId(character) is { } itemId) CommitDungeonItemUse(itemId);
+                onCommitted?.Invoke();
+                if (committed.Receipt is { } receipt &&
+                    (receipt.Phase != Phase || receipt.DungeonIdentity != formalDungeon?.Run.Snapshot.Identity))
+                    committed = committed with
+                    {
+                        Receipt = receipt.WithDungeonState(Phase, formalDungeon?.Run.Snapshot.Identity)
+                    };
+            }
             return committed;
         });
 

@@ -136,6 +136,7 @@ internal static class PvpPrivateCharacterTests
         }
         That(supported==54,"原52份与两份已确认守护者冷却兼容规划通过，四份枪剑士错配仍拒绝");
         VerifyCreationSession(towns,service);
+        ConvertStrip(towns, pvf, characters, items, learning);
         Console.WriteLine($"PASS {Count-before} 58分支专用建角资源及装备保护断言");
     }
 
@@ -232,7 +233,7 @@ internal static class PvpPrivateCharacterTests
             var adventure=AdventureCoreTests.SyntheticCatalog();var now=DateTimeOffset.UtcNow;
             repo.InitializeAdventure(owner,adventure,now);
             That(repo.ReadAdventure(owner,adventure,now).Members.Select(row=>row.Id).SequenceEqual([ordinary.Id]) &&
-                repo.ReadAdventureWeeklyRoster(owner,20261022).Select(row=>row.Id).SequenceEqual(new uint[]{ordinary.Id}),
+                repo.ReadAdventureWeeklyRoster(owner,now).Select(row=>row.Id).SequenceEqual(new uint[]{ordinary.Id}),
                 "账号共同名册和每周出战名册排除专用角色，保留普通角色");
             That(new CharacterRepository(path).ReadAdventure(owner,adventure,now).Members.All(row=>row.Id!=receipt.Created.Id),
                 "仓储重开仍从持久身份过滤，不依赖当前在线选择");
@@ -245,6 +246,109 @@ internal static class PvpPrivateCharacterTests
             {using var db=new SqliteConnection("Data Source="+path+";Pooling=False");db.Open();using var command=db.CreateCommand();command.CommandText=sql;command.ExecuteNonQuery();}
         }
         finally {TestFiles.DeleteDirectory(root,true);}
+    }
+
+    static void ConvertStrip(DfoServer.GameWorld.Towns.TownCatalog towns, PvfLib.PvfArchive pvf,
+        DfoServer.GameWorld.Characters.CharacterCatalog characters, DfoServer.Infrastructure.ItemResources items,
+        DfoServer.GameWorld.Characters.SkillLearningCatalog learning)
+    {
+        string root = Path.Combine(Path.GetTempPath(), "s5a9-pvp-strip-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            string path = Path.Combine(root, "game.db");
+            var repo = new CharacterRepository(path);
+            new DfoServer.Game.Auth.AuthenticationService(new AuthenticationRepository(path)).Create("pvp-strip", "fixture-password");
+            var owners = new AccountOwners();
+            using var owner = owners.Acquire("pvp-strip", () => { });
+            var growth = DfoServer.Testing.SelfTestCatalogs.Growth(pvf, learning);
+            var privateCatalog = DfoServer.GameWorld.Characters.PvpPrivateCharacterCatalog.Load(pvf);
+            var service = new PvpPrivateCharacterService(characters, privateCatalog, learning, growth, items.Items, towns);
+            var location = towns.Room;
+            repo.Create(owner, new("NormalHost", location, location) { Level = 85 });
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            bool okA = service.TryPrepare("PvpStripA", 0, 1, DateTimeOffset.FromUnixTimeSeconds(now), out var planA, out _);
+            bool okB = service.TryPrepare("PvpStripB", 0, 2, DateTimeOffset.FromUnixTimeSeconds(now), out var planB, out _);
+            That(okA && planA is not null && okB && planB is not null,
+                "准备两份真实专用决斗角色建角规划");
+            var pvpItem = planA!.Inventory.Items.First(row => items.Items.Get(row.Core.ItemId).PvpFreeEquipment);
+            var pvpEquip = pvpItem with { Uid = 0, Position = new(DfoServer.Game.Inventory.Models.InventoryListType.Equipment, 12) };
+            var pvpMain = pvpItem with { Uid = 0, Position = new(DfoServer.Game.Inventory.Models.InventoryListType.Main, 9) };
+            var pvpCargo = pvpItem with { Uid = 0, Position = new(DfoServer.Game.Inventory.Models.InventoryListType.PersonalCargo, 0) };
+            var normalKeep = new DfoServer.Game.Inventory.Models.InventoryItem(0,
+                new(DfoServer.Game.Inventory.Models.InventoryListType.Main, 10),
+                DfoServer.Game.Inventory.Services.InventoryRewardGrantService.Create(items.Items.Get(10400)));
+            var createdA = repo.Create(owner, planA with
+            {
+                Inventory = planA.Inventory with { Items = [pvpEquip, pvpMain, pvpCargo, normalKeep] }
+            });
+            long revBefore = createdA.Revision;
+            var stripPlan = PvpPrivateCharacterService.StripPvpFreeEquipmentPlan(createdA, items.Items);
+            That(stripPlan is { Changed: true }, "存在PvpFreeEquipment时生成清理规划");
+            var convertedRepo = repo.ConvertPvpPrivateToNormal(owner, createdA, stripPlan, now);
+            That(!convertedRepo.IsPvpPrivate && convertedRepo.Revision == revBefore + 1 &&
+                !repo.CanCreatePvpPrivate(owner, 0, 1, planA.PvpPrivateCreation! with { CreatedAtUnix = now + 1 }) &&
+                convertedRepo.Inventory.Items.All(item => !items.Items.Get(item.Core.ItemId).PvpFreeEquipment) &&
+                convertedRepo.Inventory.Items.Any(item => item.Core.ItemId == 10400) &&
+                new CharacterRepository(path).List(owner).Single(c => c.Id == createdA.Id) is { IsPvpPrivate: false } reloaded &&
+                reloaded.Revision == revBefore + 1 &&
+                reloaded.Inventory.Items.All(item => !items.Items.Get(item.Core.ItemId).PvpFreeEquipment) &&
+                reloaded.Inventory.Items.Any(item => item.Core.ItemId == 10400),
+                "仓储转换原子剥离装备/背包/个人仓库的决斗免费装备、保留普通装备、仅递增一次版本并持久生效");
+
+            var createdB = repo.Create(owner, planB! with
+            {
+                Inventory = planB.Inventory with { Items = [pvpEquip, normalKeep] }
+            });
+            var session = new DfoServer.Game.Session.GameSession(repo, towns, owner);
+            session.Select(createdB.Slot);
+            session.MarkReady();
+            var stats = new DfoServer.Game.Characters.CharacterStatComputer(characters);
+            var townProjection = new DfoServer.Network.Projection.TownProjection(towns, stats, null, items.EpicPieces);
+            var inventoryProjection = new DfoServer.Network.Projection.Inventory.InventoryProjection(stats, townProjection, items.EpicPieces);
+            using var log = new DfoServer.Infrastructure.ServerLog(root);
+            var commands = new DfoServer.Network.Protocol.GameCommandRegistry();
+            new DfoServer.Network.Handlers.CharacterHandler(characters, townProjection, log, items.GoldLimits,
+                renameItems: items.Items, inventoryProjection: inventoryProjection).Register(commands);
+            commands.Seal();
+            using var output = new MemoryStream();
+            using var stop = new CancellationTokenSource();
+            var frames = new List<(ushort Opcode, byte[] Body)>();
+            var sender = new DfoServer.Network.GameConnectionSender(owner, output, stop, 0,
+                (_, opcode, _, body, _) => frames.Add((opcode, body.ToArray())));
+            try
+            {
+                var context = new DfoServer.Network.Protocol.GameConnectionContext(
+                    new(7088, System.Net.IPAddress.Loopback, output, stop), owner, session, sender);
+                commands.DispatchAsync(context, new DfoServer.Network.Packet(
+                    1, (ushort)DfoServer.Network.CmdPacketType.CHANGE_PVP_PRIVATE_TO_NOMAL, [1])).GetAwaiter().GetResult();
+                That(session.Selected!.IsPvpPrivate &&
+                    frames.Last() is ((ushort)DfoServer.Network.CmdPacketType.CHANGE_PVP_PRIVATE_TO_NOMAL, var badBody) &&
+                    badBody.SequenceEqual<byte>([0, 19, 0]),
+                    "在线处理器转换专用角色拒绝非空请求正文");
+                session.ReturnToRoster();
+                session.Select(createdB.Slot);
+                commands.DispatchAsync(context, new DfoServer.Network.Packet(
+                    1, (ushort)DfoServer.Network.CmdPacketType.CHANGE_PVP_PRIVATE_TO_NOMAL, [])).GetAwaiter().GetResult();
+                That(!session.Ready && session.Selected!.IsPvpPrivate &&
+                    frames.Last() is ((ushort)DfoServer.Network.CmdPacketType.CHANGE_PVP_PRIVATE_TO_NOMAL, var unreadyBody) &&
+                    unreadyBody.SequenceEqual<byte>([0, 19, 0]),
+                    "在线处理器转换专用角色拒绝未就绪状态");
+                session.MarkReady();
+                commands.DispatchAsync(context, new DfoServer.Network.Packet(
+                    1, (ushort)DfoServer.Network.CmdPacketType.CHANGE_PVP_PRIVATE_TO_NOMAL, [])).GetAwaiter().GetResult();
+            }
+            finally { sender.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
+            That(!session.Selected!.IsPvpPrivate &&
+                session.Selected.Inventory.Items.All(item => !items.Items.Get(item.Core.ItemId).PvpFreeEquipment) &&
+                session.Selected.Inventory.Items.Any(item => item.Core.ItemId == 10400) &&
+                frames.Any(frame => frame.Opcode == (ushort)DfoServer.Network.CmdPacketType.CHANGE_PVP_PRIVATE_TO_NOMAL &&
+                    frame.Body.SequenceEqual<byte>([1])) &&
+                frames.Any(frame => frame.Opcode == (ushort)DfoServer.Network.NotiPacketType.UPDATE_ITEM_LIST) &&
+                frames.Any(frame => frame.Opcode == (ushort)DfoServer.Network.NotiPacketType.USERINFO),
+                "在线处理器转换专用角色同步刷掉穿戴与背包决斗免费装备并推更新包");
+        }
+        finally { TestFiles.DeleteDirectory(root, true); }
     }
 
     static void EquipmentTransfers(Character character)

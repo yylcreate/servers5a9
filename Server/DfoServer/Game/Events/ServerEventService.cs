@@ -3,10 +3,10 @@ namespace DfoServer.Game.Events;
 internal sealed record ServerEventSchedule(ushort EventId, long Revision = 0, long? StartsAt = null,
     long? EndsAt = null, bool? OverrideActive = null)
 {
-    public bool IsActive(DateTimeOffset now) => OverrideActive ??
+    public bool IsActive(DateTimeOffset now) => !ServerEventService.Retired(EventId) && (OverrideActive ??
         (EventId is ServerEventService.NolanVisibilityId or ServerEventService.JonathanVisibilityId or ServerEventService.WeeklyDungeonVisibilityId ||
          StartsAt is { } start && EndsAt is { } end && now.ToUnixTimeSeconds() >= start && now.ToUnixTimeSeconds() < end ||
-         ServerEventService.DefaultActive(EventId) && StartsAt is null && EndsAt is null);
+         ServerEventService.DefaultActive(EventId) && StartsAt is null && EndsAt is null));
 
     public void Validate()
     {
@@ -50,6 +50,16 @@ internal sealed class ServerEventService(IServerEventStore store, TimeProvider? 
             if (ReferenceEquals(Interlocked.CompareExchange(ref dailyAttendanceState, state, previous), previous)) return;
         }
     }
+    static void ObserveSchedule(ref ServerEventSchedule field, ServerEventSchedule schedule)
+    {
+        // 较早开始的只读查询可能晚于GM更新返回，不能让它倒退内存快照版本。
+        while (true)
+        {
+            var previous = Volatile.Read(ref field);
+            if (previous.Revision > schedule.Revision) return;
+            if (ReferenceEquals(Interlocked.CompareExchange(ref field, schedule, previous), previous)) return;
+        }
+    }
     public const ushort WeeklyAttendanceId = 2208;
     public static IReadOnlyList<ServerEventDefinition> Definitions => ServerEventDefinition.Registered;
     readonly object updates = new();
@@ -62,12 +72,27 @@ internal sealed class ServerEventService(IServerEventStore store, TimeProvider? 
     bool battlePassDefaultEnabled, battlePassMissionsPrepared;
     public void ConfigureBattlePass(DateTimeOffset start, DateTimeOffset end, bool defaultEnabled, bool missionsPrepared = true)
     {
-        battlePassStart = start; battlePassEnd = end; battlePassDefaultEnabled = defaultEnabled;
-        battlePassMissionsPrepared = missionsPrepared;
-        Volatile.Write(ref battlePassSchedule, store.Read(BattlePassId));
+        lock (updates)
+        {
+            battlePassStart = start; battlePassEnd = end; battlePassDefaultEnabled = defaultEnabled;
+            battlePassMissionsPrepared = missionsPrepared;
+            ObserveSchedule(ref battlePassSchedule, store.Read(BattlePassId));
+        }
     }
-    public bool IsBattlePassActive(DateTimeOffset now) => battlePassStart is { } start && battlePassEnd is { } end &&
-        now >= start && now < end && BattlePassScheduleActive(Volatile.Read(ref battlePassSchedule), now, battlePassDefaultEnabled);
+    internal void ResetBattlePass()
+    {
+        lock (updates)
+        {
+            battlePassStart = null;
+            battlePassEnd = null;
+            battlePassDefaultEnabled = false;
+            battlePassMissionsPrepared = false;
+            Volatile.Write(ref battlePassSchedule, new(BattlePassId));
+        }
+    }
+    public bool IsBattlePassActive(DateTimeOffset now) => IsBattlePassScheduleActive(Volatile.Read(ref battlePassSchedule), now);
+    bool IsBattlePassScheduleActive(ServerEventSchedule schedule, DateTimeOffset now) => battlePassStart is { } start &&
+        battlePassEnd is { } end && now >= start && now < end && BattlePassScheduleActive(schedule, now, battlePassDefaultEnabled);
     public static bool BattlePassScheduleActive(ServerEventSchedule schedule, DateTimeOffset now, bool defaultEnabled) =>
         schedule.Revision == 0 ? defaultEnabled : schedule.IsActive(now);
     void RequireBattlePassPrepared(ushort id)
@@ -80,6 +105,7 @@ internal sealed class ServerEventService(IServerEventStore store, TimeProvider? 
     public const ushort JonathanVisibilityId = 2395;
     public const ushort WeeklyDungeonVisibilityId = 2514;
     public const ushort PumpkinballAmplifierId = PumpkinballAmplifierPolicy.EventId;
+    internal static bool Retired(ushort id) => id is EpicRoadId or PumpkinballAmplifierId;
     public static bool DefaultActive(ushort id) => IsRegistered(id);
     long promotionRevision;
     public long PromotionRevision => Interlocked.Read(ref promotionRevision);
@@ -100,11 +126,12 @@ internal sealed class ServerEventService(IServerEventStore store, TimeProvider? 
 
     public ServerEventState Read(ushort eventId)
     {
+        if (Retired(eventId)) return new(new(eventId, OverrideActive: false), false);
         RequireRegistered(eventId);
         var schedule = store.Read(eventId);
         schedule.Validate();
-        if (eventId == BattlePassId) Volatile.Write(ref battlePassSchedule, schedule);
-        if (eventId == EndlessAdventurePolicy.EventId) Volatile.Write(ref endlessAdventureSchedule, schedule);
+        if (eventId == BattlePassId) ObserveSchedule(ref battlePassSchedule, schedule);
+        if (eventId == EndlessAdventurePolicy.EventId) ObserveSchedule(ref endlessAdventureSchedule, schedule);
         var state = State(schedule);
         if (eventId == DailyAttendanceId) ObserveDailyAttendance(state);
         return state;
@@ -118,22 +145,25 @@ internal sealed class ServerEventService(IServerEventStore store, TimeProvider? 
     public ServerEventInitialization InitializeDefault(ushort eventId)
     {
         if (eventId is not (Strongway2019Id or BattlePassId)) throw new InvalidDataException("该活动不支持首次默认初始化");
-        RequireBattlePassPrepared(eventId);
-        if (eventId == BattlePassId && (time.GetUtcNow() < battlePassStart || time.GetUtcNow() >= battlePassEnd))
-            throw new InvalidOperationException("探险记已冻结赛季不在有效期内，不会自动换季");
-        var initial = new ServerEventSchedule(eventId);
-        var before = Read(eventId);
-        if (before.Schedule != initial) return new(before, false);
-        ServerEventSchedule committed;
-        try { committed = store.Save(initial, initial with { OverrideActive = true }); }
-        catch (InvalidOperationException)
+        lock (updates)
         {
-            // Save的唯一键/CAS拒绝竞争写入；重读后尊重人工选择，不重新执行普通on。
-            var actual = Read(eventId);
-            if (actual.Schedule == initial) throw;
-            return new(actual, false);
+            RequireBattlePassPrepared(eventId);
+            if (eventId == BattlePassId && (time.GetUtcNow() < battlePassStart || time.GetUtcNow() >= battlePassEnd))
+                throw new InvalidOperationException("探险记已冻结赛季不在有效期内，不会自动换季");
+            var initial = new ServerEventSchedule(eventId);
+            var before = Read(eventId);
+            if (before.Schedule != initial) return new(before, false);
+            ServerEventSchedule committed;
+            try { committed = store.Save(initial, initial with { OverrideActive = true }); }
+            catch (InvalidOperationException)
+            {
+                // Save的唯一键/CAS拒绝竞争写入；重读后尊重人工选择，不重新执行普通on。
+                var actual = Read(eventId);
+                if (actual.Schedule == initial) throw;
+                return new(actual, false);
+            }
+            return new(PublishChanged(committed), true);
         }
-        return new(PublishChanged(committed), true);
     }
 
     public ServerEventState Schedule(ushort eventId, DateTimeOffset start, DateTimeOffset end)
@@ -147,6 +177,7 @@ internal sealed class ServerEventService(IServerEventStore store, TimeProvider? 
 
     ServerEventState Update(ushort eventId, Func<ServerEventSchedule, ServerEventSchedule> edit)
     {
+        RequireRegistered(eventId);
         lock (updates)
         {
             var before = Read(eventId).Schedule;
@@ -161,8 +192,8 @@ internal sealed class ServerEventService(IServerEventStore store, TimeProvider? 
     ServerEventState PublishChanged(ServerEventSchedule schedule)
     {
         ushort eventId = schedule.EventId;
-        if (eventId == BattlePassId) Volatile.Write(ref battlePassSchedule, schedule);
-        if (eventId == EndlessAdventurePolicy.EventId) Volatile.Write(ref endlessAdventureSchedule, schedule);
+        if (eventId == BattlePassId) ObserveSchedule(ref battlePassSchedule, schedule);
+        if (eventId == EndlessAdventurePolicy.EventId) ObserveSchedule(ref endlessAdventureSchedule, schedule);
         if (eventId == Strongway2019Id) Interlocked.Increment(ref strongway2019DisplayRevision);
         var state = State(schedule);
         if (eventId == DailyAttendanceId) ObserveDailyAttendance(state);
@@ -171,7 +202,7 @@ internal sealed class ServerEventService(IServerEventStore store, TimeProvider? 
     }
 
     ServerEventState State(ServerEventSchedule schedule) => new(schedule,
-        schedule.EventId == BattlePassId ? battlePassMissionsPrepared && IsBattlePassActive(time.GetUtcNow()) :
+        schedule.EventId == BattlePassId ? battlePassMissionsPrepared && IsBattlePassScheduleActive(schedule, time.GetUtcNow()) :
         schedule.EventId == NolanVisibilityId ? schedule.OverrideActive ?? true : schedule.IsActive(time.GetUtcNow()));
 
     public static void RequireRegistered(ushort eventId) => _ = Definition(eventId);

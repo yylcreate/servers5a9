@@ -159,8 +159,9 @@ internal sealed class IndependentAttributePairCatalog
             config.Pairs.Select(row => (row.First, row.Second)).Distinct().Count() == 66 &&
             config.Pairs.Select(row => row.BeadId).Distinct().Count() == 66 &&
             config.Pairs.Select(row => row.CardId).Distinct().Count() == 66);
-        Require(!config.LimitedPetIds.IsDefault && config.LimitedPetIds.Length == 4 &&
-            config.LimitedPetIds.ToHashSet().SetEquals(new[] { 400990444, 400990445, 400990446, 400990447 }));
+        // 普通与至尊共用这组宝珠；仍校验精确名单，不能因扩展至尊而放开其他宠物。
+        Require(!config.LimitedPetIds.IsDefault && config.LimitedPetIds.Length == 6 &&
+            config.LimitedPetIds.ToHashSet().SetEquals(new[] { 400990444, 400990445, 400990446, 400990447, 400990454, 400990455 }));
         int[] ordered = new int[121];
         long maximumBeads = 0;
         foreach (var row in config.Pairs)
