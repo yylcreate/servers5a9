@@ -22,7 +22,8 @@ internal sealed class MonsterMockBattleProjection(GameConnectionContext context,
     public bool Enabled => service.Enabled;
     public IEnumerable<int> AccountMaterialIds => service.Catalog.ItemDraws.Keys
         .Append(MonsterMockBattleService.CoinItemId)
-        .Append(MonsterMockBattleService.RewardMaterialItemId);
+        .Append(MonsterMockBattleService.RewardMaterialItemId)
+        .Append(MonsterMockBattleService.ApostleEnergyItemId);
     public DateTimeOffset NextRefresh => Enabled && context.Session.Phase == SessionPhase.Town ? nextRefresh : DateTimeOffset.MaxValue;
     public bool ContainsDungeon(uint dungeon) => service.ContainsDungeon(dungeon);
 

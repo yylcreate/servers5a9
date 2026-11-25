@@ -44,7 +44,7 @@ internal sealed class CreatureCatalog
     public bool Available => thresholds.Length != 0 && species.Count != 0;
 
     public CreatureCatalog(PvfArchive archive, IReadOnlyDictionary<int, string> equipment, IReadOnlyDictionary<int, string> stackable)
-        : this(archive.ReadText, path => CreatureFile.Parse(archive.ReadTokens(path), archive.ResolveString), equipment, stackable,
+        : this(archive.ReadText, path => CreatureFile.Parse(archive.ReadTokens(path), archive.ResolveString, archive.ResolveTokenString), equipment, stackable,
             archive.Contains("creature/creature.lst") ? PvfScript.List(archive.ReadText("creature/creature.lst")) : new Dictionary<int, string>(),
             archive.Contains("creature/exptable.tbl") ? archive.ReadText("creature/exptable.tbl") : null) { }
 
@@ -62,8 +62,14 @@ internal sealed class CreatureCatalog
             var rows = new Dictionary<int, List<int>>();
             foreach (var (id, path) in equipment)
             {
-                var script = new PvfDocument(read("equipment/" + path));
-                if (script.Has("import script")) script = EquipmentFile.ReadScript(read, "equipment/" + path);
+                string equipmentPath = "equipment/" + path;
+                string text = read(equipmentPath);
+                // 没有种类字段或父模板的装备无需建立字段索引。
+                if (!text.Contains("[creature species]", StringComparison.OrdinalIgnoreCase) &&
+                    !text.Contains("[import script]", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var script = new PvfDocument(text);
+                if (script.Has("import script")) script = EquipmentFile.ReadScript(read, equipmentPath);
                 if (!script.TryGetInt32("creature species", out int kind) ||
                     !script.TryGetInt32("sub type", out int subtype) || subtype != 0 ||
                     !Regex.IsMatch(script.Section("equipment type"), @"^\s*`\[creature\]`\s+0\s*$", RegexOptions.CultureInvariant)) continue;

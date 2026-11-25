@@ -9,7 +9,8 @@ internal interface IMailboxStore
 {
     MailboxRecipient? FindMailRecipient(string name);
     MailboxPage LoadMailbox(AccountOwners.Lease owner, ushort characterId, long now);
-    ImmutableArray<MailboxClaim> LoadMailClaims(AccountOwners.Lease owner, ushort characterId, ImmutableArray<uint> ids, long now);
+    ImmutableArray<uint> PendingMailIds(AccountOwners.Lease owner, ushort characterId, long now);
+    ImmutableArray<MailboxClaim> LoadMailClaims(AccountOwners.Lease owner, ushort characterId, ImmutableArray<uint> ids, long now, bool allPending = false);
     void ExpireMailbox(AccountOwners.Lease owner, ushort characterId, long now);
     void RebalanceAuctionGoldMails(AccountOwners.Lease owner, Character expected, int chunkLimit, long now);
     MailboxResult SendMail(AccountOwners.Lease owner, Character expected, MailboxSendPlan plan);

@@ -71,7 +71,7 @@ internal sealed partial class GameSession(ICharacterRepository repository, TownC
             if (phase != value)
             {
                 InvalidateHelperAssetSafety();
-                guildHallWait = null;
+                ResetGuildHallWaitClock(clearPublishedDeadline: true);
                 hiddenAreaEnteredAt = value == SessionPhase.Town ? HiddenQuestTimestamp() : null;
             }
             phase = value;
@@ -226,6 +226,8 @@ internal sealed partial class GameSession(ICharacterRepository repository, TownC
             DfoServer.Game.Quests.QuestItemProgress.Prepare(character.Inventory, items);
     }
 
+    public bool CreatureRecoveredOnSelection { get; private set; }
+
     void SelectCharacter(ushort slot, GoldLimitCatalog? goldLimits, CharacterRosterEntry? expected, bool resumeTown = false)
     {
         owner.Execute(() =>
@@ -253,6 +255,11 @@ internal sealed partial class GameSession(ICharacterRepository repository, TownC
             }
             if (character.IsPvpPrivate && ChannelEntry?.Type is not (8 or 24))
                 throw new InvalidDataException("专用决斗角色只允许进入已实现的决斗频道");
+            // 先完成安全卸宠，再执行日重置等独立登录事务；满包或失败不提前改每日状态。
+            var creatureRecovery = Game.Creatures.CreatureResourceSafety.Recover(character);
+            if (!creatureRecovery.Accepted) throw new Game.Creatures.CreatureResourceCapacityException();
+            bool recoverCreature = creatureRecovery.Plan is { Changed: true };
+            character = Game.Inventory.Services.InventoryService.Commit(repository, owner, character, creatureRecovery);
             var fatigueNow = (timeProvider ?? TimeProvider.System).GetUtcNow();
             character = repository.ResetDailyFatigue(owner, character,
                 FatigueDailyReset.Day(fatigueNow, (timeProvider ?? TimeProvider.System).LocalTimeZone), fatigueNow);
@@ -299,6 +306,7 @@ internal sealed partial class GameSession(ICharacterRepository repository, TownC
                 channelHistory?.Record(owner.Account, ChannelEntry.Type);
             character = ReconcileSkillSwitchInventory(character);
             Selected = character;
+            CreatureRecoveredOnSelection = recoverCreature;
             completed = quests;
             Ready = false;
             SetState(SessionPhase.Unselected);
@@ -340,29 +348,28 @@ internal sealed partial class GameSession(ICharacterRepository repository, TownC
         });
     }
 
-    public Character UpdateProgress(CharacterProgressEdit request) => owner.Execute(() =>
+    public Character UpdateProgress(CharacterProgressEdit request, bool requireUnselected = false) => owner.Execute(() =>
     {
+        if (requireUnselected && Selected?.Name == request.Name) throw new InvalidOperationException("角色正在游戏中，请先回到选角再执行");
         if (pendingRental is not null)
             throw new InvalidOperationException("租赁结果待确认，须恢复原提交或重新选角");
-        if (HasPendingFormalCard && string.Equals(Selected?.Name, request.Name, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("翻牌结果待确认，不能覆盖当前角色进度");
         if (request.Account != owner.Account)
             throw new InvalidDataException("账号与当前会话不一致");
         // 达人契约属于账号；即使命令目标是另一角色，也会替换当前技能快照。
-        if (HasPendingTownQuestCommit && (request.Field == CharacterProgressField.ExpertContract ||
+        if (HasPendingInventoryCommit && (request.Field == CharacterProgressField.ExpertContract ||
             string.Equals(Selected?.Name, request.Name, StringComparison.OrdinalIgnoreCase)))
-            throw new InvalidOperationException("任务结果待确认，不能覆盖当前角色进度");
+            throw new InvalidOperationException("当前角色有待确认的业务结果，请先完成或重新选角");
         var updated = repository.UpdateProgress(owner, request);
         // 旧GM单字段合同可能不推进revision，所以非当前角色（尤其是1394备用角色）的进度改动靠本版本号失效。
         // 主角由客户端自己持有的真实Actor提供，改动随Selected一起刷新，不必重装双Actor；
         // 捕获到发布的窗口由CanPublishTagEvildomCharacters的引用相等与钱包版本把关。
         if (Selected?.Id != updated.Id) tagEvildomCharacterVersion++;
         // 提交成功后才替换内存。任务集合立即参与城镇准入；客户端画面仍等下次选角。
-        if (Selected?.Id == updated.Id)
+        if (Selected is { } currentSelected && currentSelected.Id == updated.Id)
         {
             InvalidateImageCommunication();
-            Selected = updated;
-            completed = DfoServer.Game.Quests.QuestEligibility.Completed(updated);
+            Selected = updated with { WeddingHall = currentSelected.WeddingHall, Disguise = currentSelected.Disguise };
+            completed = DfoServer.Game.Quests.QuestEligibility.Completed(Selected);
         }
         else if (request.Field == CharacterProgressField.ExpertContract && Selected is { } selected)
             Selected = selected with { Learning = selected.Learning with { ExpertContractExpiresAt = updated.Learning.ExpertContractExpiresAt } };
@@ -377,8 +384,8 @@ internal sealed partial class GameSession(ICharacterRepository repository, TownC
             if (pendingRental is not null)
                 throw new InvalidOperationException("租赁结果待确认，须恢复原提交或重新选角");
             if (request.Account != owner.Account) throw new InvalidDataException("账号与当前会话不一致");
-            if (HasPendingTownQuestCommit && string.Equals(Selected?.Name, request.Name, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("任务结果待确认，不能重置当前角色进度");
+            if (HasPendingInventoryCommit && string.Equals(Selected?.Name, request.Name, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("当前角色有待确认的业务结果，请先完成或重新选角");
             var target = repository.ListRoster(owner).SingleOrDefault(value => string.Equals(value.Name, request.Name, StringComparison.OrdinalIgnoreCase))
                 ?? throw new InvalidDataException("角色不存在");
             var character = repository.LoadCharacter(owner, target.Slot);
@@ -388,15 +395,15 @@ internal sealed partial class GameSession(ICharacterRepository repository, TownC
         return owner.Execute(() =>
         {
             if (pendingRental is not null || !ReferenceEquals(Selected, captured.Selected) || SelectionEpoch != captured.SelectionEpoch ||
-                (HasPendingFormalCard || HasPendingTownQuestCommit) && Selected?.Id == captured.Character.Id)
+                HasPendingInventoryCommit && Selected?.Id == captured.Character.Id)
                 throw new InvalidOperationException("在线角色快照已变化，请重试");
             var updated = repository.ResetProgress(owner, plan);
             // 与UpdateProgress同口径：只有非当前角色的进度改动需要让双Actor资料失效。
             if (Selected?.Id != updated.Id) tagEvildomCharacterVersion++;
-            if (Selected?.Id == updated.Id)
+            if (Selected is { } currentSelected && currentSelected.Id == updated.Id)
             {
                 InvalidateImageCommunication();
-                Selected = updated;
+                Selected = updated with { WeddingHall = currentSelected.WeddingHall, Disguise = currentSelected.Disguise };
             }
             return updated;
         });

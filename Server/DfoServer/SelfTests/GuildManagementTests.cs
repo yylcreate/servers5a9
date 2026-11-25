@@ -35,6 +35,7 @@ internal static class GuildManagementTests
         That(GuildManagementRequests.TryTarget([0, 0, 0, 0, 0], true, out _, out string self) && self == "" &&
             !GuildManagementRequests.TryTarget([0, 0, 0, 0, 0], false, out _, out _) &&
             !GuildManagementRequests.TryText([1, 0, 0, 0, 0], 20, false, out _) &&
+            !GuildManagementRequests.TryText([1, 0, 0, 0, 0x81], 20, false, out _) &&
             !GuildManagementRequests.TryText([2, 0, 0, 0, 65], 20, false, out _),
             "本人空名只用于退会，非法编码及不匹配DSTR不能进入持久化");
         RunRepositoryAndInvitations();
@@ -133,10 +134,19 @@ internal static class GuildManagementTests
             using (var reader = new BinaryReader(new MemoryStream(GuildManagementPackets.Invitation(invite))))
             {
                 string Text() => CharacterName.Encoding.GetString(reader.ReadBytes(reader.ReadInt32()));
-                That(Text() == "管理公会" && Text() == "BMaster" && Text() == "" && reader.ReadUInt32() == 1 &&
-                    reader.ReadUInt16() == 1 && reader.ReadByte() == 0 && reader.ReadUInt32() == 1 && Text() == "BMaster" &&
-                    reader.ReadUInt32() == 300 && reader.BaseStream.Position == reader.BaseStream.Length,
-                    "邀请包按原生顺序完整消费，邀请人是第二个字符串");
+                string gName = Text(), inviterName = Text(), promo = Text();
+                uint attendance = reader.ReadUInt32();
+                ushort count = reader.ReadUInt16();
+                byte tagLen = reader.ReadByte();
+                uint gid = reader.ReadUInt32();
+                string mName = Text();
+                uint resv = reader.ReadUInt32(), rank = reader.ReadUInt32(), created = reader.ReadUInt32(), cap = reader.ReadUInt32();
+                byte tier = reader.ReadByte(), level = reader.ReadByte();
+                That(gName == "管理公会" && inviterName == "BMaster" && promo == "" && attendance == 1 &&
+                    count == 1 && tagLen == 0 && gid == 1 && mName == "BMaster" &&
+                    resv == 0 && rank == 0 && created == 1000 && cap == 300 && tier == 0 && level == 1 &&
+                    reader.BaseStream.Position == reader.BaseStream.Length,
+                    $"邀请包147按023DBE40完整读取14字段并写齐末尾ranking/created/limit/tier/level: g={gName},i={inviterName},p={promo},att={attendance},cnt={count},tag={tagLen},gid={gid},m={mName},r={resv},rk={rank},cr={created},cap={cap},t={tier},lv={level},pos={reader.BaseStream.Position}/{reader.BaseStream.Length}");
             }
             clock.Millis += 15_000;
             That(service.Offer(masterIdentity, 0, target.Name) == 103 && service.Answer(targetIdentity, true).Error == 103 &&

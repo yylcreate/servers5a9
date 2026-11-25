@@ -1,8 +1,10 @@
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Collections.Immutable;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Dungeons;
 using DfoServer.Game.Session;
+using DfoServer.Game.Skills;
 using DfoServer.GameWorld.Characters;
 using DfoServer.GameWorld.Dungeons;
 using DfoServer.Infrastructure;
@@ -42,7 +44,8 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
     Strongway2019Projection? strongwayProjection = null,
     Strongway2019RewardProjection? strongwayRewards = null,
     DfoServer.Game.Raids.AntonRaidStart? raidStart = null,
-    Func<Exception,bool>? altarProjectionBusy = null, SecretShopService? secretShop = null) : IGameCommandModule
+    Func<Exception,bool>? altarProjectionBusy = null, SecretShopService? secretShop = null,
+    OnlineSessionDirectory? announcementOnline = null) : IGameCommandModule
 {
     // 进入次数耗尽必须走客户端已核对的 ACK16 246 提示分支。
     // EntryCost 统一返回 exhausted 原因，日/周及账号/角色账本都不能退化为静默 ACK。
@@ -61,6 +64,7 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
 
     public void Register(GameCommandRegistry commands)
     {
+        commands.RegisterPrivate(SkillSwitchInventoryPackets.DungeonEntryOpcode, ReadSkillSwitchEntryAsync, nameof(DungeonHandler));
         commands.RegisterPrivate(FiendwarKeyLeaseRequests.Opcode, FiendwarKeysAsync, nameof(DungeonHandler),
             sharedGate: static (context, _) => context.Session.CurrentParty?.Invoke()?.Commands);
         commands.Register(CmdPacketType.FIEND_WAR_BOSS_PROC, FiendwarBossAsync, nameof(DungeonHandler), UserStateRequirement.DungeonContext);
@@ -86,22 +90,93 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
 
     async Task<CommandResult> SelectDazzlementRewardAsync(GameConnectionContext context, Packet request)
     {
-        byte[] body = request.Body;
-        if (body.Length == 0 || body[0] > DazzlementTowerProgress.MaxSelectionLimit || body.Length != 1 + body[0])
+        if (!DazzlementTowerPackets.TryParseClaimRequest(request.Body, out var selections) ||
+            items is null || goldLimits is null || pieces is null)
         {
-            await context.Reply(CmdPacketType.SELECT_TOWER_OF_DAZZLEMENT_REWARD, DazzlementTowerPackets.SelectRewardReply(19), "dazzlement_reward_select_rejected");
+            await context.Reply(CmdPacketType.SELECT_TOWER_OF_DAZZLEMENT_REWARD,
+                DazzlementTowerPackets.ClaimReplyError(19), "dazzlement_reward_select_rejected");
             return CommandResult.Handled;
         }
-        byte[] slots = body[1..];
-        if (slots.Distinct().Count() != slots.Length || slots.Any(slot => slot >= DazzlementTowerProgress.MaxStashCards))
+        var result = context.Session.ClaimDazzlementTowerRewards(
+            dungeons.DazzlementTower, selections, items, goldLimits, pieces,
+            out long generation, out long epoch, out var before);
+        if (result is null)
+            return CommandResult.Unhandled;
+        if (!result.Accepted)
         {
-            await context.Reply(CmdPacketType.SELECT_TOWER_OF_DAZZLEMENT_REWARD, DazzlementTowerPackets.SelectRewardReply(19), "dazzlement_reward_select_rejected");
+            await context.Reply(CmdPacketType.SELECT_TOWER_OF_DAZZLEMENT_REWARD,
+                DazzlementTowerPackets.ClaimReplyError(result.Error == 0 ? (ushort)19 : result.Error),
+                "dazzlement_reward_select_rejected");
             return CommandResult.Handled;
         }
-        await context.Reply(CmdPacketType.SELECT_TOWER_OF_DAZZLEMENT_REWARD, DazzlementTowerPackets.SelectRewardReply(1, slots), "dazzlement_reward_selected");
-        await context.Notify(NotiPacketType.TOWER_OF_DAZZLEMENT_INFO, DazzlementTowerPackets.SelectedRewards(slots), "dazzlement_selected_rewards");
-        log.Write("dazzlement_reward_selected", new { Connection = context.Id, Character = context.Session.Selected?.Id, Slots = slots });
+        if (result.Inventory is { Changed: true } plan && inventoryProjection is not null && before is not null)
+        {
+            await inventoryProjection.RefreshAsync(context, new(true, 0, plan)
+            {
+                Receipt = new(result.Character, generation, epoch)
+                {
+                    // 领奖发生在城镇或选图。回执相位必须与当前会话一致，否则背包通知被丢弃。
+                    Phase = context.Session.Phase,
+                    PreviousSkillSwitchInventory = before.SkillSwitchInventory
+                }
+            });
+        }
+        await DazzlementTowerProjection.StateAsync(context, catalog: dungeons.DazzlementTower);
+        await context.Reply(CmdPacketType.SELECT_TOWER_OF_DAZZLEMENT_REWARD,
+            DazzlementTowerPackets.ClaimReplySuccess(), "dazzlement_reward_selected");
+        log.Write("dazzlement_reward_selected", new
+        {
+            Connection = context.Id,
+            Character = result.Character.Id,
+            ClaimedSlots = result.ClaimedSlots.ToArray(),
+            ClearedFloors = result.Progress.ClearedFloors
+        });
         return CommandResult.Handled;
+    }
+
+    static async Task<CommandResult> ReadSkillSwitchEntryAsync(GameConnectionContext context, Packet request)
+    {
+        if (request.Body.Length >= 36 && request.Body.AsSpan(0, 4).SequenceEqual("DSR1"u8))
+        {
+            RememberPreparedSkillSwitch(context, request.Body);
+            return CommandResult.Handled;
+        }
+        if (request.Body.Length != 14) return CommandResult.Handled;
+        bool version2 = request.Body.AsSpan(0, 4).SequenceEqual("DSW2"u8);
+        if (!version2 && !request.Body.AsSpan(0, 4).SequenceEqual("DSW1"u8))
+            return CommandResult.Handled;
+
+        ushort characterId = BinaryPrimitives.ReadUInt16LittleEndian(request.Body.AsSpan(4));
+        ulong requestNonce = BinaryPrimitives.ReadUInt64LittleEndian(request.Body.AsSpan(6));
+        if (requestNonce == 0) return CommandResult.Handled;
+
+        var snapshots = context.Session.ReadDungeonSkillSwitchInputs(characterId);
+        if (snapshots.Primary is { } primary) await Publish(primary, standby: false);
+        if (snapshots.Standby is { } substitute) await Publish(substitute, standby: true);
+        return CommandResult.Handled;
+
+        Task Publish(DungeonSkillSwitchInput input, bool standby) =>
+            context.Sender.Send(0, SkillSwitchInventoryPackets.DungeonEntryOpcode,
+                SkillSwitchInventoryPackets.DungeonEntry(input, requestNonce, version2), "dungeon_skill_switch_entry", () =>
+                {
+                    var current = context.Session.ReadDungeonSkillSwitchInputs(characterId);
+                    return ReferenceEquals(standby ? current.Standby : current.Primary, input);
+                });
+    }
+
+    static void RememberPreparedSkillSwitch(GameConnectionContext context, ReadOnlySpan<byte> body)
+    {
+        if (body.Length > 28 + DungeonSkillSwitchInput.MaximumResultBytes) return;
+        ushort owner = BinaryPrimitives.ReadUInt16LittleEndian(body[4..]);
+        ushort character = BinaryPrimitives.ReadUInt16LittleEndian(body[6..]);
+        var instance = new Guid(body[8..24]);
+        ushort skill = BinaryPrimitives.ReadUInt16LittleEndian(body[24..]);
+        if (BinaryPrimitives.ReadUInt16LittleEndian(body[26..]) != 0) return;
+
+        var inputs = context.Session.ReadDungeonSkillSwitchInputs(owner);
+        var input = inputs.Primary?.CharacterId == character ? inputs.Primary : inputs.Standby;
+        if (input is not null && input.CharacterId == character && input.SkillId == skill && input.InstanceId == instance)
+            input.TryRememberPreparedResult(body[28..]);
     }
 
     async Task<CommandResult> SequentialInfoAsync(GameConnectionContext context, Packet request)
@@ -216,6 +291,15 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
             await PartyDungeonProjection.AcquirePeersAsync(context, party.Members) : null;
         var receipt = context.Session.CurrentFormalDungeonScene();
         if (receipt is null) return CommandResult.Unhandled;
+        if (context.Session.PartyDungeon is { } shared && context.Session.UsesPartyResult())
+        {
+            var notices = shared.ReportStoryPause(context.Session, receipt, pause.State, pause.Type);
+            log.Write("party_story_pause", new { Connection = context.Id, receipt.Snapshot.Identity,
+                pause.State, pause.Type, Deferred = notices.Length == 0 });
+            await PartyDungeonProjection.PublishAsync(notices);
+            if (pause.State == 1) await PartyDungeonProjection.TryReleaseSettlementAsync(shared);
+            return CommandResult.Handled;
+        }
         await context.Notify(NotiPacketType.DUNGEON_EVENT_STORY_PAUSE,
             DungeonPackets.StoryPause(receipt.Character.Id,pause.State,pause.Type),"formal_story_pause",
             () => context.Session.CanPublishFormalDungeon(receipt));
@@ -365,14 +449,14 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
                 member.Slot == soloParty.Leader && ReferenceEquals(member.Actor.Session, context.Session));
         if (multiplePartyMembers || soloPartyEntry || context.Session.ReadEvildomWar() is not null)
         {
-            if (partyDungeons is null || revisedBeast || direct || replay || practice || continuation || sealDoor)
+            if (partyDungeons is null || direct || replay || practice || continuation || sealDoor)
                 return await RejectAsync();
             using var peers = await PartyDungeonProjection.AcquirePeersAsync(context, context.Session.CurrentParty?.Invoke()?.Members ?? []);
             (string Reason, byte MemberSlot)? partyRejection = null;
             var entered = partyDungeons.Enter(context.Session, selection.DungeonIndex, selection.Parameter,
                 dungeons, rooms, drops, items, pieces, prepareDrops,
                 questId: hell ? 0u : selection.Unknown16, hellParty: hell, hellLegend: legend,
-                crackRewards: crackRewards,
+                crackRewards: crackRewards, beastMode: revisedBeast,
                 onRejected: (reason, slot) => partyRejection = (reason, slot));
             log.Write("formal_dungeon_entry", new { Connection = context.Id, Accepted = entered.Length > 0, Party = true,
                 Members = entered.Count(notice => notice.Kind == PartyDungeonNoticeKind.Entry), Dungeon = selection.DungeonIndex, Quest = selection.Unknown16, HellParty = hell, HellLegend = legend,
@@ -422,9 +506,11 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
         if (receipt.Entry.Hope is { } hope)
             await context.Reply(CmdPacketType.ACCEPT_QUEST, QuestPackets.Accepted(hope.Acceptance.QuestId,1,[]),
                 "operation_hope_quest_assigned",Guard);
-        // 指定直入的15没有打开选图场景；先建立27上下文，28/29进入主游戏后由客户端安装临时体验技能。
-        if (direct)
+        // 指定直入与已完成任务回放的15都未发送NOTI27，客户端仍停留在Town(scene=1)；
+        // 必须先发NOTI27切到选图场景(scene=2)，NOTI29(0238FBCB/0238FD81)才会通过scene==2门禁并进入副本。
+        if (direct || replay)
             await context.Notify(NotiPacketType.ENTER_SELECT_DUNGEON, DungeonPackets.SelectionNotice(0, despairLayer: context.Session.DespairSelectionLayer()),
+                replay ? "formal_quest_replay_scene_transition" :
                 experience ? "formal_class_experience_scene_transition" : "formal_training_scene_transition", Guard);
         if (receipt.SpecialEntry is { Kind: DungeonSpecialEntryKind.Despair, Layer: >= 10 and <= 90 } despair && despair.Layer % 10 == 0)
             await context.Notify(NotiPacketType.USER_APC_INFO_TOD, DungeonDespairPackets.LocalPlayerOpponent(despair.Layer),
@@ -935,6 +1021,7 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
             log.Write("formal_layer_base_ack",new { Connection = context.Id, move.X, move.Y });
             return CommandResult.Handled;
         }
+        bool helperForced = move.Unknown10 == 0 && context.Session.HelperForceTravelEnabled();
         if (context.Session.PartyDungeon is { } party)
         {
             bool strongway = context.Session.CurrentStrongway2019Match is not null && strongwayRoute is not null;
@@ -943,7 +1030,7 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
             var moved = strongway
                 ? strongwayRoute!.Move(context.Session, move.X, move.Y, move.Unknown10,
                     gate => context.DispatchGates?.Holds(context, gate) == true)
-                : party.Move(context.Session, move.X, move.Y, move.Unknown10);
+                : party.Move(context.Session, move.X, move.Y, move.Unknown10, helperForced);
             log.Write("formal_dungeon_move", new { Connection = context.Id, Party = party.Id, Accepted = moved.Length > 0, move.X, move.Y });
             if (moved.Length == 0)
             {
@@ -960,7 +1047,7 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
             await PublishHelperHellRotationAsync(context, rotation.Receipt);
             return CommandResult.Handled;
         }
-        var receipt = context.Session.MoveFormalDungeon(move.X, move.Y, move.Unknown10);
+        var receipt = context.Session.MoveFormalDungeon(move.X, move.Y, move.Unknown10, helperForced);
         log.Write("formal_dungeon_move",new { Connection = context.Id, Accepted = receipt is not null,
             move.X, move.Y, Kind = move.Unknown10, receipt?.Snapshot.CurrentMap, receipt?.Snapshot.MapOperation, receipt?.Snapshot.MapPayload });
         if (receipt is null)
@@ -1035,11 +1122,12 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
         return CommandResult.Handled;
     }
 
-    async Task EndStrongway2019Async(GameConnectionContext context)
+    async Task EndStrongway2019Async(GameConnectionContext context, Func<SemaphoreSlim, bool>? holdsCommandGate = null)
     {
         if (strongwayProjection is not null)
         {
-            await strongwayProjection.BeforeDepartureAsync(context);
+            await strongwayProjection.BeforeDepartureAsync(context,
+                holdsCommandGate ?? (gate => ReferenceEquals(gate, context.CommandGate)));
             return;
         }
         if (context.Session.CurrentStrongway2019Match is not { } match) return;
@@ -1050,7 +1138,7 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
 
     internal async Task DepartStrongway2019Async(GameConnectionContext context, Func<SemaphoreSlim, bool>? holdsCommandGate = null)
     {
-        await EndStrongway2019Async(context);
+        await EndStrongway2019Async(context, holdsCommandGate);
         var party = context.Session.PartyDungeon;
         using var peers = party is null ? null : await PartyDungeonProjection.AcquirePeersAsync(context, party.Members,
             holdsCommandGate: holdsCommandGate);

@@ -16,9 +16,12 @@ internal static partial class GmWebServerTests
         }
         var appearance = await http.GetStringAsync("/api/characters/acct/Hero/management-appearance");
         TestCheck.That(appearance.Contains("\"characterId\":7") && appearance.Contains("\"ownedWeapons\":[100]"), "外观HTTP仅返回目标角色状态");
-        var appearanceBody = new { account = "acct", name = "Hero", characterId = 7, revision = 4, mode = "all", weaponIds = new[] { 100, 101 }, avatarIds = new[] { 200 }, confirm = true };
+        var appearanceBody = new { account = "acct", name = "Hero", characterId = 7, revision = 4, mode = "all",
+            weaponIds = new[] { 100, 101 }, avatarIds = new[] { 200 },
+            cosmetics = new { damageFontIds = new[] { 2 }, cutsceneIds = new[] { 30001 }, partyFrameIds = Array.Empty<int>() }, confirm = true };
         TestCheck.That((await Post("/api/characters/appearance", appearanceBody)).IsSuccessStatusCode &&
-            data.AppearanceWrites.Single().WeaponIds!.SequenceEqual(new[] { 100, 101 }) && data.AppearanceWrites[0].Revision == 4,
+            data.AppearanceWrites.Single().WeaponIds!.SequenceEqual(new[] { 100, 101 }) && data.AppearanceWrites[0].Revision == 4 &&
+            data.AppearanceWrites[0].Cosmetics?.CutsceneIds?.SequenceEqual([30001]) == true,
             "外观HTTP保留有限编号、真实身份及版本，不在HTTP重建名册");
         TestCheck.That((await Post("/api/characters/appearance", new { account = "acct", name = "Hero", mode = "extra", confirm = false })).StatusCode == HttpStatusCode.BadRequest && data.AppearanceWrites.Count == 1,
             "外观缺确认在业务执行前拒绝");
@@ -27,6 +30,8 @@ internal static partial class GmWebServerTests
             "外观业务CAS拒绝保留错误，不二次执行或伪成功");
         data.RejectAppearance = false;
         var identity = await http.GetStringAsync("/api/characters/acct/Hero/identity");
+        _ = await http.GetStringAsync("/api/characters/acct/Hero/management-benefits");
+        TestCheck.That(data.Commands.Last() == "account acct benefit-status Hero", "福利HTTP只读沿原owner命令查询真实目标");
         TestCheck.That(identity.Contains("\"account\":\"acct\"") && identity.Contains("\"revision\":4") && identity.Contains("\"id\":7"),
             "角色复制凭据直接投影真实账号名册及角色版本");
         TestCheck.That((await http.GetAsync("/api/characters/acct/Missing/identity")).StatusCode == HttpStatusCode.NotFound,
@@ -59,6 +64,13 @@ internal static partial class GmWebServerTests
             data.Commands.Last() == "account acct lucky-profession Hero off", "幸运开关携带明确关闭值");
         TestCheck.That((await Post("/api/marriage/create", new { account = "acct", name = "Hero", partnerAccount = "second", partnerName = "Partner", confirm = true })).IsSuccessStatusCode &&
             data.Commands.Last() == "account acct direct-marriage Hero second Partner", "直接婚姻复用双方owner事务并保留对方账号身份");
+        string relationship = Guid.NewGuid().ToString("N");
+        TestCheck.That((await Post("/api/marriage/replace", new { account = "acct", name = "Hero", characterId = 7, revision = 4,
+            marriageId = relationship, marriageRevision = 9, partnerAccount = "second", partnerName = "Partner", partnerId = 8, partnerRevision = 2, confirm = true })).IsSuccessStatusCode &&
+            data.Commands.Last() == $"account acct marriage-replace Hero second Partner 7 4 {relationship} 9 8 2", "替换HTTP无损传递双方角色及原关系CAS，不拆成两次写");
+        int replaceCommands = data.Commands.Count;
+        TestCheck.That((await Post("/api/marriage/replace", new { account = "acct", name = "Hero", partnerAccount = "second", partnerName = "Partner", confirm = true })).StatusCode == HttpStatusCode.BadRequest &&
+            data.Commands.Count == replaceCommands, "替换缺身份和版本时在执行业务前拒绝");
         TestCheck.That((await Post("/api/guild/create", new { account = "acct", name = "Hero", guildName = "测试公会", expectedCost = 300000, confirm = true })).IsSuccessStatusCode &&
             data.Commands.Last() == "account acct guild-create Hero " + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("测试公会")) + " 300000",
             "创建公会以编码名称及实读费用进入正常建会业务");

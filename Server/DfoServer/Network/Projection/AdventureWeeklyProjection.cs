@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using DfoServer.Game.Adventure;
+using DfoServer.Game.Raids;
 using DfoServer.Infrastructure;
 using DfoServer.Network.Builders;
 using DfoServer.Network.Protocol;
@@ -12,6 +13,7 @@ namespace DfoServer.Network.Projection;
 internal sealed class AdventureWeeklyProjection(AdventureWeeklyMode mode, ServerLog log)
 {
     public AdventureWeeklyMode Mode => mode;
+    internal RaidWeeklyCycle? LukeCycle { get; set; }
 
     public async Task DeliverAsync(GameConnectionContext context, bool includeReset = false)
     {
@@ -41,7 +43,7 @@ internal sealed class AdventureWeeklyProjection(AdventureWeeklyMode mode, Server
         if (mode != AdventureWeeklyMode.Full) return;
         try
         {
-            var rows = context.Session.ReadAdventureWeeklyRoster();
+            var rows = context.Session.ReadAdventureWeeklyRoster(LukeCycle);
             await context.Notify(NotiPacketType.WEEKLY_DUNGEON_INFO,
                 AdventurePackets.WeeklyDungeonInfo(context.Channel.ServerIndex, rows), "adventure_weekly_info", Guard);
         }

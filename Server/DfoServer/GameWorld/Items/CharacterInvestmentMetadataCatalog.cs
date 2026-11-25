@@ -32,6 +32,7 @@ internal sealed partial class CharacterInvestmentMetadataCatalog
         this.stackable = stackable;
         sets = new(ReadSets);
         randomTitles = new(() => Document("etc/randomtitleenchant.etc"));
+        combatCollectBox = new(ReadCombatCollectBoxRewards);
     }
 
     public EnchantmentInvestmentMetadata ReadEnchantment(int cardId, byte index)

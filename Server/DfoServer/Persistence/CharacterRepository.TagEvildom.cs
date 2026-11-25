@@ -10,7 +10,7 @@ internal sealed partial class CharacterRepository : ITagEvildomConfigurationStor
     public bool MatchesTagEvildomCharacters(AccountOwners.Lease owner, TagEvildomCharacters expected) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var tx = db.BeginTransaction(deferred: true);
+        using var tx = db.BeginRead();
         using var command = db.CreateCommand();
         command.Transaction = tx;
         // 发布/提交guard只查身份、版本与有效契约，不重新装载背包、技能或其它完整资产。
@@ -45,7 +45,7 @@ internal sealed partial class CharacterRepository : ITagEvildomConfigurationStor
     public TagEvildomState ReadTagEvildomState(AccountOwners.Lease owner, TagEvildomPeriod period) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var tx = db.BeginTransaction(deferred: true);
+        using var tx = db.BeginRead();
         var state = ReadTagEvildomState(db, tx, owner.Account, period);
         tx.Commit();
         return state;

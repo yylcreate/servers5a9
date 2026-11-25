@@ -126,6 +126,79 @@ internal static class InventoryBehaviorTests
             sortedConsumable.Plan.After.Find(Bag(67))?.Uid == 23 &&
             !InventorySortService.Plan(sortedConsumable.Plan.After, ItemKind.Consumable, 0, catalog, 0).Plan!.Changed,
             "Main消耗品按栏位整理(condition=0)保持原槽位先后紧凑填空，不按ItemId重排");
+
+        SortCoalescesCompatibleStacks();
+    }
+
+    static void SortCoalescesCompatibleStacks()
+    {
+        var day1 = new DateTimeOffset(2026, 11, 24, 10, 0, 0, TimeSpan.FromHours(8));
+        var day1Later = day1.AddSeconds(15);
+        var day2 = day1.AddDays(1);
+        var ticket = new ItemTemplate(910001, ItemKind.Consumable, 0, 1, 0, 999, 1, 2, 1, "[free]", 0, 0, "可叠票")
+            { Expiration = new ItemExpiration(Days: 30) };
+        var other = new ItemTemplate(910002, ItemKind.Consumable, 0, 1, 0, 999, 1, 1, 1, "[free]", 0, 0, "另一药剂");
+        var mat = new ItemTemplate(910003, ItemKind.Material, 0, 1, 0, 999, 1, 2, 1, "[free]", 0, 0, "可叠材料")
+            { Expiration = new ItemExpiration(Days: 30) };
+        var catalog = new ItemCatalog(null!, new Dictionary<int, string>(), new Dictionary<int, string>(), 0);
+        catalog.PrefillTemplates(new Dictionary<int, ItemTemplate>
+        {
+            [ticket.Id] = ticket,
+            [other.Id] = other,
+            [mat.Id] = mat
+        });
+
+        var coreDay1A = InventoryRewardGrantService.Create(ticket, 1, day1);
+        var coreDay1B = InventoryRewardGrantService.Create(ticket, 1, day1Later);
+        var coreDay2 = InventoryRewardGrantService.Create(ticket, 1, day2);
+        Testing.TestCheck.That(coreDay1A.ExpireTime == coreDay1B.ExpireTime && coreDay1A.ExpireTime != coreDay2.ExpireTime,
+            "同业务日不同秒生成的可堆叠期限核心完全相等，跨业务日保持不等");
+
+        var bagBefore = new InventorySnapshot([
+            new(101, Bag(65), coreDay1A with { Value = 600 }),
+            new(102, Bag(66), new(other.Id, ItemKind.Consumable, 4)),
+            new(103, Bag(67), coreDay1B with { Value = 500 }),
+            new(104, Bag(68), coreDay1A with { Value = 100 }),
+            new(105, Bag(69), coreDay1A with { Value = 5, SortLockFlag = 1 }),
+            new(106, Bag(70), coreDay1A with { Value = 7, EquipmentLockId = 1 }),
+            new(107, Bag(71), coreDay2 with { Value = 3 }),
+            new(108, Bag(72), coreDay1A with { Value = 2, EnchantUpgrade = 1 })
+        ]);
+        var sortedBag = InventorySortService.Plan(bagBefore, ItemKind.Consumable, 0, catalog, day1.ToUnixTimeSeconds());
+        Testing.TestCheck.That(sortedBag.Accepted &&
+            sortedBag.Plan!.After.Find(Bag(65)) is { Uid: 101, Core: { Value: 999, SortLockFlag: 0 } } &&
+            sortedBag.Plan.After.Find(Bag(66)) is { Uid: 102, Core.Value: 4 } &&
+            sortedBag.Plan.After.Find(Bag(67)) is { Uid: 103, Core.Value: 201 } &&
+            sortedBag.Plan.After.Find(Bag(68)) is { Uid: 106, Core: { Value: 7, EquipmentLockId: 1 } } &&
+            sortedBag.Plan.After.Find(Bag(69)) is { Uid: 105, Core: { Value: 5, SortLockFlag: 1 } } &&
+            sortedBag.Plan.After.Find(Bag(70)) is { Uid: 107, Core.Value: 3 } &&
+            sortedBag.Plan.After.Find(Bag(71)) is { Uid: 108, Core: { Value: 2, EnchantUpgrade: 1 } } &&
+            sortedBag.Plan.After.Find(Bag(72)) is null &&
+            !InventorySortService.Plan(sortedBag.Plan.After, ItemKind.Consumable, 0, catalog, day1.ToUnixTimeSeconds()).Plan!.Changed,
+            "Main整理合并同属性同期限未锁定堆叠至999上限，保留排序锁、安全锁、不同期限及属性分堆并幂等");
+
+        var matCoreA = InventoryRewardGrantService.Create(mat, 1, day1);
+        var matCoreB = InventoryRewardGrantService.Create(mat, 1, day1Later);
+        foreach (var cargoList in new[] { InventoryListType.PersonalCargo, InventoryListType.AccountCargo })
+        {
+            var cargoBefore = new InventorySnapshot([
+                new(201, new(cargoList, 0), matCoreA with { Value = 500 }),
+                new(202, new(cargoList, 2), matCoreB with { Value = 600 }),
+                new(203, new(cargoList, 4), matCoreA with { Value = 10, SortLockFlag = 1 }),
+                new(204, new(cargoList, 5), matCoreA with { Value = 8, EquipmentLockId = 2 }),
+                new(205, new(cargoList, 6), InventoryRewardGrantService.Create(mat, 1, day2) with { Value = 4 })
+            ]) { AccountCargo = new(Capacity: 8) };
+            var sortedCargo = InventorySortService.Plan(cargoBefore, (ItemKind)20, 0, catalog, day1.ToUnixTimeSeconds(), cargoList);
+            Testing.TestCheck.That(sortedCargo.Accepted &&
+                sortedCargo.Plan!.After.Find(new(cargoList, 0)) is { Uid: 201, Core.Value: 999 } &&
+                sortedCargo.Plan.After.Find(new(cargoList, 1)) is { Uid: 202, Core.Value: 101 } &&
+                sortedCargo.Plan.After.Find(new(cargoList, 2)) is { Uid: 204, Core: { Value: 8, EquipmentLockId: 2 } } &&
+                sortedCargo.Plan.After.Find(new(cargoList, 3)) is { Uid: 205, Core.Value: 4 } &&
+                sortedCargo.Plan.After.Find(new(cargoList, 4)) is { Uid: 203, Core: { Value: 10, SortLockFlag: 1 } } &&
+                sortedCargo.Plan.After.Find(new(cargoList, 5)) is null &&
+                !InventorySortService.Plan(sortedCargo.Plan.After, (ItemKind)20, 0, catalog, day1.ToUnixTimeSeconds(), cargoList).Plan!.Changed,
+                "仓库整理合并兼容堆叠至999并保留排序锁、安全锁及不同期限分堆 " + cargoList);
+        }
     }
 
     // 选角入城后客户端会把已穿武器复述一次：Main空源格（编号0，数量1）→ Equipment/12 目标编号一致。

@@ -31,7 +31,7 @@ internal static partial class Strongway2019HandlerTests
         var stats = new CharacterStatComputer(CharacterCatalog.Load(archive, resources.Items));
         foreach (var (dungeonId, memberCount) in new[] { (5359u, 1), (5359u, 2), (5363u, 1), (5363u, 4) })
         {
-            using var f = new Strongway2019MatchingTests.Fixture(towns, activity, growth);
+            using var f = new Strongway2019MatchingTests.Fixture(towns, activity, growth, rewardItems: resources.Items);
             var wholeTeam = f.Team();
             foreach (var unused in wholeTeam.Skip(memberCount)) f.Parties.Detach(unused);
             if (memberCount == 1 && dungeonId == 5359) f.Parties.Detach(wholeTeam[0]);

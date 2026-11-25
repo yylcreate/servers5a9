@@ -8,6 +8,7 @@ using DfoServer.Game.Accounts;
 using DfoServer.Game.Auction;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Inventory.Models;
+using DfoServer.Game.Mailbox;
 using DfoServer.Game.Session;
 using DfoServer.GameWorld.Characters;
 using DfoServer.GameWorld.Items;
@@ -129,6 +130,8 @@ internal static class AuctionDepositTests
         That(plan.Rows.Length == 1 && plan.Rows[0].ListingId == expired && plan.Skipped.IsEmpty,
             "★ 规划出一行到期结算（另一行还没到期 ⇒ 不结算）");
         var mail = plan.Rows[0].Mail;
+        That(mail.SenderName == "拍卖行" && mail.Text == "- 上架期限已过 -\n您上架的[残缺的牛皮背心]已过上架期限。",
+            "到期返还保留系统发件人与固定两行正文");
         That(mail.Key == AuctionService.ReturnKey(plan.Rows[0].ListingId) && mail.Key == $"auction:return:{expired}",
             "退回邮件的幂等键 = auction:return:{listingId}");
         That(mail.Gold == AuctionService.ListingDepositGold && mail.Gold == 10_000,
@@ -217,6 +220,8 @@ internal static class AuctionDepositTests
             var session = new GameSession(repository, towns, owner);
             session.Select(me.Slot);
             session.MarkReady();
+            var alarms = new List<MailboxReceipt>();
+            session.MailboxArrived = alarms.Add;
             using var stop = new CancellationTokenSource();
             using var stream = new MemoryStream();
             var sent = new List<(ushort Opcode, byte[] Body, string Action)>();
@@ -234,6 +239,11 @@ internal static class AuctionDepositTests
             That(fixtures.MailCount() == 1 && fixtures.MailGold() == AuctionService.ListingDepositGold && fixtures.AttachmentCount() == 1,
                 "★ 退回邮件（道具 + 10,000 保证金）在同一次请求里投递完成");
             That(fixtures.GoldOf(me.Id) == 100_000, "保证金进托管邮件：钱包金币不变（领取时才入账）");
+            That(alarms.Count == 1 && alarms[0].AuctionNotice is { Mode: 0, Action: AuctionMailAction.Expired } &&
+                alarms[0].AuctionNotice!.Item.ItemId == SampleTemplate && session.CanPublishMailboxAlarm(alarms[0]),
+                "真实188结算仅对实际退回邮件发布到期提示，绑定当前角色epoch");
+            await commands.DispatchAsync(context, new Packet(1, 188, [0x00]));
+            That(alarms.Count == 1 && fixtures.MailCount() == 1, "重复访问不重复发信或到期提醒");
 
             log.Flush();
             var settled = Logged(System.IO.Path.Combine(logDirectory, "server.jsonl"), "auction_expire_settled");

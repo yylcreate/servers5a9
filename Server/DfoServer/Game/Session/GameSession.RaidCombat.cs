@@ -17,6 +17,8 @@ internal sealed partial class GameSession
         public Dictionary<(int Phase, byte Kind), RaidRewardReceipt> Receipts { get; } = [];
         public Dictionary<(int Phase, byte Kind), PreparedRaidReward> Pending { get; } = [];
         public int? RewardWeek { get; set; }
+        // 只在原绑定的最终候战出口保存成功后设置；重返或新开战不继承。
+        public bool FiendwarFinalExitCommitted { get; set; }
     }
     RaidCombatBinding? raidCombat;
     internal bool CanPrepareLukeNextPhase(RaidActor actor, AntonRaidBattle battle) => owner.Execute(() =>
@@ -316,6 +318,7 @@ internal sealed partial class GameSession
         if (battle?.PendingLukeSettlement() is not { } candidate) return false;
         var receipt = store.CommitLukePhase(candidate);
         _ = battle.AcceptLukeSettlement(candidate, receipt);
+        battle.PublishClearAnnouncement();
         return true;
     }
 
@@ -334,40 +337,54 @@ internal sealed partial class GameSession
 
     public RaidRewardReceipt? ClaimRaidReward(byte kind, byte card, IRaidRewardStore store,
         ItemCatalog items, GoldLimitCatalog gold, EpicPieceCatalog pieces, DateTimeOffset now, bool automaticLuke = false)
+        => ClaimRaidReward(kind, card, store, items, gold, pieces, now, out _, automaticLuke);
+
+    internal RaidRewardReceipt? ClaimRaidReward(byte kind, byte card, IRaidRewardStore store,
+        ItemCatalog items, GoldLimitCatalog gold, EpicPieceCatalog pieces, DateTimeOffset now,
+        out string? rejectionReason, bool automaticLuke = false)
     {
+        rejectionReason = null;
+        string? rejection = null;
+        RaidRewardCapture? RejectCapture(string reason) { rejection = reason; return null; }
         CommitPendingAntonPhase();
         var capture = owner.Execute(() =>
         {
-            if (!Ready || AntonRejoinPresentationPending || Selected is not { } character || raidCombat is not { } raid || !raid.Actor.IsCurrent ||
-                !Enum.IsDefined(raid.Battle.Kind)) return null;
+            if (!Ready) return RejectCapture("session-not-ready");
+            if (AntonRejoinPresentationPending) return RejectCapture("rejoin-presentation-pending");
+            if (Selected is not { } character) return RejectCapture("character-not-selected");
+            if (raidCombat is not { } raid) return RejectCapture("raid-binding-unavailable");
+            if (!raid.Actor.IsCurrent) return RejectCapture("actor-stale");
+            if (!Enum.IsDefined(raid.Battle.Kind)) return RejectCapture("raid-kind-undefined");
             // kind3没有原生手动请求；已经提交的自动回执也不能被外部660借道重新播放终结动画。
-            if (raid.Battle.HasAntonRewards && kind == 3 && !automaticLuke) return null;
+            if (raid.Battle.HasAntonRewards && kind == 3 && !automaticLuke) return RejectCapture("automatic-kind-requires-automatic-claim");
             var view = raid.Battle.View;
-            if (view.ClockFaulted) return null;
+            if (view.ClockFaulted) return RejectCapture("battle-clock-faulted");
             int phase = view.Phase;
             if (view.State != AntonRaidBattleState.Reward)
             {
                 var old = raid.Receipts.Where(r => r.Key.Kind == kind).Select(r => r.Value).MaxBy(r => r.Prepared.Phase);
                 return old is not null && (old.Prepared.Card == card || raid.Battle.MatchesAntonCardReplay(old.Prepared, card))
-                    ? new RaidRewardCapture(raid, character, old.Prepared, old.Offer, old) : null;
+                    ? new RaidRewardCapture(raid, character, old.Prepared, old.Offer, old)
+                    : RejectCapture(old is null ? "reward-state-unavailable" : "replay-card-mismatch");
             }
             // 已提交回执仍允许重放；动画未就绪时结果投影另外拒绝提前打开UI。
             if (raid.Receipts.TryGetValue((phase, kind), out var settled))
                 return settled.Prepared.Card == card || raid.Battle.MatchesAntonCardReplay(settled.Prepared, card)
-                    ? new RaidRewardCapture(raid, character, settled.Prepared, settled.Offer, settled) : null;
-            if (!raid.Battle.CanClaimRaidReward(raid.Actor, phase, automaticLuke)) return null;
+                    ? new RaidRewardCapture(raid, character, settled.Prepared, settled.Offer, settled) : RejectCapture("replay-card-mismatch");
+            if (!raid.Battle.CanClaimRaidReward(raid.Actor, phase, automaticLuke)) return RejectCapture("battle-claim-gate-rejected");
             var eligibility = raid.Battle.Kind is RaidKind.Luke or RaidKind.Prey or RaidKind.Fiendwar ? raid.Battle.LukeEligibility(character.Id, phase) :
                 raid.Battle.HasAntonRewards ? raid.Battle.AntonEligibility(character.Id, phase) : null;
-            if ((raid.Battle.Kind is RaidKind.Luke or RaidKind.Prey or RaidKind.Fiendwar || raid.Battle.HasAntonRewards) && eligibility is not { Eligible: true }) return null;
+            if ((raid.Battle.Kind is RaidKind.Luke or RaidKind.Prey or RaidKind.Fiendwar || raid.Battle.HasAntonRewards) && eligibility is not { Eligible: true })
+                return RejectCapture("eligibility-unavailable");
             var policy = raid.Battle.RewardPolicy(raid.Actor, phase);
             var offer = raid.Battle.SelectableRewardCards
                 ? raid.Battle.SelectAntonRewardCard(raid.Actor, phase, kind, card,
                     StartedRaid?.Participants.SingleOrDefault(row => row.Character == character.Id).Squad ?? 0, automaticLuke)
                 : policy?.Offers.SingleOrDefault(o => o.Kind == kind && o.Card == card);
             if (offer is not null) card = offer.Card;
-            if (offer is null) return null;
+            if (offer is null) return RejectCapture("offer-unavailable");
             if (raid.Receipts.TryGetValue((phase, kind), out var replay))
-                return replay.Prepared.Card == card ? new RaidRewardCapture(raid, character, replay.Prepared, replay.Offer, replay) : null;
+                return replay.Prepared.Card == card ? new RaidRewardCapture(raid, character, replay.Prepared, replay.Offer, replay) : RejectCapture("replay-card-mismatch");
             if (!raid.Pending.TryGetValue((phase, kind), out var pending))
             {
                 pending = new(raid.Battle.Instance, phase, kind, card, character.Id, policy!.Source, offer.Grants,
@@ -376,24 +393,25 @@ internal sealed partial class GameSession
                 raid.RewardWeek = pending.Week;
                 raid.Pending.Add((phase, kind), pending);
             }
-            return pending.Card == card ? new RaidRewardCapture(raid, character, pending, offer, null) : null;
+            return pending.Card == card ? new RaidRewardCapture(raid, character, pending, offer, null) : RejectCapture("pending-card-mismatch");
         });
-        if (capture is null) return null;
+        if (capture is null) { rejectionReason = rejection; return null; }
         if (capture.Replay is { } duplicate) return duplicate with { Commit = duplicate.Commit with { Duplicate = true }, Inventory = new(true, 0) };
         // 资源解析和批量放置不占账号锁；结果冻结后再复验同一角色及阶段。
         var granted = InventoryRewardGrantService.TryGrantBatch(capture.Character, capture.Prepared.Grants, items, gold, pieces,
             utcNow: now, allowOverflowMail: true, raidReward: true);
-        if (!granted.Accepted || granted.Plan is not { } plan) return null;
+        if (!granted.Accepted || granted.Plan is not { } plan) { rejectionReason = "inventory-plan-rejected"; return null; }
         var inventory = new InventoryPlan(plan.Before, plan.After, "raid_reward", new(capture.Character), plan.OverflowItems)
             { AccountMaterialRaidWeek = plan.AccountMaterialRaidWeek, AccountMaterialRaidDefinitions = plan.AccountMaterialRaidDefinitions };
-        return owner.Execute(() =>
+        var claimed = owner.Execute(() =>
         {
             if (AntonRejoinPresentationPending || !ReferenceEquals(Selected, capture.Character) || !ReferenceEquals(raidCombat, capture.Binding) ||
                 !capture.Binding.Actor.IsCurrent || capture.Binding.Battle.View is not { State: AntonRaidBattleState.Reward } view ||
                 view.Phase != capture.Prepared.Phase ||
-                !capture.Binding.Battle.CanClaimRaidReward(capture.Binding.Actor, view.Phase, automaticLuke)) return null;
+                !capture.Binding.Battle.CanClaimRaidReward(capture.Binding.Actor, view.Phase, automaticLuke))
+            { rejection = "capture-invalidated"; return null; }
             var commit = store.CommitRaidReward(owner, capture.Character, capture.Prepared, inventory, now);
-            if (commit is null) return null;
+            if (commit is null) { rejection = "store-rejected"; return null; }
             var prepared = capture.Prepared;
             var offer = capture.Offer;
             if (!commit.SettledGrants.IsDefault && !commit.SettledGrants.SequenceEqual(prepared.Grants))
@@ -413,6 +431,8 @@ internal sealed partial class GameSession
             capture.Binding.Battle.RecordLukeRewardReceipt(capture.Binding.Actor, receipt);
             return receipt;
         });
+        rejectionReason = rejection;
+        return claimed;
     }
 
     sealed record RaidRewardCapture(RaidCombatBinding Binding, DfoServer.Game.Characters.Character Character,

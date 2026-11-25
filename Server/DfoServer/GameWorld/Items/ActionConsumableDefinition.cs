@@ -7,6 +7,7 @@ internal sealed record ActionConsumableDefinition(ItemTemplate Item, string Labe
     int CoolTime, int CoolGroup, byte Maintenance, byte DailyLimit, ImmutableArray<string> Places)
 {
     public const uint RidingAction = 100;
+    public const uint MoveMapAction = 102;
     public const uint StoryBookAction = 139;
     public int EffectMilliseconds { get; init; }
     public byte EffectMaintenance { get; init; }
@@ -27,7 +28,7 @@ internal sealed record ActionConsumableDefinition(ItemTemplate Item, string Labe
         if (raw.TemplateId != item.Id || item.Kind != ItemKind.Consumable || item.UseForbidden ||
             file.StructureDiagnostics.Length != 0 || raw.TypeDeclaration is null ||
             action is not ({ Label: "[rent point]" or "[add mileage]" or "[use favor point]", Parameters: [> 0] } or
-                { Label: "[repair coupon]" or "[repair equipment]", Parameters.Count: 0 } or
+                { Label: "[repair coupon]" or "[repair equipment]" or ItemChangeDefinition.Label, Parameters.Count: 0 } or
                 { Label: "[charm charging]", Parameters: [> 0, > 0, ..] } or
                 { Label: "[add dimension dungeon enter count]", Parameters: [> 0 and <= 5] } or
                 { Label: "[story book]", Parameters: [> 0 and < 30000] } or
@@ -42,6 +43,7 @@ internal sealed record ActionConsumableDefinition(ItemTemplate Item, string Labe
                 { Label: "[dungeon reward reset]", Parameters: [28, 0] } or
                 { Label: "[reset single dungeon]", Parameters: [>= 1 and <= 4] } or
                 { Label: "[riding]", Parameters: [> 0, > 0] } or
+                { Label: "[move map]", Parameters: [>= 0 and <= byte.MaxValue, >= 0 and <= byte.MaxValue, >= 0 and <= ushort.MaxValue, >= 0 and <= ushort.MaxValue, 0] } or
                 { Label: "[add crackofdaybreak dungeon enter count]", Parameters: [> 0 and <= 10000] } or
                 { Label: "[reset crackofdaybreak dungeon enter count]", Parameters.Count: 0 } or
                 { Label: "[extend item period]", Parameters: [0, > 0] } or
@@ -70,6 +72,8 @@ internal sealed record ActionConsumableDefinition(ItemTemplate Item, string Labe
         bool extension = action.Label == "[extend item period]";
         if (extension && (raw.DeclaredActionLimitIndexes is not { Count: > 0 } limits || limits.Any(id => id <= 0) ||
             raw.DeclaredActionResultLimitIndexes is not { Count: 0 })) return null;
+        if (action.Label == "[move map]" && (file.ActionUsableDungeons is not { Length: > 0 } allowed || allowed.Any(id => id <= 0)))
+            return null;
         return new(item, action.Label, action.Parameters.ToImmutableArray(), file.CoolTime ?? 0, file.CoolGroup ?? -item.Id,
             file.CooltimeMaintenance ?? 0, checked((byte)(file.TotalUsableCount ?? 0)), raw.DeclaredActionUsablePlaces?.ToImmutableArray() ?? [])
         {

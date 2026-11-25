@@ -101,7 +101,7 @@ internal static partial class FormalDungeonTcpTests
             string before = State();
             for (int repeat = 0; repeat < 2; repeat++)
             {
-                peer.Send(16, request); peer.Expect(1, 16, [0, 9, 0, 0]); peer.Barrier();
+                peer.Send(16, request); peer.Expect(1, 16, [0, 246, 0, 0]); peer.Barrier();
                 That(State() == before, "黎明当日第三次及重复请求拒绝，不扣材料疲劳或分配实例");
             }
         }

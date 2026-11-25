@@ -27,7 +27,11 @@ internal sealed partial class CharacterRepository
         var current = Require(db, tx, owner.Account, name);
         int type = kind == CardMembershipKind.BlackDiamond ? CardMembership.BlackDiamondType : CardMembership.DevilContractType;
         var before = current.Inventory;
-        var after = before with { AccountWallet = before.AccountWallet.SetContractExpiry(type, expires) };
+        var wallet = before.AccountWallet.SetContractExpiry(type, expires);
+        // GM绝对设置须合并同一黄金牌的58/580来源，保留其他七项魔王契约期限。
+        if (kind == CardMembershipKind.GoldCard)
+            wallet = wallet with { Contracts = wallet.PremiumContracts.Remove(580) };
+        var after = before with { AccountWallet = wallet };
         bool blackDiamond = kind == CardMembershipKind.BlackDiamond && expires > DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         if (blackDiamond)
             after = after with { StaminaUntil = 0 };

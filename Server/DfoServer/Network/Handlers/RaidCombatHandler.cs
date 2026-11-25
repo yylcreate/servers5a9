@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using DfoServer.Game.Raids;
 using DfoServer.GameWorld.Items;
 using DfoServer.Infrastructure;
@@ -39,14 +40,17 @@ internal sealed class RaidCombatHandler(IRaidRewardStore rewards, ItemCatalog it
     Task<CommandResult> MovieAsync(GameConnectionContext context, Packet request)
     {
         if (request.Body.Length != 1 || request.Body[0] > 1) return Task.FromResult(CommandResult.Unhandled);
+        long started = Stopwatch.GetTimestamp();
         if (lifecycle is not null) context.Session.CommitPendingLukePhase(lifecycle);
         if (context.Session.RaidMovieSnapshot() is not { } movie) return Task.FromResult(CommandResult.Unhandled);
         bool completed = request.Body[0] == 1;
-        bool accepted = RaidCombatProjection.Movie(context, movie.Actor, movie.Battle, movie.View, movie.Event, completed);
+        bool handled = RaidCombatProjection.Movie(context, movie.Actor, movie.Battle, movie.View, movie.Event, completed, out var confirmation);
         var eligibility = movie.Battle.LukeEligibility(movie.Actor.Character, movie.View.Phase);
         log.Write("raid_movie_request", new { Connection = context.Id, RaidType = movie.Battle.Kind, movie.Battle.Instance,
-            movie.View.Phase, CompletionRequested = completed, Handled = accepted, Eligible = eligibility?.Eligible, EligibilityReason = eligibility?.Reason });
-        return Task.FromResult(accepted ? CommandResult.Handled : CommandResult.CloseConnection);
+            movie.View.Phase, CompletionRequested = completed, Handled = handled,
+            ConfirmationAccepted = confirmation is not null, Changed = confirmation?.Changed, AckQueued = confirmation?.Acknowledged,
+            Eligible = eligibility?.Eligible, EligibilityReason = eligibility?.Reason, ElapsedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds });
+        return Task.FromResult(handled ? CommandResult.Handled : CommandResult.CloseConnection);
     }
 
     async Task<CommandResult> FacilityAsync(GameConnectionContext context, Packet request)
@@ -161,6 +165,7 @@ internal sealed class RaidCombatHandler(IRaidRewardStore rewards, ItemCatalog it
             return CommandResult.Handled;
         }
         bool luke = context.Session.RaidCombatKind() == RaidKind.Luke;
+        long started = Stopwatch.GetTimestamp();
         var entryView = luke ? context.Session.RaidCombatView() : null;
         var rejectedView = entryView;
         long epoch = context.Session.SelectionEpoch;
@@ -175,7 +180,9 @@ internal sealed class RaidCombatHandler(IRaidRewardStore rewards, ItemCatalog it
                 [0, 0x12, 0], "raid_reward_rejected", Current) ? CommandResult.Handled : CommandResult.CloseConnection);
         }
         if (luke && selected.Kind is not (0 or 1)) return await RejectLukeAsync();
+        long phaseCommitStarted = Stopwatch.GetTimestamp();
         if (lifecycle is not null) context.Session.CommitPendingLukePhase(lifecycle);
+        double phaseCommitMs = Stopwatch.GetElapsedTime(phaseCommitStarted).TotalMilliseconds;
         if (luke)
         {
             // 本请求可提交同阶段资格屏障；领取开始前冻结新窗口，领取后不得把旧失败重贴新阶段。
@@ -185,19 +192,24 @@ internal sealed class RaidCombatHandler(IRaidRewardStore rewards, ItemCatalog it
                 (settled.State == entryView.State || entryView.State == AntonRaidBattleState.Fighting && settled.State == AntonRaidBattleState.Reward)
                 ? settled : null;
         }
+        long claimStarted = Stopwatch.GetTimestamp();
         var receipt = context.Session.ClaimRaidReward(selected.Kind, selected.Card, rewards, items, gold, pieces,
-            (clock ?? TimeProvider.System).GetUtcNow());
+            (clock ?? TimeProvider.System).GetUtcNow(), out var rejectionReason);
+        double claimMs = Stopwatch.GetElapsedTime(claimStarted).TotalMilliseconds;
         if (receipt is null)
         {
             log.Write("raid_reward_rejected", new { Connection = context.Id, selected.Kind, selected.Card,
-                Reason = "reward-state-member-or-offer-unavailable" });
+                Reason = rejectionReason, PhaseCommitMs = phaseCommitMs, ClaimMs = claimMs,
+                ElapsedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds });
             // Anton失败字节未闭合；不能照搬Luke错误码或在未提交资产时回复成功。
             return luke ? await RejectLukeAsync() : CommandResult.Handled;
         }
+        long responseStarted = Stopwatch.GetTimestamp();
         bool Guard() => context.Session.CanPublishRaidReward(receipt);
         log.Write("raid_reward_committed", new { Connection = context.Id, receipt.Prepared.Instance, receipt.Prepared.Phase,
             receipt.Prepared.Kind, receipt.Prepared.Card, receipt.Commit.Duplicate, Items = receipt.Prepared.Grants.Length,
-            Mails = receipt.Commit.MailIds.Length });
+            Mails = receipt.Commit.MailIds.Length, PhaseCommitMs = phaseCommitMs, ClaimMs = claimMs,
+            ElapsedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds });
         // 先提交资产，再刷新实际UID/邮件，随后发布同份冻结展示，最后确认660；成功ACK不携带物品。
         await inventory.RefreshAsync(context, receipt.Inventory);
         if (!receipt.Commit.MailIds.IsEmpty) context.Session.NotifyMailbox(receipt.Prepared.Character);
@@ -243,6 +255,11 @@ internal sealed class RaidCombatHandler(IRaidRewardStore rewards, ItemCatalog it
             if (receipt.Prepared.RaidType == RaidKind.Anton && receipt.Prepared.Kind is 1 or 2)
                 await PublishAutomaticAntonSquadAsync(context);
         }
+        if (receipt.Prepared.RaidType == RaidKind.Fiendwar)
+            log.Write("raid_reward_response", new { Connection = context.Id, receipt.Prepared.Instance, receipt.Prepared.Phase,
+                receipt.Prepared.Kind, receipt.Prepared.Card, receipt.Commit.Duplicate, ReplyGuardPassed = sent,
+                PublicationQueued = context.Sender.IsPublicationQueued, ResponseMs = Stopwatch.GetElapsedTime(responseStarted).TotalMilliseconds,
+                ElapsedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds });
         return CommandResult.Handled;
     }
 

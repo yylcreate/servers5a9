@@ -175,13 +175,13 @@ internal sealed class TradeHandler(TradeRegistry trades, OnlineSessionDirectory 
     {
         var body = request.Body;
         if (body.Length != 28 || body[0] != TradePackets.TradeSpace && body[11] != TradePackets.TradeSpace) return false;
+        byte from = body[0], to = body[11];
         var capture = context.Session.CapturePlayerTrade();
         if (capture is null || trades.Find(capture.Value.Participant) is not { Accepted: true } view)
         {
-            await context.Reply(CmdPacketType.MOVE_ITEMSPACE, [0, 1, 0], "trade_move_rejected");
+            await context.Reply(CmdPacketType.MOVE_ITEMSPACE, InventoryPackets.MoveRejected(from, to, 1), "trade_move_rejected");
             return true;
         }
-        byte from = body[0], to = body[11];
         ushort slot = BinaryPrimitives.ReadUInt16LittleEndian(body.AsSpan(1));
         uint itemId = BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(3));
         uint amount = BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(7));
@@ -214,11 +214,11 @@ internal sealed class TradeHandler(TradeRegistry trades, OnlineSessionDirectory 
                 trades.Put(capture.Value.Participant, item, (int)amount, out var tradeSlot, view.Id))
             {
                 destination = tradeSlot;
-                notice = TradePackets.ChangedItem(tradeSlot, itemId, TradePackets.TradeOfferMarker, item.Core.Durability);
+                notice = TradePackets.ChangedItem(tradeSlot, item.Core, (int)amount);
             }
         }
         if (notice is null)
-            await context.Reply(CmdPacketType.MOVE_ITEMSPACE, [0, 1, 0], "trade_move_rejected");
+            await context.Reply(CmdPacketType.MOVE_ITEMSPACE, InventoryPackets.MoveRejected(from, to, 1), "trade_move_rejected");
         else
         {
             var response = context.Reply(CmdPacketType.MOVE_ITEMSPACE, TradePackets.MoveAck(from, slot, amount, to, destination), "trade_move_ack");

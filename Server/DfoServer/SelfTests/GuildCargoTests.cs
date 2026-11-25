@@ -25,8 +25,9 @@ internal static class GuildCargoTests
         Console.WriteLine($"PASS {Count - before} 公会仓库UID、完整属性、跨账号事务及永久回执断言");
     }
 
-    static ItemTemplate Template(ItemCore core, string attach = "[trade]") =>
-        new(core.ItemId, core.Kind, 0, 0, 0, core.IsStackable ? 10000 : 1, 0, 0, 0, attach, ushort.MaxValue, 0, "Cargo item");
+    static ItemTemplate Template(ItemCore core, string attach = "[free]", bool pvpFree = false) =>
+        new(core.ItemId, core.Kind, 0, 0, 0, core.IsStackable ? 10000 : 1, 0, 0, 0, attach, ushort.MaxValue, 0, "Cargo item")
+        { PvpFreeEquipment = pvpFree };
 
     static void ParsersAndRules()
     {
@@ -53,8 +54,11 @@ internal static class GuildCargoTests
             !GuildCargoRules.Eligible(item with { Core = core with { EquipmentLockId = 1 } }, Template(core), true, 1700000000) &&
             !GuildCargoRules.Eligible(item with { Core = core with { TradeRestriction = 1 } }, Template(core), true, 1700000000) &&
             !GuildCargoRules.Eligible(item with { Core = core with { ExpireTime = 1600000000 } }, Template(core), true, 1700000000) &&
-            !GuildCargoRules.Eligible(item, Template(core, "[account]"), true, 1700000000),
-            "仓库拒绝锁定、绑定、过期及账号专用实例");
+            !GuildCargoRules.Eligible(item, Template(core, "[account]"), true, 1700000000) &&
+            !GuildCargoRules.Eligible(item, Template(core, "[trade]"), true, 1700000000) &&
+            !GuildCargoRules.Eligible(new(2, new(InventoryListType.Main, 10), new(6100002, ItemKind.Equipment, 0)),
+                Template(new(6100002, ItemKind.Equipment, 0), "[free]", pvpFree: true), true, 1700000000),
+            "仓库拒绝锁定、绑定、过期、账号专用、[trade]及决斗免费装备实例");
         var view = new GuildCargoView(1, 0, 8, [item with { Position = new(InventoryListType.Main, 0) }],
             [new(1, 1700000000, 1, new string('中', 20), core, 5)]);
         That(GuildCargoPackets.Snapshot(view).Length == 130 && GuildCargoPackets.Snapshot(view, false).Length == 129 &&
@@ -98,13 +102,13 @@ internal static class GuildCargoTests
             Sql($"INSERT INTO guilds(guild_id,name,address,master_character_id,created_at_unix) VALUES(51,'Cargo guild','cargo',{master.Id},1600000000);" +
                 $"INSERT INTO guild_members(guild_id,character_id,grade,joined_at_unix) VALUES(51,{master.Id},0,1600000000),(51,{peer.Id},4,1600000000);");
             GuildCargoActor Actor(AccountOwners.Lease owner, Character character) => new(owner, character, 1, () => owner.IsCurrent);
-            GuildCargoView Read(AccountOwners.Lease owner, Character character) => repository.ReadGuildCargo(Actor(owner, character), true).View!;
+            GuildCargoView Read(AccountOwners.Lease owner, Character character) => repository.ReadGuildCargo(Actor(owner, character), true, 56).View!;
             string Key(int value) => value.ToString("X64");
             GuildCargoCommit Transfer(AccountOwners.Lease owner, Character character, GuildCargoView view, GuildCargoRequest request, int key)
             {
                 var source = request.Deposit ? character.Inventory.Find(new(request.List, request.InventorySlot)) : view.Items.FirstOrDefault(item => item.Position.Index == request.CargoSlot);
                 var plan = source is null ? new GuildCargoPlan(198, request, view) : GuildCargoRules.Plan(character, view, request,
-                    Template(source.Core, source.Core.Kind == ItemKind.Equipment ? "[sealing]" : "[trade]"), true, 1700000000, 56);
+                    Template(source.Core, source.Core.Kind == ItemKind.Equipment ? "[sealing]" : "[free]"), true, 1700000000, 56);
                 return repository.CommitGuildCargo(Actor(owner, character), plan, Key(key), 1700000000);
             }
             string State()
@@ -124,8 +128,8 @@ internal static class GuildCargoTests
             }
 
             var initial = Read(masterOwner, master);
-            That(initial is { Capacity: 8, Revision: 0, Items.Length: 0 }, "缺失公会仓库只在明确打开时原子初始化8格");
-            That(repository.ReadGuildCargo(Actor(peerOwner, peer), true).Error == 36, "普通会员未获bit15不得读取仓库");
+            That(initial is { Capacity: 56, Revision: 0, Items.Length: 0 }, "缺失公会仓库只在明确打开时按资源上限原子初始化56格");
+            That(repository.ReadGuildCargo(Actor(peerOwner, peer), true, 56).Error == 36, "普通会员未获bit15不得读取仓库");
             Sql("INSERT INTO guild_roles(guild_id,grade,permissions,name) VALUES(51,4,32768,'Cargo role')");
             var sourceUid = master.Inventory.Find(new(InventoryListType.Main, 121))!.Uid;
             var deposit = new GuildCargoRequest(true, InventoryListType.Main, 121, 0, core.ItemId, 40);
@@ -254,9 +258,22 @@ internal static class GuildCargoTests
             That(Transfer(masterOwner, master, initial, deposit, 1).Replayed && State() == before,
                 "早期历史被裁剪后永久回执仍禁止重放扣物");
             var reopened = new CharacterRepository(path);
-            That(reopened.ReadGuildCargo(Actor(peerOwner, peer), false).View is { History.Length: 50, Items.Length: 0 } &&
+            That(reopened.ReadGuildCargo(Actor(peerOwner, peer), false, 56).View is { History.Length: 50, Items.Length: 0 } &&
                 reopened.List(peerOwner).Single().Inventory.Find(new(InventoryListType.Main, 9))!.Uid == equipmentUid,
                 "重开数据库后仓库历史、完整装备所有权与UID仍一致");
+            var kept = Transfer(peerOwner, peer, Read(peerOwner, peer), equipmentDeposit, 300);
+            That(kept.Success, "提升前仓库保留一件真实装备");
+            Sql("UPDATE guild_cargo_state SET capacity=24 WHERE guild_id=51");
+            var legacy = Read(peerOwner, peer);
+            string legacyState = State();
+            Reject<ArgumentOutOfRangeException>(() => reopened.RaiseGuildCargoCapacity(64), "提升目标不能超出本版56格上限");
+            That(State() == legacyState, "越界目标不改仓库状态");
+            var raised = reopened.RaiseGuildCargoCapacity(56);
+            var lifted = Read(peerOwner, peer);
+            That(legacy.Capacity == 24 && raised is [{ GuildId: 51, PreviousCapacity: 24, Capacity: 56 }] &&
+                lifted.Capacity == 56 && lifted.Revision == legacy.Revision + 1 && lifted.Items.SequenceEqual(legacy.Items) &&
+                lifted.History.SequenceEqual(legacy.History) && reopened.RaiseGuildCargoCapacity(56).Length == 0,
+                "启动时把存量不足56格的仓库原子提升到资源上限，保留物品与历史，重复执行幂等");
         }
         finally { SqliteConnection.ClearAllPools(); TestFiles.DeleteFile(path); TestFiles.DeleteFile(path + "-wal"); TestFiles.DeleteFile(path + "-shm"); }
     }

@@ -18,10 +18,10 @@ internal static partial class GmWebServerTests
         var repository = new AuthenticationRepository(Path.Combine(directory, "accounts.db"));
         var owners = new AccountOwners();
         data.AccountManagement = new GmAccountManagement(repository, owners);
-        async Task<JsonElement> Write(string operation, string account, string? password = null, long revision = 0, bool? disabled = null, bool confirm = true)
+        async Task<JsonElement> Write(string operation, string account, string? password = null, long revision = 0, bool? disabled = null, bool confirm = true, string? confirmAccount = null)
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, "/api/accounts/" + operation)
-                { Content = JsonContent.Create(new { account, password, revision, disabled, confirm }) };
+                { Content = JsonContent.Create(new { account, password, revision, disabled, confirm, confirmAccount }) };
             request.Headers.Add("X-GM-Request", "1");
             using var response = await http.SendAsync(request);
             return await response.Content.ReadFromJsonAsync<JsonElement>();
@@ -60,6 +60,17 @@ internal static partial class GmWebServerTests
         TestCheck.That(disabledReply.GetProperty("ok").GetBoolean() &&
             authentication.Verify("new-user", Digest("other-password"), IPAddress.Loopback, "matched-client", TimeSpan.FromMinutes(1)).Failure == AuthenticationFailure.AccountDisabled,
             "账号封禁经同一认证数据源即时拒绝登录");
+        await Write("register", "kept-user", "test-password");
+        long deletionRevision = repository.Find("new-user")!.Revision;
+        var wrong = await Write("delete", "new-user", revision: deletionRevision, confirmAccount: "other-user");
+        TestCheck.That(!wrong.GetProperty("ok").GetBoolean(), "确认账号不一致时拒绝删除");
+        var deleted = await Write("delete", "new-user", revision: deletionRevision, confirmAccount: "new-user");
+        var directoryView = new GmAccountDirectory(Path.Combine(directory, "accounts.db"));
+        TestCheck.That(deleted.GetProperty("data").GetProperty("deleted").GetBoolean() &&
+            directoryView.ListAccounts().All(row => row.Account != "new-user") && directoryView.ListCharacters("new-user") is null &&
+            directoryView.ListAccounts().Any(row => row.Account != "new-user"), "删除账号从两级GM目录消失且保留其他账号");
+        TestCheck.That(authentication.VerifyOrCreateLogin("new-user", Digest("test-password"), IPAddress.Loopback, "matched-client", TimeSpan.FromMinutes(1)).Failure == AuthenticationFailure.AccountDisabled &&
+            !repository.SetDisabled("new-user", false), "删除账号不能由自动注册或解封恢复");
         var audit = File.ReadAllText(Path.Combine(directory, "gm-audit.jsonl"));
         TestCheck.That(!audit.Contains("test-password") && !audit.Contains("other-password") && !audit.Contains(Digest("test-password")) && owners.TrackedAccounts == 0,
             "账号审计不含密码或摘要，所有成功拒绝分支均释放租约");

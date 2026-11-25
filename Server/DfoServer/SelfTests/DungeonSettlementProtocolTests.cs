@@ -42,7 +42,8 @@ internal static class DungeonSettlementProtocolTests
         byte[] result = DungeonSettlementPackets.PlayResult(4, presentation);
         That(result.Length == 16 && result[0] == 90 && U32(result, 1) == 12345 && result[5] == 0 &&
             result[6] == 90 && result[7] == 1 && result[8] == 1 && U16(result, 9) == 4 && U32(result, 11) == 12345 && result[15] == 0,
-            "34固定9B及单人7B，时间和评分显示不作新经验来源");
+            "34固定9B及单人7B，首次通关写入最佳时间且新纪录位为0");
+        PlayResultBestClearTime();
         var reward = new DungeonClearExperienceReward(130, 19, 149, 3, "fixture", "fixture");
         byte[] clear = DungeonSettlementPackets.EmptyCardReward(reward, 1200);
         That(clear.Length == 218 && U32(clear, 0) == 130 && U32(clear, 4) == 19 && clear[192] == 0 && clear[193] == 0 &&
@@ -255,7 +256,37 @@ internal static class DungeonSettlementProtocolTests
         var presentation = new DungeonSettlementPresentation(12345, 20, 20, 1200);
         byte[] result = DungeonSettlementPackets.PlayResult(8, presentation, [4, 8]);
         That(result.Length == 23 && result[6] == 20 && result[8] == 2 && U16(result, 9) == 4 && U16(result, 16) == 8 &&
-            U32(result, 11) == 12345 && U32(result, 18) == 12345, "34包含完整入场成员且本人显示自己的评分");
+            U32(result, 11) == 12345 && U32(result, 18) == 12345 && result[15] == 0 && result[22] == 0,
+            "34包含完整入场成员且本人显示自己的评分");
+    }
+
+    internal static void PlayResultBestClearTime()
+    {
+        var soloPresentation = new DungeonSettlementPresentation(12345, 90, 90, 1200);
+        byte[] firstResult = DungeonSettlementPackets.PlayResult(4, soloPresentation);
+        That(firstResult.Length == 16 && U32(firstResult, 1) == 12345 && U16(firstResult, 9) == 4 &&
+            U32(firstResult, 11) == 12345 && firstResult[15] == 0,
+            "34首次通关写入最佳时间且新纪录位为0");
+        byte[] slowerResult = DungeonSettlementPackets.PlayResult(4,
+            soloPresentation with { BestClearTimeMilliseconds = 9800, IsNewRecord = false });
+        That(slowerResult.Length == 16 && U32(slowerResult, 1) == 12345 && U16(slowerResult, 9) == 4 &&
+            U32(slowerResult, 11) == 9800 && slowerResult[15] == 0,
+            "34后续未破纪录时头部保留本局耗时、成员行投影历史最佳毫秒数且isNewRecord=0");
+        byte[] newRecordResult = DungeonSettlementPackets.PlayResult(4,
+            soloPresentation with { ClearTimeMilliseconds = 8765, BestClearTimeMilliseconds = 8765, IsNewRecord = true });
+        That(newRecordResult.Length == 16 && U32(newRecordResult, 1) == 8765 && U16(newRecordResult, 9) == 4 &&
+            U32(newRecordResult, 11) == 8765 && newRecordResult[15] == 1,
+            "34严格刷新最快时间时成员行携带新最佳毫秒数且isNewRecord=1");
+        var partyPresentation = new DungeonSettlementPresentation(12345, 20, 20, 1200);
+        byte[] partyRecordsResult = DungeonSettlementPackets.PlayResult(partyPresentation,
+        [
+            new DungeonPlayResultMember(4, 9999, false),
+            new DungeonPlayResultMember(8, 12345, true)
+        ]);
+        That(partyRecordsResult.Length == 23 && U32(partyRecordsResult, 1) == 12345 && partyRecordsResult[8] == 2 &&
+            U16(partyRecordsResult, 9) == 4 && U32(partyRecordsResult, 11) == 9999 && partyRecordsResult[15] == 0 &&
+            U16(partyRecordsResult, 16) == 8 && U32(partyRecordsResult, 18) == 12345 && partyRecordsResult[22] == 1,
+            "组队34按各成员自身记录独立投影7B行的最佳时间与isNewRecord标志");
     }
 
     static void PartyCardSlots()
@@ -291,9 +322,11 @@ internal static class DungeonSettlementProtocolTests
         That(!firstRun.CanPublish(committedFree), "实例清理后旧翻牌事件失效");
         var original = DungeonSettlementPackets.CardReward(reward, 1200, free);
         var combined = DungeonSettlementPackets.PartyCardReward(original, 0, cards);
-        That(combined.Length == original.Length + 8 && combined[156] == 1 && U32(combined, 161) == 123 &&
-            combined[165] == 1 && U32(combined, 170) == 456 && combined[174] == 0 && combined[175] == 0,
-            "35聚合已翻免费牌，未翻席保持空，费用和尾段整体平移");
+        That(combined.Length == original.Length + 16 && combined[156] == 1 && U32(combined, 161) == 123 &&
+            combined[165] == 1 && U32(combined, 170) == 456 && combined[174] == 0 &&
+            combined[175] == 1 && U32(combined, 180) == 123 && combined[184] == 0 && combined[187] == 0 &&
+            U32(combined, 188) == U32(original, 172) && combined.AsSpan(192).SequenceEqual(original.AsSpan(176)),
+            "35首包聚合全员原槽冻结免费牌（含未翻席），空席保持零条目，费用和尾段整体平移");
         var reveal = DungeonSettlementPackets.CardSelected(new DungeonCardView(null, true, null) { Slot = 0 }, cards);
         var members = CardMembers(reveal);
         That(members[0].Free == 0 && members[1].Free == 1 && members[1].Paid == 1 &&

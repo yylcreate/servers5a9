@@ -29,7 +29,9 @@ internal static class CharacterRenameRequests
         int count = BinaryPrimitives.ReadInt32LittleEndian(body[at..]);
         at += 4;
         if (count is < 0 or > 128 || body.Length < at + count) throw new InvalidDataException("角色改名名称长度无效");
-        string name = CharacterName.Encoding.GetString(body.Slice(at, count));
+        string name;
+        try { name = CharacterName.Encoding.GetString(body.Slice(at, count)); }
+        catch (System.Text.DecoderFallbackException ex) { throw new InvalidDataException("角色改名名称编码无效", ex); }
         at += count;
         return name;
     }

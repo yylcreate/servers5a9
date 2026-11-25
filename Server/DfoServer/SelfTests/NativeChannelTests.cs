@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
+using System.Threading.Channels;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Session;
 using DfoServer.GameWorld.Towns;
@@ -8,6 +9,7 @@ using DfoServer.Infrastructure;
 using DfoServer.Network;
 using DfoServer.Network.Protocol;
 using DfoServer.Persistence;
+using DfoServer.Testing.Inventory;
 using static DfoServer.Testing.TestCheck;
 
 namespace DfoServer;
@@ -23,7 +25,8 @@ internal static class NativeChannelTests
         {
             using var log = new ServerLog(root);
             var online = new OnlineSessionDirectory();
-            var channel = new NativeChannel(new() { ListenAddress = "127.0.0.1" }, online, log);
+            var clock = new DailyBoosterTestClock(DateTimeOffset.UnixEpoch);
+            var channel = new NativeChannel(new() { ListenAddress = "127.0.0.1" }, online, log, timeProvider: clock);
             var owners = new AccountOwners();
             using var mainStop = new CancellationTokenSource();
             using var owner = owners.Acquire("native", mainStop.Cancel);
@@ -47,6 +50,16 @@ internal static class NativeChannelTests
                 Task first = channel.RunAsync(new(2, IPAddress.Loopback, firstBytes, firstStop));
                 That(registration.Current is not null, "第一帧绑定精确主连接");
                 var old = registration.Current!;
+                await firstBytes.WaitForReadAsync();
+                That(clock.ActiveTimers == 0, "绑定后的空闲读不留下帧期限");
+                clock.Advance(TimeSpan.FromSeconds(91));
+                await firstBytes.FeedAsync(registration.Token);
+                await firstBytes.WaitForReadAsync();
+                That(ReferenceEquals(registration.Current, old) && !first.IsCompleted,
+                    "空闲超过90秒后原Native租约仍能收完整帧");
+                byte[] response = NativeFrame.Build(registration.Token, registration.Token, [0x5A]);
+                That(old.Post(response, () => ReferenceEquals(registration.Current, old)), "同一Native租约空闲后仍可提交发送");
+                Bytes(await firstBytes.ReadWrittenAsync(), response, "Native发送泵在空闲后的原连接完整写出帧");
                 using var nextStop = new CancellationTokenSource();
                 using var nextBytes = new WaitingStream(registration.Token);
                 Task next = channel.RunAsync(new(3, IPAddress.Loopback, nextBytes, nextStop));
@@ -56,6 +69,11 @@ internal static class NativeChannelTests
                 old.Dispose();
                 That(registration.Current is not null && !nextStop.IsCancellationRequested,
                     "迟到旧Native清理不删除新绑定");
+                using var spoofedBytes = new WaitingStream(registration.Token);
+                using var spoofedStop = new CancellationTokenSource();
+                await Rejected(channel.RunAsync(new(6, IPAddress.Parse("10.0.0.2"), spoofedBytes, spoofedStop)));
+                That(ReferenceEquals(online.Find("native"), session) && registration.Current is not null && !nextStop.IsCancellationRequested,
+                    "非原登录IP携带公开PeerAccount关联值被拒绝且不影响合法Native租约");
                 registration.Dispose();
                 await Cancelled(next);
                 That(registration.Current is null && owner.IsCurrent && ReferenceEquals(online.Find("native"), session),
@@ -78,8 +96,9 @@ internal static class NativeChannelTests
                 log.Flush();
                 using var reader = new StreamReader(new FileStream(Path.Combine(root, "server.jsonl"),
                     FileMode.Open, FileAccess.Read, FileShare.ReadWrite));
-                That(reader.ReadToEnd().Contains("native_disconnect_failed"),
-                    "取消回调失败保留明确诊断");
+                string logText = reader.ReadToEnd();
+                That(logText.Contains("native_disconnect_failed") && logText.Contains("native_peer_mismatch"),
+                    "取消回调失败与IP不匹配均保留明确诊断");
             }
             finally { channel.Stop(); }
 
@@ -113,6 +132,11 @@ internal static class NativeChannelTests
     // 首帧后保持读取挂起，精确观察替换、取消及迟到 finally，不依赖调度睡眠。
     sealed class WaitingStream : MemoryStream
     {
+        readonly Channel<bool> reading = Channel.CreateBounded<bool>(4);
+        readonly Channel<byte[]> incoming = Channel.CreateBounded<byte[]>(1);
+        readonly Channel<byte[]> written = Channel.CreateBounded<byte[]>(1);
+        byte[]? next;
+        int at;
         public WaitingStream(uint token) : base(Frame(token)) { }
         static byte[] Frame(uint token)
         {
@@ -123,8 +147,22 @@ internal static class NativeChannelTests
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
             if (Position < Length) return await base.ReadAsync(buffer, cancellationToken);
-            await Task.Delay(Timeout.Infinite, cancellationToken);
-            return 0;
+            if (next is null)
+            {
+                await reading.Writer.WriteAsync(true, cancellationToken);
+                next = await incoming.Reader.ReadAsync(cancellationToken);
+                at = 0;
+            }
+            int count = Math.Min(buffer.Length, next.Length - at);
+            next.AsMemory(at, count).CopyTo(buffer);
+            at += count;
+            if (at == next.Length) next = null;
+            return count;
         }
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) =>
+            written.Writer.WriteAsync(buffer.ToArray(), cancellationToken);
+        public Task WaitForReadAsync() => reading.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3));
+        public ValueTask FeedAsync(uint token) => incoming.Writer.WriteAsync(Frame(token));
+        public Task<byte[]> ReadWrittenAsync() => written.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3));
     }
 }

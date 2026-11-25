@@ -180,9 +180,9 @@ internal static class EquipmentUpgradeAnnouncementTests
 
     static string Text(byte[] body) => CharacterName.Encoding.GetString(body, 5, BinaryPrimitives.ReadInt32LittleEndian(body.AsSpan(1)));
 
-    sealed record Pending(ushort Opcode, byte[] Body, Func<bool> Current);
-    sealed record Recipient(AccountOwners.Lease Owner, GameSession Session, List<Pending> Pending);
-    sealed class World : IDisposable
+    internal sealed record Pending(ushort Opcode, byte[] Body, Func<bool> Current);
+    internal sealed record Recipient(AccountOwners.Lease Owner, GameSession Session, List<Pending> Pending);
+    internal sealed class World : IDisposable
     {
         public string Root { get; } = Path.Combine(Path.GetTempPath(), "equipment-notices-" + Guid.NewGuid().ToString("N"));
         public string Database => Path.Combine(Root, "game.db");

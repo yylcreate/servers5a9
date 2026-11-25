@@ -58,6 +58,9 @@ public sealed class AuthenticationService : ILoginAuthenticator
         return Verify(account, password, store.Find(account), clientAddress, protocolVersion, ttl);
     }
 
+    public bool StillValid(AuthenticatedIdentity identity) =>
+        store.Find(identity.AccountId) is { Disabled: false } stored && stored.Revision == identity.AuthGeneration;
+
     static AuthenticationResult Verify(string account, string password, AccountCredential? stored, IPAddress peer, string protocol, TimeSpan ttl)
     {
         if (stored is null)

@@ -19,6 +19,7 @@ internal sealed partial class GameSession
             throw new InvalidOperationException("Character deletion roster changed");
         if (target.AdventureBusy) return new CharacterDeletionResult(null, SelectionEpoch, "adventure-expedition-busy");
         if (target.MarriageBusy) return new CharacterDeletionResult(null, SelectionEpoch, "marriage-busy");
+        if (target.GuildMasterBusy) return new CharacterDeletionResult(null, SelectionEpoch, "guild-master-busy");
         var deleted = repository.Delete(owner, target);
         SelectionEpoch++;
         return new CharacterDeletionResult(new(index, deleted, CaptureRoster()), SelectionEpoch, "committed");

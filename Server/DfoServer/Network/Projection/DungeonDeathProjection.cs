@@ -13,6 +13,7 @@ internal sealed class DungeonDeathProjection(GameConnectionContext context, Town
     Game.Party.PartyService? parties;
     Func<Task>? revisedBeastPublication;
     internal void ConfigureRevisedBeast(Func<Task> publish) => revisedBeastPublication = publish;
+    readonly object gate = new();
     readonly AsyncLocal<bool> running = new();
     CancellationTokenSource? cancellation;
     Task pending = Task.CompletedTask;
@@ -27,8 +28,12 @@ internal sealed class DungeonDeathProjection(GameConnectionContext context, Town
     {
         if (context.Session.CurrentDungeonDeathReturn() is not { } scheduled) return;
         await StopAsync();
-        cancellation = CancellationTokenSource.CreateLinkedTokenSource(context.Stop);
-        pending = RunAsync(scheduled, cancellation.Token);
+        lock (gate)
+        {
+            var next = CancellationTokenSource.CreateLinkedTokenSource(context.Stop);
+            cancellation = next;
+            pending = RunAsync(scheduled, next.Token);
+        }
     }
 
     async Task RunAsync(DungeonDeathReturnReceipt scheduled, CancellationToken stop)
@@ -48,6 +53,12 @@ internal sealed class DungeonDeathProjection(GameConnectionContext context, Town
                     context.Session.CurrentDungeonDeathReturn() != scheduled ||
                     instance.Members.Any(m => m.IsCurrent() && ReferenceEquals(m.Actor.Session.PartyDungeon, instance) &&
                         m.Actor.Session.CurrentDungeonDeathReturn() is null)) return;
+                if (context.Session.CurrentFormalDungeonScene()?.Entry.IsRevisedBeast == true &&
+                    instance.FinishRevisedBeastDefeat() is { Length: > 0 } defeat)
+                {
+                    await PartyDungeonProjection.PublishAsync(defeat);
+                    return;
+                }
                 foreach (var member in instance.Members.Where(m => m.IsCurrent() &&
                     ReferenceEquals(m.Actor.Session.PartyDungeon, instance)).ToArray())
                 {
@@ -58,20 +69,21 @@ internal sealed class DungeonDeathProjection(GameConnectionContext context, Town
                 }
                 return;
             }
-            if (context.Session.CurrentFormalDungeonScene()?.Entry.IsRevisedBeast == true)
+            using (var gateScope = await DispatchGateScope.EnterAsync(context, stop))
             {
-                using var gate = await DispatchGateScope.EnterAsync(context, stop);
-                if (context.Session.FinishRevisedBeastDeathTimeout(scheduled) is not null)
+                context.DispatchGates = gateScope;
+                if (context.Session.CurrentFormalDungeonScene()?.Entry.IsRevisedBeast == true &&
+                    context.Session.FinishRevisedBeastDeathTimeout(scheduled) is not null)
                 {
                     if (revisedBeastPublication is not null) await revisedBeastPublication();
                     return;
                 }
+                if (context.Session.ReturnFromFormalDungeonOnDeath(scheduled) is not { } receipt) return;
+                if (context.LostLand is not null) await context.LostLand.StopAsync();
+                await town.ReturnFromFormalDungeonAsync(context, receipt, "formal_death_return_town");
+                log.Write("formal_dungeon_return", new { Connection = context.Id, Reason = "death_timeout",
+                    receipt.Character.Id, receipt.Character.Position });
             }
-            if (context.Session.ReturnFromFormalDungeonOnDeath(scheduled) is not { } receipt) return;
-            if (context.LostLand is not null) await context.LostLand.StopAsync();
-            await town.ReturnFromFormalDungeonAsync(context, receipt, "formal_death_return_town");
-            log.Write("formal_dungeon_return", new { Connection = context.Id, Reason = "death_timeout",
-                receipt.Character.Id, receipt.Character.Position });
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested || context.Stop.IsCancellationRequested) { }
         catch (Exception error) when (error is IOException or InvalidOperationException or DbException)
@@ -82,11 +94,22 @@ internal sealed class DungeonDeathProjection(GameConnectionContext context, Town
 
     public async Task StopAsync()
     {
-        if (running.Value || cancellation is null) return;
-        await cancellation.CancelAsync();
-        await pending;
-        cancellation.Dispose();
-        cancellation = null;
+        if (running.Value) return;
+        CancellationTokenSource? cts;
+        Task task;
+        lock (gate)
+        {
+            cts = cancellation;
+            cancellation = null;
+            task = pending;
+        }
+        if (cts is not null)
+        {
+            try { await cts.CancelAsync(); }
+            catch (ObjectDisposedException) { }
+        }
+        try { await task; }
+        finally { cts?.Dispose(); }
     }
 
     public async ValueTask DisposeAsync() => await StopAsync();

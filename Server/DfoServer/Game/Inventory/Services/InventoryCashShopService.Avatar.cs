@@ -20,6 +20,7 @@ internal sealed partial class InventoryCashShopService
         sourceDeadline = null;
         if (avatars is null || request.PaymentMode > 1 || request.TypeIndex != product.AvatarType) return false;
         var template = catalog.Get(product.ItemId);
+        if (template.IsGrantForbidden) return false;
         var definition = avatars.GetAvatar(product.ItemId);
         if (template.Kind != ItemKind.Avatar || !template.Expiration.SupportsCreation || definition.PendingRule is not null || request.TypeIndex >= definition.Types.Length ||
             !definition.Abilities.Contains(request.AttributeValue)) return false;

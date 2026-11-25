@@ -11,6 +11,7 @@ internal static class GuildApplicationTcpTests
 {
     public static async Task RunAsync(ServerOptions source, string root, TcpTestResources resources)
     {
+        GuildApplicationTests.RunCore();
         int before = Count;
         await using var fixture = new TcpTestFixture(source, Path.Combine(root, "guild-applications"), resources: resources);
         var repository = new CharacterRepository(fixture.Database);
@@ -29,7 +30,9 @@ internal static class GuildApplicationTcpTests
             INSERT INTO guilds(guild_id,name,address,master_character_id,created_at_unix)
             VALUES(92,'申请测试','c-wire',$p0,1600000000);
             INSERT INTO guild_members(guild_id,character_id,grade,joined_at_unix)
-            VALUES(92,$p0,0,1600000000)
+            VALUES(92,$p0,0,1600000000);
+            INSERT INTO guild_settings(guild_id,join_mode,tags,promotion)
+            VALUES(92,0,3,'公会招募介绍测试')
             """, masterId);
         await fixture.StartAsync();
         using (var master = Open(fixture))
@@ -43,9 +46,9 @@ internal static class GuildApplicationTcpTests
             using (var reader = new BinaryReader(new MemoryStream(target.Expect(1, 1453).Body)))
             {
                 That(reader.ReadByte() == 1 && reader.ReadUInt32() == 1 && reader.ReadByte() == 0 && reader.ReadByte() == 1 &&
-                    reader.ReadUInt32() == 92 && reader.ReadByte() == 0 && reader.ReadUInt32() == 0 &&
+                    reader.ReadUInt32() == 92 && reader.ReadByte() == 0 && reader.ReadUInt32() == 3 &&
                     reader.ReadUInt16() == 1 && reader.ReadUInt32() == 0 && ReadText(reader) == "申请测试" &&
-                    ReadText(reader) == "CWireMaster" && ReadText(reader) == "" && reader.ReadUInt32() == 0 &&
+                    ReadText(reader) == "CWireMaster" && ReadText(reader) == "公会招募介绍测试" && reader.ReadUInt32() == 0 &&
                     reader.ReadByte() == 0 && reader.ReadByte() == 1 && reader.BaseStream.Position == reader.BaseStream.Length,
                     "真实1453搜索路由按总数、页、富行完整回复，不误走1507排名");
             }
@@ -53,8 +56,15 @@ internal static class GuildApplicationTcpTests
             target.Send(745, [.. Text("申请测试"), 0, 0, 0, 0]);
             byte[] detail = target.Expect(1, 745).Body;
             using (var reader = new BinaryReader(new MemoryStream(detail)))
-                That(reader.ReadByte() == 1 && reader.ReadUInt32() == 92 && ReadText(reader) == "申请测试",
-                    "真实745带尾字段的名称搜索回详情，不再因宽度判错落成错误23");
+            {
+                That(reader.ReadByte() == 1 && reader.ReadUInt32() == 92 && ReadText(reader) == "申请测试" &&
+                    reader.ReadUInt16() == 1 && ReadText(reader) == "公会招募介绍测试",
+                    "真实745详情第二个字符串为公会介绍，不再与会长名反置");
+                reader.ReadUInt32(); // 当日出勤数
+                byte tagCount = reader.ReadByte();
+                That(tagCount == 2 && reader.ReadByte() == 0 && reader.ReadByte() == 1, "745详情读取完整标签数组");
+                That(ReadText(reader) == "CWireMaster", "真实745详情第三个字符串为会长名，不再与公会介绍反置");
+            }
             target.Send(745, [.. Text("申请测试")]);
             That(target.Expect(1, 745).Body[0] == 1, "745不带尾字段时同样按名称回详情");
             target.Send(347, Text("申请测试"));
@@ -69,7 +79,7 @@ internal static class GuildApplicationTcpTests
             using (var reader = new BinaryReader(new MemoryStream(target.Expect(0, 308).Body)))
                 That(reader.ReadByte() == 1 && reader.ReadUInt32() == 92 && ReadText(reader) == "申请测试" &&
                     ReadText(reader) == "CWireMaster" && reader.ReadUInt32() == 0 && reader.ReadUInt32() == 1 &&
-                    reader.ReadByte() == 0 && ReadText(reader) == "" && reader.BaseStream.Position == reader.BaseStream.Length,
+                    reader.ReadByte() == 0 && ReadText(reader) == "公会招募介绍测试" && reader.BaseStream.Position == reader.BaseStream.Length,
                     "真实365通过NOTI308恢复当前角色待审批行，成功正文没有同号CMD假确认");
             That(fixture.Snapshot("SELECT * FROM guild_applications ORDER BY guild_id,character_id") == pendingBefore,
                 "恢复申请状态只读，不续期或改写申请记录");
@@ -123,6 +133,9 @@ internal static class GuildApplicationTcpTests
                 targetUpdates.Contains((1, 1454)) && fixture.Query("SELECT grade FROM guild_members WHERE character_id=$p0", targetId) is [[4L]] &&
                 fixture.Query("SELECT count(*) FROM guild_applications") is [[0L]],
                 "批准成功才安装目标会籍并刷新其账号公会视图，提交普通职位4及清空申请");
+            target.Send(348, [.. Text("申请测试"), .. Text("再次点击申请")]);
+            target.Expect(1, 348, [0, 18, 0]);
+            Drain(target);
             target.Send(352, []);
             target.Expect(1, 352, [0, 36, 0]);
             target.Send(1453, [2, 128, 0, 0, 0, 0]);

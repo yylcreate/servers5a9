@@ -271,29 +271,5 @@ internal sealed partial class MarriageHandler
     }
 
     IReadOnlyList<MailboxDelivery> RefundMail(MarriageRecord before, ImmutableArray<MarriageWeddingRefund> ledger)
-    {
-        List<MailboxDelivery> result = [];
-        foreach (var refund in ledger)
-        {
-            var recipient = store.FindMarriageRecipient(refund.CharacterId) ?? throw new InvalidOperationException("婚礼退款角色不存在");
-            ImmutableArray<InventoryItem> attachments = [];
-            if (refund.Item.Count > 0)
-            {
-                var template = items.Get(refund.Item.ItemId);
-                attachments = [InventoryRewardGrantService.CreateItem(template, new(InventoryListType.Main, 0),
-                    InventoryRewardGrantService.Create(template, refund.Item.Count, timer.GetUtcNow()))];
-            }
-            uint remaining = refund.Gold;
-            int part = 0;
-            do
-            {
-                uint gold = Math.Min(remaining, 100_000_000u);
-                result.Add(new($"marriage:{before.Id:N}:{before.Wedding!.Id:N}:refund:{refund.CharacterId}:{refund.GiftId:N}:{part}",
-                    recipient, "结婚系统", "婚礼取消，退还实际支付的费用。", gold, part == 0 ? attachments : [], timer.GetUtcNow().ToUnixTimeSeconds()));
-                remaining -= gold;
-                part++;
-            } while (remaining > 0);
-        }
-        return result;
-    }
+        => MarriageRefundPlanner.Create(before, ledger, store.FindMarriageRecipient, items, timer.GetUtcNow());
 }

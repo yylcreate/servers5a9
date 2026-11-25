@@ -1,10 +1,13 @@
+using System.Buffers.Binary;
 using System.Text.Json;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Inventory.Services;
 using DfoServer.Game.Skills;
+using DfoServer.GameWorld.Characters;
 using DfoServer.GameWorld.Towns;
 using DfoServer.GameWorld.Raids;
+using DfoServer.Network.Builders.Inventory;
 using DfoServer.Persistence;
 using static DfoServer.Testing.TestCheck;
 using static DfoServer.Testing.TcpPeer;
@@ -40,15 +43,24 @@ internal static class AntonRaidRejoinTcpTests
         var repository = new CharacterRepository(fixture.Database);
         var owners = new AccountOwners();
         var endpoints = ChannelTcpTests.Endpoints(fixture);
+        ushort rejoinSkill = inRun ? SwitchingSupportSkillCatalog.Load(resources.Archive).Skills(0, 1).Min() : (ushort)0;
         for (int index = 0; index < 2; index++)
         {
             using var owner = owners.Acquire("antonrejoin" + index, () => { });
             var point = new Location(38, 0, 629, 196);
             var candidate = CharacterCreation.Prepare("Rej" + index, resources.Characters.Get(0), point, point, resources.Learning.Get);
-            var learning = SkillPointLedger.Synchronize(0, 0, 85, candidate.InitialLearning with
+            byte growType = inRun && index == 1 ? (byte)1 : (byte)0;
+            var learning = SkillPointLedger.Synchronize(0, growType, 85, candidate.InitialLearning with
                 { Experience = resources.Growth.GetLevelStartExperience(85) }, resources.Learning);
             var created = repository.Create(owner, candidate with
-                { Level = 85, AcceptedStoryLevel = 85, CompletedQuests = [12829, 3779], InitialLearning = learning });
+                { Level = 85, GrowType = growType, AcceptedStoryLevel = 85, CompletedQuests = [12829, 3779], InitialLearning = learning });
+            if (growType != 0)
+            {
+                fixture.Sql("INSERT INTO character_skills VALUES($p0,$p1,1) ON CONFLICT DO NOTHING", created.Id, rejoinSkill);
+                fixture.Sql("INSERT INTO character_skill_bindings VALUES($p0,0,200,$p1,1) ON CONFLICT DO NOTHING", created.Id, rejoinSkill);
+                created = repository.CommitSkillSwitchInventory(owner,
+                    new(created, new(rejoinSkill, []), null, "anton_rejoin_skill_switch_fixture"));
+            }
             var items = resources.ItemResources;
             InventoryService.Commit(repository, owner, created,
                 new InventoryService(items.Items, items.GoldLimits, items.EpicPieces).Grant(created, [new(10096296, 2)]));
@@ -83,7 +95,8 @@ internal static class AntonRaidRejoinTcpTests
         QuietDrain(leader);
         QuietDrain(member);
         RaidDungeonCatalog? runCatalog = null;
-        byte[]? runInfo = null, runMap = null;
+        byte[]? recordedResult = null;
+        byte[]? runInfo = null, runMap = null, entrySnapshot = null;
         if (inRun)
         {
             var main = SelfTestCatalogs.Dungeons(resources.Archive);
@@ -98,6 +111,47 @@ internal static class AntonRaidRejoinTcpTests
                 "两人已进入同一原Run，队员在加载确认前断线");
             runInfo = entry.Single(p => p is { Kind: 0, Opcode: 28 }).Body;
             runMap = entry.Single(p => p is { Kind: 0, Opcode: 29 }).Body;
+            entrySnapshot = ReadRegisteredEntry(member, 1);
+            var entryV2 = ReadRegisteredEntry(member, 10, version2: true);
+            int resultOffset = 58 + entryV2[45] * 3;
+            That(entryV2.Length == resultOffset && entryV2.AsSpan(46, 4).SequenceEqual(new byte[4]),
+                "新登记请求只返回入场身份和技能，不再发送临时装备");
+            ushort learned = 0;
+            for (int at = 58; at < resultOffset; at += 3)
+                if (U16(entryV2, at) == rejoinSkill) learned = entryV2[at + 2];
+            That(learned > 0, "客户端入场结果与真实学习等级绑定");
+            recordedResult = Build(writer =>
+            {
+                writer.Write(learned);
+                writer.Write((ushort)(learned + 1));
+                writer.Write((ushort)1);
+                writer.Write((ushort)0);
+                writer.Write((ushort)4);
+                writer.Write((byte)1);
+                writer.Write((byte)1);
+                writer.Write(1.0f);
+                writer.Write(12.0f);
+            });
+            var upload = Build(writer =>
+            {
+                writer.Write("DSR1"u8);
+                writer.Write(member.Id);
+                writer.Write(member.Id);
+                writer.Write(entryV2.AsSpan(8, 16));
+                writer.Write(rejoinSkill);
+                writer.Write((ushort)0);
+                writer.Write(recordedResult);
+            });
+            upload[8] ^= 1;
+            member.Send(SkillSwitchInventoryPackets.DungeonEntryOpcode, upload);
+            That(ReadRegisteredEntry(member, 11, version2: true).Length == resultOffset,
+                "错误副本身份不能写入结果");
+            upload[8] ^= 1;
+            member.Send(SkillSwitchInventoryPackets.DungeonEntryOpcode, upload);
+            upload[30] ^= 1;
+            member.Send(SkillSwitchInventoryPackets.DungeonEntryOpcode, upload);
+            That(ReadRegisteredEntry(member, 12, version2: true).AsSpan(resultOffset).SequenceEqual(recordedResult),
+                "原实例只保存首次合法求值结果");
             leader.Send(37, new byte[8]);
             That(AntonTcpProbe.Barrier(leader, "队长先确认加载").All(p => p is not { Kind: 0, Opcode: 30 }),
                 "队员尚未确认时原共享加载屏障仍关闭");
@@ -192,6 +246,14 @@ internal static class AntonRaidRejoinTcpTests
                 "668使用原房间坐标和seed");
             if (clientNotifyGap) That(replayMap[18] == 0, "重连29只投影当前存活怪，不复活已清原房间");
             else Bytes(replayMap, runMap, "原业务加载中断线重放同一完整演员计划");
+            var restoredSnapshot = ReadRegisteredEntry(again, 2);
+            That(entrySnapshot is not null &&
+                restoredSnapshot.AsSpan(0, 50).SequenceEqual(entrySnapshot.AsSpan(0, 50)) &&
+                restoredSnapshot.AsSpan(58).SequenceEqual(entrySnapshot.AsSpan(58)),
+                "重连客户端在首房加载确认前已能读取原实例的全部登记输入");
+            var restoredV2 = ReadRegisteredEntry(again, 20, version2: true);
+            That(recordedResult is not null && restoredV2.AsSpan(58 + restoredV2[45] * 3).SequenceEqual(recordedResult),
+                "新连接恢复与首次入场完全相同的登记结果");
             again.Send(662, [110, 0, 0, 0, 100, 0, 0, 0, 2]);
             again.Send(660, [1, 0]);
             if (runMap![18] > 0)
@@ -237,6 +299,24 @@ internal static class AntonRaidRejoinTcpTests
             That(entry.GetProperty("RaidInstance").GetGuid() == restored.GetProperty("Instance").GetGuid() &&
                 entry.GetProperty("Runs")[0].GetGuid() == restored.GetProperty("Run").GetGuid(),
                 "恢复日志与真实入场日志的Battle/Run GUID完全相同，没有另建实例");
+        }
+
+        byte[] ReadRegisteredEntry(TcpPeer peer, ulong nonce, bool version2 = false)
+        {
+            ushort opcode = SkillSwitchInventoryPackets.DungeonEntryOpcode;
+            peer.Send(opcode, Build(writer =>
+            {
+                writer.Write(version2 ? "DSW2"u8 : "DSW1"u8);
+                writer.Write(peer.Id);
+                writer.Write(nonce);
+            }));
+            byte[] body = peer.Expect(0, opcode).Body;
+            That(body.Length >= 58 && body.AsSpan(0, 4).SequenceEqual(version2 ? "DSW2"u8 : "DSW1"u8) &&
+                U16(body, 4) == peer.Id && U16(body, 6) == rejoinSkill &&
+                new Guid(body.AsSpan(8, 16)) != Guid.Empty &&
+                BinaryPrimitives.ReadUInt64LittleEndian(body.AsSpan(50, 8)) == nonce,
+                "登记快照使用本角色、本次实例与当前请求编号");
+            return body;
         }
 
         string RejoinState() => fixture.Snapshot() + RejoinAssets() +

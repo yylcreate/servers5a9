@@ -168,11 +168,14 @@ internal sealed class AvatarPresetService(ItemCatalog catalog, PremiumContractCa
     // 已选中橱窗后的穿戴变化实时回写：统一移动入口在规划成功后调用；预设自身的换装走 PlanSelect，不经过这里。
     public static InventoryResult SyncActive(InventoryResult result)
     {
-        if (!result.Accepted || result.Plan is not { Changed: true } plan) return result;
+        if (!result.Accepted || result.Plan is not { } plan ||
+            !plan.ChangedSlots.Any(slot => slot is { List: InventoryListType.Equipment, Index: >= 0 and <= 11 }))
+            return result;
         var state = plan.After.AvatarPresets;
         if (state.ActiveSlot is not { } active || state.Find(active) is not { } preset) return result;
         var parts = Capture(plan.After);
-        if (preset.Parts.SequenceEqual(parts)) return result;
+        if (AvatarPresetPart.SameContent(preset.Parts, parts) ||
+            AvatarPresetPart.SameContent(Capture(plan.Before), parts)) return result;
         var after = plan.After with { AvatarPresets = state.With(preset with { Parts = parts }) };
         return result with { Plan = plan.WithAfter(after) };
     }

@@ -56,6 +56,46 @@ internal static class ActionConsumableTests
             new[] { Array.Empty<int>(), new[] { 376 }, new[] { 0, 60000 }, new[] { 376, 0 }, new[] { 376, 60000, 1 } }.All(args =>
                 ActionConsumableDefinition.Parse(ridingFile with { Stackable = ridingRaw with { ActionDeclaration = new("[riding]", args) } }, item) is null),
             "骑乘变身药水按[riding]双正整数参数、禁用副本与团本限制解析，[action usable dungeon]保留资源元数据并交客户端校验");
+        var moveMapRaw = raw with
+        {
+            ActionDeclaration = new("[move map]", [9, 6, 300, 270, 0]),
+            HasUseActionPacket = false,
+            DeclaredUseActionPacket = null,
+            DeclaredActionUsablePlaces = ["[dungeon]"]
+        };
+        var moveMapFile = file with
+        {
+            Stackable = moveMapRaw,
+            CoolTime = 60000,
+            CoolGroup = 3,
+            TotalUsableCount = null,
+            ActionUsableDungeons = [4000],
+            DeclaredFields = ["cool time", "cooltime group", "action usable dungeon"]
+        };
+        var moveMap = ActionConsumableDefinition.Parse(moveMapFile, item);
+        That(moveMap is { Label: "[move map]", Parameters: [9, 6, 300, 270, 0], CoolTime: 60000, CoolGroup: 3, AllowedDungeons: { } moveDungeons } &&
+            moveDungeons.SetEquals(new uint[] { 4000 }),
+            "瞬移胶囊按[move map] 5参数、60秒分组冷却及[action usable dungeon]解析");
+        That(ActionConsumableDefinition.Parse(moveMapFile with
+            {
+                ActionUsableDungeons = null,
+                DeclaredFields = ["cool time", "cooltime group"]
+            }, item) is null &&
+            ActionConsumableDefinition.Parse(moveMapFile with { ActionUsableDungeons = [] }, item) is null &&
+            ActionConsumableDefinition.Parse(moveMapFile with { ActionUsableDungeons = [0] }, item) is null &&
+            ActionConsumableDefinition.Parse(moveMapFile with { Stackable = moveMapRaw with { HasUseActionPacket = true, DeclaredUseActionPacket = 1 } }, item) is null &&
+            new[]
+            {
+                new[] { 9, 6, 300, 270 },
+                new[] { 9, 6, 300, 270, 0, 0 },
+                new[] { 9, 6, 300, 270, 1 },
+                new[] { -1, 6, 300, 270, 0 },
+                new[] { 256, 6, 300, 270, 0 },
+                new[] { 9, 256, 300, 270, 0 },
+                new[] { 9, 6, 65536, 270, 0 },
+                new[] { 9, 6, 300, -1, 0 }
+            }.All(args => ActionConsumableDefinition.Parse(moveMapFile with { Stackable = moveMapRaw with { ActionDeclaration = new("[move map]", args) } }, item) is null),
+            "瞬移胶囊缺失可用副本、末参数非零、越界参数、错误参数个数或声明use action packet 1均拒绝");
         var clock = new ConsumableUseSessionTests.FakeClock();
         var slot = new InventorySlot(InventoryListType.Main,65);
         var source = new InventoryItem(77,slot,new(9000,ItemKind.Consumable,2));

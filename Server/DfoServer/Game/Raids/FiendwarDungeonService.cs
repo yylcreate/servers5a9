@@ -8,6 +8,16 @@ using DfoServer.GameWorld.Raids;
 
 namespace DfoServer.Game.Raids;
 
+internal sealed record FiendwarResidentEncounter(RaidParty Raid, RaidParty Members, AntonRaidBattle Battle,
+    RaidActor Coordinator, FiendwarDungeonTarget Target, PartySnapshot? Party, DateTimeOffset Deadline)
+{
+    internal bool SameAttempt(FiendwarResidentEncounter other) => Battle == other.Battle && Coordinator == other.Coordinator &&
+        Target == other.Target && Members.Members.Length == other.Members.Members.Length &&
+        Members.Members.All(member => other.Members.Members.Any(row => row.Actor == member.Actor));
+    internal bool SameRequest(FiendwarResidentEncounter other) => SameAttempt(other) &&
+        ReferenceEquals(Raid, other.Raid) && ReferenceEquals(Party, other.Party);
+}
+
 internal sealed class FiendwarDungeonService(RaidRegistry registry, PartyService parties, RaidDungeonCatalog catalog, RaidDungeonCatalog? guideCatalog = null)
 {
     internal RaidParty? Find(GameSession session) => registry.FindCurrent(session, session.SelectionEpoch);
@@ -90,6 +100,50 @@ internal sealed class FiendwarDungeonService(RaidRegistry registry, PartyService
         return area.DungeonId;
     }
 
+    internal FiendwarResidentEncounter? CaptureResidentEncounter(GameSession session, AntonRaidBattleView view)
+    {
+        if (!session.Ready || CurrentEncounterDungeon(session) is not { } dungeon || Find(session) is not { } raid ||
+            raid.Members.SingleOrDefault(member => ReferenceEquals(member.Actor.Session, session)) is not { } anchor ||
+            session.CurrentRaidBattle(anchor.Actor) is not { } battle || !ReferenceEquals(battle.View, view) ||
+            view.Fiendwar is not { } field || session.Selected?.Position is not { } position ||
+            field.Areas.GetValueOrDefault(position.Area)?.Enemy is null) return null;
+        var members = EncounterMembers(session, raid);
+        if (members.Members.Length is < 1 or > 4 || members.Members.Any(member =>
+            !member.Actor.IsCurrent || !member.Actor.Session.Ready || member.Actor.Session.Phase != SessionPhase.Town ||
+            member.Actor.Session.ChannelEntry?.Type != 45 || member.Actor.Session.Selected?.Position is not { Town: 57 } spot ||
+            spot.Area != position.Area ||
+            !battle.CanEnterFiendwarResidentEncounter(member.Actor, position.Area))) return null;
+        var party = session.CurrentParty?.Invoke();
+        if (party is null || party.FiendwarBattleId != battle.Instance || party.Members.Length != members.Members.Length ||
+            party.Members.Any(peer => !members.Members.Any(member => member.Actor.Session == peer.Actor.Session))) party = null;
+        var coordinator = party is null ? members.Members.MinBy(member => member.Slot)!.Actor :
+            members.Members.Single(member => member.Actor.Session == party.Members.Single(peer => peer.Slot == party.Leader).Actor.Session).Actor;
+        // 所有连接可观察同一提交，但只有原临时队长（无队伍时最低名册槽）组织一次握手。
+        if (coordinator != anchor.Actor) return null;
+        var activeCatalog = raid.Guide ? guideCatalog : catalog;
+        if (activeCatalog?.Find(dungeon) is not { } definition ||
+            battle.FiendwarTarget(dungeon, definition.Mazes.Where(maze => maze.QuestConnectionTokens.Count == 0)
+                .Select(maze => maze.SourceOrdinal).ToArray()) is not { } target ||
+            target.EnemySerial != field.Areas[position.Area].Enemy!.Value.Serial || !ReferenceEquals(battle.View, view)) return null;
+        return new(raid, members, battle, coordinator, target, party, field.Deadline);
+    }
+
+    internal bool CanResumeResidentEncounter(FiendwarResidentEncounter encounter)
+    {
+        var actors = encounter.Members.Members.Select(member => member.Actor).ToArray();
+        if (actors.Length is < 1 or > 4 || !actors.Contains(encounter.Coordinator) || actors.Any(actor => !actor.IsCurrent)) return false;
+        try
+        {
+            // 初次Notice可在单个owner内，只读取跨成员提示；写入前由固定全组owner复核每人的原Battle绑定。
+            return AccountOwners.Lease.ExecuteGroup(actors.Select(actor => (actor.Owner, actor.Character)).ToArray(), () =>
+                registry.IsCurrent(encounter.Raid) && actors.All(actor => actor.IsCurrent &&
+                    actor.Session.CurrentRaidBattle(actor) == encounter.Battle) &&
+                CaptureResidentEncounter(encounter.Coordinator.Session, encounter.Battle.View) is { } current && encounter.SameRequest(current));
+        }
+        catch (InvalidOperationException error) when (error.Message == "组合成员租约已失效" && actors.Any(actor => !actor.Owner.IsCurrent))
+        { return false; }
+    }
+
     internal RaidParty EncounterMembers(GameSession session, RaidParty raid)
     {
         var actor = raid.Members.Single(member => ReferenceEquals(member.Actor.Session, session)).Actor;
@@ -135,7 +189,8 @@ internal sealed class FiendwarDungeonService(RaidRegistry registry, PartyService
         return result.Party;
     }
 
-    internal PartyDungeonNotice[] Select(GameSession initiator, int dungeon, PartySnapshot party, out string? reason, bool replay = false)
+    internal PartyDungeonNotice[] Select(GameSession initiator, int dungeon, PartySnapshot party, out string? reason, bool replay = false,
+        FiendwarDungeonTarget? expectedTarget = null)
     {
         reason = "fiendwar-selection-changed";
         if (Find(initiator) is not { Type: 2, Started: { } start } raid || !parties.IsCurrent(party) || party.FiendwarBattleId != start.InstanceId ||
@@ -143,7 +198,8 @@ internal sealed class FiendwarDungeonService(RaidRegistry registry, PartyService
         var actors = party.Members.OrderBy(member => member.Slot).Select(member => raid.Members.SingleOrDefault(row =>
             row.Actor.Session == member.Actor.Session && row.Actor.Character == member.Actor.Character.Id && row.Actor.Epoch == member.Actor.Epoch)?.Actor).ToArray();
         if (actors.Any(actor => actor is null)) return [];
-        var anchor = actors[0]!;
+        // 首次组队把发起者放在0槽，遭遇键不变。已移交的临时队长不在0槽时，仍用发起者本人的Battle绑定，避免查到其他成员后直接失败。
+        var anchor = actors.Single(actor => ReferenceEquals(actor!.Session, initiator))!;
         var battle = initiator.CurrentRaidBattle(anchor);
         if (battle is not { Kind: RaidKind.Fiendwar } || battle.Instance != start.InstanceId ||
             battle.FiendwarAreaForDungeon(dungeon) is not { } area || actors.Any(actor => battle.FiendwarAdmissionPosition(actor!) != area)) return [];
@@ -165,6 +221,7 @@ internal sealed class FiendwarDungeonService(RaidRegistry registry, PartyService
             if (!battle.AllowsFiendwarEntry(dungeon) || activeCatalog.Find(dungeon) is not { } definition) return [];
             var mazes = definition.Mazes.Where(maze => maze.QuestConnectionTokens.Count == 0).Select(maze => maze.SourceOrdinal).ToArray();
             if (battle.FiendwarTarget(dungeon, mazes) is not { } target) { rejection = "fiendwar-maze-unavailable"; return []; }
+            if (expectedTarget is not null && target != expectedTarget) return [];
             if (actors.Any(actor => battle.CaptureFiendwarPending(actor!) is { } pending && pending.Target != target)) return [];
             byte encounterKey = checked((byte)(raid.Members.Single(member => member.Actor == anchor).Slot + 1));
             var scale = battle.FiendwarEntryScale(dungeon, actors.Select(actor => actor!.Character), target);

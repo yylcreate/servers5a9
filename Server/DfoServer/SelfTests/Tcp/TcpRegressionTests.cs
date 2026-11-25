@@ -7,6 +7,28 @@ internal static class TcpRegressionTests
 {
     static readonly (string Name, Func<ServerOptions, string, TcpTestResources, Task> Run)[] Groups =
     [
+        ("raid-clear-announcements", async (_, _, _) => { RaidClearAnnouncementTests.RunCore(); await RaidClearAnnouncementTests.RunTransportAsync(); }),
+        ("raid-clear-anton", (_, root, resources) => { AntonRaidTimerTests.Run(Path.Combine(root, "raid-clear-anton", "game.db"), resources); return Task.CompletedTask; }),
+        ("gm-benefit-partner", async (options, root, resources) =>
+        {
+            MarriagePersistenceTests.RunReplacementCore();
+            MarriagePersistenceTests.RunReplacementResources(new Development.DevelopmentCatalog(resources.Archive, resources.ItemResources, null));
+            await GmWebServerTests.RunAsync();
+            await GmBenefitsTcpTests.RunAsync(options, root, resources);
+        }),
+        ("gm-inventory-actions", async (options, root, resources) =>
+        {
+            await GmWebServerTests.RunAsync();
+            await GmInventoryManagementTests.RunAsync();
+            await GmInventoryActionsTcpTests.RunAsync(options, root, resources);
+        }),
+        ("gm-appearance", async (_, _, resources) =>
+        {
+            GmAppearanceManagementTests.RunResources(resources.Towns, resources.Archive, resources.ItemResources);
+            await GmWebServerTests.RunAsync();
+        }),
+        ("internal-avatar-display", (_, root, resources) => InternalAvatarDisplayTests.RunAsync(root, resources)),
+        ("sender-batch", (_, _, _) => GameSenderBudgetTests.RunAsync()),
         ("support-companions", async (_, _, resources) =>
         {
             ServerDefaultsUpgradeTests.RunCore();
@@ -17,6 +39,7 @@ internal static class TcpRegressionTests
         }),
         ("auction-buy-mail", (_, _, _) =>
         {
+            AuctionNoticeTests.Run();
             AuctionReplyTests.Run();
             StackableTradeTests.RunCore();
             return Task.CompletedTask;
@@ -251,6 +274,7 @@ internal static class TcpRegressionTests
             return Task.CompletedTask;
         }),
         ("collectbox", CollectBoxTcpTests.RunAsync),
+        ("epic-collection", CollectBoxTests.RunEpicAsync),
         ("epic-production", EpicProductionTcpTests.RunAsync),
         ("epic-production-rules", (_, _, resources) =>
         {
@@ -394,6 +418,7 @@ internal static class TcpRegressionTests
         ("experience-bonuses", FormalDungeonTcpTests.RunExperienceBonusesAsync),
         ("hosted-dungeon-eligibility", HostedDungeonEligibilityTcpTests.RunAsync),
         ("formal-dungeon", FormalDungeonTcpTests.RunAsync),
+        ("dungeon-equipment-moves", FormalDungeonTcpTests.RunEquipmentMovesAsync),
         ("contaminated-timegate", FormalDungeonTcpTests.RunContaminatedTimegateAsync),
         ("dungeon-growth", async (_, _, resources) =>
         {
@@ -547,6 +572,14 @@ internal static class TcpRegressionTests
             DungeonSettlementSessionTests.Run(resources.Towns, resources.Archive, resources.Characters, resources.ItemResources);
             return Task.CompletedTask;
         }),
+        ("dungeon-best-clear-time", async (options, root, resources) =>
+        {
+            DungeonBestClearTimeTests.RunCore();
+            SessionPlanningTests.Deletion();
+            DungeonBestClearTimeTests.RunSessionAndStorage(resources.Towns, resources.Archive, resources.Characters, resources.ItemResources);
+            await DungeonBestClearTimeTests.RunSoloTcpAsync(options, root, resources);
+            await DungeonBestClearTimeTests.RunPartyTcpAsync(options, root, resources);
+        }),
         ("dungeon-drop-storage", (_, _, resources) =>
         {
             EquipmentAmplificationDropTests.RunResources(resources.ItemResources);
@@ -556,7 +589,11 @@ internal static class TcpRegressionTests
         ("dungeon-passive-items", FormalDungeonTcpTests.RunPassiveAsync),
         ("dungeon-pickup-slots", FormalDungeonTcpTests.RunPickupSlotsAsync),
         ("jobs", TownProtocolTcpTests.JobsAsync),
-        ("inventory", InventoryTcpTests.RunAsync),
+        ("inventory", async (options, root, resources) =>
+        {
+            Inventory.InventorySelfTests.Run(resources.Towns, resources.Archive, resources.Characters, resources.ItemResources);
+            await InventoryTcpTests.RunAsync(options, root, resources);
+        }),
         ("talisman", TalismanTcpTests.RunAsync),
         ("consumable-use", ConsumableUseTcpTests.RunAsync),
         ("consumable-effects", ConsumableUseTcpTests.RunEffectsAsync),
@@ -742,9 +779,11 @@ internal static class TcpRegressionTests
         ("creature-transport", CreatureTransportTcpTests.RunAsync),
         ("equipment-transfer-seal", EquipmentTransferSealTcpTests.RunAsync),
         ("creature-change", CreatureChangeTcpTests.RunAsync),
+        ("item-change", ItemChangeTcpTests.RunAsync),
         ("creature-group", CreatureGroupTcpTests.RunAsync),
         ("creature-dungeon", FormalDungeonTcpTests.RunCreatureAsync),
         ("avatar-package", (options, root, resources) => AvatarPackageTcpTests.RunAsync(options, root, resources, resources.ItemResources.AvatarPackages)),
+        ("battle-outfits", AvatarPackageTcpTests.RunBattleOutfitsAsync),
         ("emblem-compound", EmblemCompoundTcpTests.RunAsync),
         ("monster-card-bind", MonsterCardBindTcpTests.RunAsync),
         ("monster-card-upgrade", MonsterCardUpgradeTcpTests.RunAsync),
@@ -784,6 +823,7 @@ internal static class TcpRegressionTests
         ("epic-piece-drops", FormalDungeonTcpTests.RunEpicPiecesAsync),
         ("secret-shop", FormalDungeonTcpTests.RunSecretShopAsync),
         ("material-exchange", MaterialExchangeTcpTests.RunAsync),
+        ("reward-epic-exchange", RewardEpicExchangeTcpTests.RunAsync),
         ("recipe-craft", RecipeCraftTcpTests.RunAsync),
         ("upgrade-chronicle", UpgradeChronicleTcpTests.RunAsync),
         ("chronicle-enchant", ChronicleEnchantTcpTests.RunAsync),
@@ -794,6 +834,12 @@ internal static class TcpRegressionTests
         ("vending", VendingTcpTests.RunAsync),
         ("rune-box", RuneBoxTcpTests.RunAsync),
         ("limit-cube", LimitCubeTcpTests.RunAsync),
+        ("independent-attribute-pairs", (_, _, resources) =>
+        {
+            Inventory.IndependentAttributePairTests.RunCore();
+            Inventory.IndependentAttributePairTests.RunResources(resources.ItemResources);
+            return Task.CompletedTask;
+        }),
         // 无资源解析规则独立检查；完整礼包资源用例仍由gift-selection-resources负责。
         ("booster-selection-rules", (_, _, _) =>
         {
@@ -806,6 +852,11 @@ internal static class TcpRegressionTests
         ("authentication", AuthenticationTcpTests.RunAsync),
         ("native-login", NativeLoginTcpTests.RunAsync),
         ("native-channel", NativeChannelTcpTests.RunAsync),
+        ("native-transport-rules", async (_, _, _) =>
+        {
+            await NativeFrameTests.RunAsync();
+            await NativeChannelTests.RunAsync();
+        }),
         ("settings", ClientSettingsTcpTests.RunAsync),
         ("keepalive", KeepaliveTcpTests.RunAsync),
         ("emotion", EmotionTcpTests.RunAsync),
@@ -846,7 +897,12 @@ internal static class TcpRegressionTests
         ("raid-channel-events", RaidChannelLandingTcpTests.RunEventsAsync),
         ("special-channel-landing", RaidChannelLandingTcpTests.RunSpecialAsync),
         ("xian-village-door", RaidChannelLandingTcpTests.RunXianDoorAsync),
-        ("presence", TownPresenceTcpTests.RunAsync),
+        ("presence", async (options, root, resources) =>
+        {
+            await TownPresenceTests.Run(resources.Towns);
+            await TownPresenceIndexTests.RunAsync(resources.Towns);
+            await TownPresenceTcpTests.RunAsync(options, root, resources);
+        }),
         ("gm-events", GmEventTcpTests.RunAsync),
         ("server-event-publication", (_, _, resources) => global::DfoServer.TownTravelPublicationTests.RunServerEventPublicationAsync(resources)),
         ("gm-web-accept", GmWebAcceptTcpTests.RunAsync)
@@ -863,17 +919,23 @@ internal static class TcpRegressionTests
     // 自测已有的定向入口和全量普查按需运行，完整 TCP 只执行网络集成。
     static readonly HashSet<string> TargetedOnly = new(StringComparer.Ordinal)
     {
+        "independent-attribute-pairs",
+        "native-transport-rules",
+        "raid-clear-announcements",
+        "raid-clear-anton",
+        "internal-avatar-display",
+        "battle-outfits",
+        "sender-batch",
         "premium-contract-rules",
         "premium-login",
         "support-companions",
-        "pumpkinball-amplifier",
         "auction-buy-mail",
         "auction-gold-gm",
         "otherverse-drop-rules",
         "week-dungeon-rewards",
         "rift-daily-rules", "particular-hell-entry", "alternative-hell-tickets",
         "tayberrs-settlement",
-        "champion-policy", "epic-road-admission",
+        "champion-policy",
         "fiendwar-reward-rules",
         "fiendwar-board-rules",
         "fiendwar-facility-rules",
@@ -896,11 +958,13 @@ internal static class TcpRegressionTests
         "returning-adventurer-items",
         "legacy-status-rules",
         "stackable-actions",
+        "item-change",
         "gift-selection-tcp", "gift-selection-resources", "sea-rage-weapon-gift", "similar-gift-type", "dungeon-entry-plan", "assault-hunt-quest", "hosted-dungeon-eligibility", "quest-continuation", "quest-manual-skip", "quest-ticket", "quest-specified-ticket", "quest-awakening-ticket",
         "quest-play-only", "quest-auto-meet", "quest-npc-mapping", "quest-range-recovery", "quest-hidden", "quest-replay", "quest-initialization",
         "story-cinematic", "story-scenes", "story-quest-entry", "story-publication", "quest-core-rewards", "dungeon-settlement",
+        "dungeon-best-clear-time",
         "dungeon-drop-storage", "inventory-persistence", "resource-survey", "consumable-use-rules", "various-buff-rules", "dungeon-entry-cost", "dungeon-incount-retry",
-        "item-daily-expire", "battle-pass-skill-material"
+        "item-daily-expire", "battle-pass-skill-material", "reward-epic-exchange", "epic-collection"
     };
     internal static IEnumerable<string> DefaultGroupNames => Groups.Select(group => group.Name).Where(name => !TargetedOnly.Contains(name));
     // 同一注册表供执行和机器可读清单使用；不是外部手填组表或覆盖证明。

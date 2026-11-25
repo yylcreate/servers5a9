@@ -24,6 +24,7 @@ ArchiveIndexTests.Run();
 ArchiveBoundaryTests.Run();
 NumericTextTests.Run();
 StringTextTests.Run();
+LocalizedStringTests.Run();
 DocumentReadDiagnosticsTests.Run();
 ScriptTests.Run();
 ItemModelTests.Run();

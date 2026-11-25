@@ -36,7 +36,7 @@ internal sealed class AccountFatigueStore(string directory)
                 JsonSerializer.Serialize(stream, accounts.Order(StringComparer.Ordinal).ToArray());
                 stream.Flush(flushToDisk: true);
             }
-            File.Move(temporary, path, overwrite: true);
+            AtomicFileReplace.Move(temporary, path);
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }

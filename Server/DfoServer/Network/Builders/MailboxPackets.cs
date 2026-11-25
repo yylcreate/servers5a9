@@ -49,7 +49,7 @@ internal static class MailboxPackets
         writer.Write(ids.Count);
         foreach (uint id in ids) writer.Write(id);
     });
-    public static byte[] Alarm() => [1, 0];
+    public static byte[] Alarm() => BitConverter.GetBytes(MailboxReceipt.ArrivalSignal);
     public static byte[] QueryServerUnavailable() => [0, 2, 0];
     public static byte[] Query(MailboxResult result, byte serverIndex) => !result.Accepted ? result.Error switch
     {

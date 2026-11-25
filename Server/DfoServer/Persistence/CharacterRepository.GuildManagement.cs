@@ -14,6 +14,20 @@ internal sealed partial class CharacterRepository : IGuildManagementStore
         return ReadManagement(db, transaction, owner.Account, characterId);
     });
 
+    public uint ReadGuildAttendanceCount(uint guildId, long now)
+    {
+        using var db = database.Open();
+        using var transaction = db.BeginRead();
+        using var command = ManagementCommand(db, transaction, """
+            SELECT count(*) FROM guild_attendance attendance JOIN guild_members active
+              ON active.character_id=attendance.character_id AND active.guild_id=attendance.guild_id
+                AND active.joined_at_unix=attendance.joined_at_unix
+            WHERE attendance.guild_id=$guild AND attendance.business_day_unix=$day
+                AND attendance.observed_at_unix<=$now
+            """, ("$guild", guildId), ("$day", GuildAttendanceDay.Start(now)), ("$now", now));
+        return checked((uint)Convert.ToInt64(command.ExecuteScalar()));
+    }
+
     public GuildManagementTarget? FindGuildManagementTarget(string name)
     {
         using var db = database.Open();

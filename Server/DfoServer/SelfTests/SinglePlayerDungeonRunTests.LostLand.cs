@@ -113,6 +113,113 @@ internal static partial class SinglePlayerDungeonRunTests
             late.PrepareConfirmedDeath(authority.Death(late.Snapshot.Identity, 13, 2)).Outcome == DungeonRunOutcome.Rejected &&
             late.Return(late.Snapshot.Identity, Guid.NewGuid()).Outcome == DungeonRunOutcome.Accepted,
             "截止前已准备的真实事务可按原回执确认，但到期后新的存活怪死亡不得获得资格，仍可退出");
+
+        var secret = new DungeonMap("map", new(0, 1), 104, "map/lost-secret.map");
+        var gateMaze = new DungeonMaze(0, 3, 2, "BBFFEE\r\n AAAAAA", [start.Position], [boss.Position],
+            [start, middle, boss, secret], [])
+        {
+            IsLostLand = true,
+            ClearConditions = [new("limit time", 600, 1200)],
+            WarpMaps =
+            [
+                new(middle.Position, secret.Position),
+                new(secret.Position, middle.Position),
+                new(new(-1, -1), boss.Position)
+            ]
+        };
+        var gateDef = definition with { Mazes = [gateMaze] };
+        That(DungeonEntryPlan.TryCreate(gateDef, character, 4000, 0, 0, out var gateAdmitted, out _),
+            "实验室密室传送与胶囊目标合成正式入口");
+        var gateEntry = gateAdmitted!;
+        var baseMiddle = Plan(middle, 20, 21);
+        var moreauSource = baseMiddle.Room.Monsters[0] with { MonsterId = 69660, RawValues = [69660, .. baseMiddle.Room.Monsters[0].RawValues.Skip(1)] };
+        var gatedMiddle = baseMiddle with
+        {
+            Room = baseMiddle.Room with
+            {
+                Monsters = Array.AsReadOnly([moreauSource, baseMiddle.Room.Monsters[1]]),
+                LostLandWarps =
+                [
+                    new(0, 37250, "passiveobject/secret.obj", "passiveobject/secret.act", secret.Position, 416, 276)
+                    {
+                        RequiredDeadMonsterId = 69660
+                    }
+                ]
+            },
+            Monsters = Array.AsReadOnly([baseMiddle.Monsters[0] with { MonsterId = 69660, Source = moreauSource }, baseMiddle.Monsters[1]])
+        };
+        var baseSecret = Plan(secret, 22);
+        var returnSecret = baseSecret with
+        {
+            Room = baseSecret.Room with
+            {
+                LostLandWarps = [new(0, 37251, "passiveobject/return.obj", "passiveobject/return.act", middle.Position, 1276, 243)]
+            }
+        };
+        var gateRoute = new DungeonFixedRoute([Plan(start, 10), gatedMiddle, BossPlan(boss, 12), returnSecret],
+            [new(start.Position, middle.Position), new(middle.Position, boss.Position)]);
+        var gateClock = new LostLandTestClock();
+        That(SinglePlayerDungeonRun.TryCreate(gateEntry, 6, 600, gateRoute, authority, out var gateCreated, out _, gateClock),
+            "密室传送与胶囊专用Run准备");
+        var gateRun = gateCreated!;
+        gateRun.CompleteLoading(gateRun.Snapshot.Identity, Guid.NewGuid());
+        gateRun.LostLandClock!.Start();
+        That(!gateRun.CanMoveByLostLandCapsule(gateRun.Snapshot.Identity, secret.Position) &&
+            gateRun.MoveByLostLandCapsule(gateRun.Snapshot.Identity, Guid.NewGuid(), secret.Position).Outcome == DungeonRunOutcome.Rejected &&
+            gateRun.Move(gateRun.Snapshot.Identity, Guid.NewGuid(), boss.Position).Outcome == DungeonRunOutcome.Rejected &&
+            !gateRun.CanMoveByLostLandCapsule(gateRun.Snapshot.Identity, start.Position) &&
+            gateRun.MoveByLostLandCapsule(gateRun.Snapshot.Identity, Guid.NewGuid(), start.Position).Outcome == DungeonRunOutcome.Rejected,
+            "胶囊只能走DGN(-1,-1)->目标且不能同房或借普通Move");
+
+        gateRun.Move(gateRun.Snapshot.Identity, Guid.NewGuid(), middle.Position);
+        gateRun.CompleteLoading(gateRun.Snapshot.Identity, Guid.NewGuid());
+        That(gateRun.Move(gateRun.Snapshot.Identity, Guid.NewGuid(), secret.Position).Outcome == DungeonRunOutcome.Rejected,
+            "密室RequiredDeadMonsterId目标存活时禁止普通CMD45进入隐藏房");
+        var bossPending = gateRun.PrepareConfirmedDeath(authority.Death(gateRun.Snapshot.Identity, 20, 1)).Pending!;
+        That(gateRun.Move(gateRun.Snapshot.Identity, Guid.NewGuid(), secret.Position).Outcome == DungeonRunOutcome.Rejected &&
+            gateRun.ConfirmCommittedDeath(bossPending).Outcome == DungeonRunOutcome.Accepted &&
+            gateRun.CurrentLivingMonster(21) is not null,
+            "Boss死亡尚未提交时仍拒绝进入密室；提交后即使杂兵(21)存活也放行");
+        That(gateRun.Move(gateRun.Snapshot.Identity, Guid.NewGuid(), secret.Position) is
+            { Outcome: DungeonRunOutcome.Accepted, Snapshot.MapPayload: DungeonMapPayload.Build } &&
+            gateRun.CompleteLoading(gateRun.Snapshot.Identity, Guid.NewGuid()).Outcome == DungeonRunOutcome.Accepted &&
+            gateRun.Move(gateRun.Snapshot.Identity, Guid.NewGuid(), middle.Position) is
+            { Outcome: DungeonRunOutcome.Accepted, Snapshot.MapPayload: DungeonMapPayload.Cached } &&
+            gateRun.CompleteLoading(gateRun.Snapshot.Identity, Guid.NewGuid()).Outcome == DungeonRunOutcome.Accepted,
+            "Boss确认死亡后允许进密室，并沿无前置返回传送回到源房缓存");
+
+        gateClock.Advance(TimeSpan.FromSeconds(50));
+        That(gateRun.CanMoveByLostLandCapsule(gateRun.Snapshot.Identity, boss.Position) &&
+            gateRun.MoveByLostLandCapsule(gateRun.Snapshot.Identity, Guid.NewGuid(), boss.Position) is
+            { Outcome: DungeonRunOutcome.Accepted, Snapshot.CurrentMap: var capBoss, Snapshot.MapPayload: DungeonMapPayload.Build } &&
+            capBoss == boss && gateRun.Phase == SinglePlayerDungeonPhase.Loading &&
+            gateRun.CompleteLoading(gateRun.Snapshot.Identity, Guid.NewGuid()).Outcome == DungeonRunOutcome.Accepted &&
+            gateRun.LostLandClock.Remaining.TotalSeconds == LostLandAdmission.InitialSeconds - 50,
+            "胶囊传送切到Loading并加载DGN(-1,-1)目标，不重置1800秒总时长");
+        gateRun.Move(gateRun.Snapshot.Identity, Guid.NewGuid(), middle.Position);
+        gateRun.CompleteLoading(gateRun.Snapshot.Identity, Guid.NewGuid());
+        That(gateRun.MoveByLostLandCapsule(gateRun.Snapshot.Identity, Guid.NewGuid(), boss.Position) is
+            { Outcome: DungeonRunOutcome.Accepted, Snapshot.MapPayload: DungeonMapPayload.Cached },
+            "胶囊再次进入已访房间保留原房间Cached");
+        gateRun.CompleteLoading(gateRun.Snapshot.Identity, Guid.NewGuid());
+        gateRun.Move(gateRun.Snapshot.Identity, Guid.NewGuid(), middle.Position);
+        gateRun.CompleteLoading(gateRun.Snapshot.Identity, Guid.NewGuid());
+        gateClock.Advance(TimeSpan.FromSeconds(LostLandAdmission.InitialSeconds));
+        That(!gateRun.CanMoveByLostLandCapsule(gateRun.Snapshot.Identity, boss.Position) &&
+            gateRun.MoveByLostLandCapsule(gateRun.Snapshot.Identity, Guid.NewGuid(), boss.Position).Outcome == DungeonRunOutcome.Rejected,
+            "1800秒到期后胶囊移动也随之停止");
+
+        var ordinaryDef = new DungeonDefinition(3, "dungeon/normal.dgn", 1, 95,
+            [new DungeonMaze(0, 3, 1, "BBFFEE", [start.Position], [boss.Position], [start, middle, boss], [])
+            { WarpMaps = [new(new(-1, -1), boss.Position)] }], []);
+        SinglePlayerDungeonRun? ordRun = null;
+        That(DungeonEntryPlan.TryCreate(ordinaryDef, character, 3, 0, 0, out var ordAdmitted, out _) &&
+            SinglePlayerDungeonRun.TryCreate(ordAdmitted!, 7, 700, route, authority, out ordRun, out _),
+            "普通副本夹具装配成功");
+        ordRun!.CompleteLoading(ordRun.Snapshot.Identity, Guid.NewGuid());
+        That(!ordRun.CanMoveByLostLandCapsule(ordRun.Snapshot.Identity, boss.Position) &&
+            ordRun.MoveByLostLandCapsule(ordRun.Snapshot.Identity, Guid.NewGuid(), boss.Position).Outcome == DungeonRunOutcome.Rejected,
+            "非遗忘之地实例即使存在(-1,-1)声明也不得使用胶囊跳转");
     }
 
     static void VerifyLostLandWarpActions()
@@ -194,6 +301,65 @@ internal static partial class SinglePlayerDungeonRunTests
         }
         foreach (var invalid in new[] { rescue[..^1],rescue.Concat(rescue).ToArray(),rescue.Append(new PvfToken(0,1)).ToArray() })
             That(DungeonLostLandRescue.Move(invalid,Resolve) is null,"救援动作链不完整或附加未知条件仍拒绝");
+
+        PvfToken[] labDoor = [Tag("MOTION"),Tag("BASE ANI"),Text("../animation/GateAll_02.ani"),Tag("/MOTION"),
+            Tag("TRIGGER"),Tag("WHICH"),Tag("PLAYER"),Tag("CHECKUP"),Tag("IS IN AREA"),Tag("POS"),new(0,0),new(0,0),new(0,0),
+            Tag("RANGE"),new(0,40),new(0,40),new(0,0),Tag("COORDINATE"),Text("RELATIVE"),Tag("/IS IN AREA"),Tag("/CHECKUP"),
+            Tag("DO BEHAVIOR"),Tag("ME"),new(0,0),Tag("/TRIGGER"),
+            Tag("BEHAVIOR"),Tag("MOVE MAP"),new(0,1),new(0,2),new(0,1276),new(0,243),new(0,0),Tag("/MOVE MAP"),Tag("/BEHAVIOR"),
+            Tag("TRIGGER"),Tag("CHECK TIME"),new(0,500),Tag("DUNGEON SYMBOL COMPARE"),Text("lab_door_close"),Tag("="),new(0,0),
+            Tag("DO BEHAVIOR"),Tag("ME"),new(0,1),Tag("/TRIGGER"),
+            Tag("BEHAVIOR"),Tag("TRIGGER"),new(0,0),Tag("ON"),Tag("/BEHAVIOR"),
+            Tag("TRIGGER"),Tag("CHECK TIME"),new(0,500),Tag("DUNGEON SYMBOL COMPARE"),Text("lab_door_close"),Tag("="),new(0,1),
+            Tag("DO BEHAVIOR"),Tag("ME"),new(0,2),Tag("/TRIGGER"),
+            Tag("BEHAVIOR"),Tag("TRIGGER"),new(0,0),Tag("OFF"),Tag("/BEHAVIOR")];
+        That(DungeonLostLandLabGate.LabDoorMove(labDoor,Resolve) == (new DungeonPoint(1,2),1276,243) &&
+            DungeonLostLandWarpRules.UnconditionalMove(labDoor,Resolve) is null,
+            "消失的村庄密码门(66 token)保留lab_door_close开关，不能冒充34 token无条件传送");
+        foreach (int at in new[] { 6,14,18,23,27,28,29,30,31,36,38,39,40,43,47,48,52,54,55,56,59,63,64 })
+        {
+            var invalid = labDoor.ToArray();
+            invalid[at] = at switch
+            {
+                6 => Tag("MONSTER"), 18 => Text("ABSOLUTE"), 38 or 54 => Text("other_door"),
+                39 or 55 => Tag("!="), 48 => Tag("OFF"), 64 => Tag("ON"),
+                27 or 29 => new(0,-1), 28 => new(0,256), 30 => new(0,65536),
+                _ => new(0, labDoor[at].Value + 1)
+            };
+            That(DungeonLostLandLabGate.LabDoorMove(invalid,Resolve) is null, "密码门ACT任意关键token或目标边界变化均拒绝");
+        }
+        foreach (var invalid in new[] { labDoor[..^1], labDoor.Concat(labDoor).ToArray(), labDoor.Append(new PvfToken(0,1)).ToArray() })
+            That(DungeonLostLandLabGate.LabDoorMove(invalid,Resolve) is null, "密码门ACT截断、重复或附加未知token仍拒绝");
+
+        PvfToken[] labSecret = [Tag("MOTION"),Tag("BASE ANI"),Text("../animation/GateAll_02.ani"),
+            Tag("SUB ANI"),Text("../Animation/arrow.ani"),new(0,0),new(0,1),Tag("/SUB ANI"),Tag("/MOTION"),
+            Tag("TRIGGER"),Tag("WHICH"),Tag("PLAYER"),Tag("CHECKUP"),Tag("IS IN AREA"),Tag("POS"),new(0,0),new(0,0),new(0,0),
+            Tag("RANGE"),new(0,40),new(0,40),new(0,0),Tag("COORDINATE"),Text("RELATIVE"),Tag("/IS IN AREA"),Tag("/CHECKUP"),
+            Tag("DO BEHAVIOR"),Tag("ME"),new(0,0),Tag("/TRIGGER"),
+            Tag("BEHAVIOR"),Tag("MOVE MAP"),new(0,0),new(0,2),new(0,416),new(0,276),new(0,0),Tag("/MOVE MAP"),Tag("/BEHAVIOR"),
+            Tag("TRIGGER"),Tag("CHECK TIME"),new(0,100),Tag("WHICH"),Tag("MONSTER"),Tag("CHECKUP"),Tag("IS INDEX"),new(0,69660),Tag("/IS INDEX"),
+            Tag("CHECKED NO"),Tag(">"),new(0,0),Tag("/CHECKUP"),Tag("DO BEHAVIOR"),Tag("ME"),new(0,1),Tag("/TRIGGER"),
+            Tag("BEHAVIOR"),Tag("SET VISIBLITY"),new(0,0),Tag("TRIGGER"),new(0,0),Tag("OFF"),Tag("/BEHAVIOR"),
+            Tag("TRIGGER"),Tag("CHECK TIME"),new(0,100),Tag("WHICH"),Tag("MONSTER"),Tag("CHECKUP"),Tag("IS INDEX"),new(0,69660),Tag("/IS INDEX"),
+            Tag("CHECKED NO"),Tag("="),new(0,0),Tag("/CHECKUP"),Tag("DO BEHAVIOR"),Tag("ME"),new(0,2),Tag("/TRIGGER"),
+            Tag("BEHAVIOR"),Tag("SET VISIBLITY"),new(0,1),Tag("TRIGGER"),new(0,0),Tag("ON"),Tag("/BEHAVIOR")];
+        That(DungeonLostLandLabGate.LabSecretMove(labSecret,Resolve) == (new DungeonPoint(0,2),416,276,69660) &&
+            DungeonLostLandWarpRules.UnconditionalMove(labSecret,Resolve) is null,
+            "Boss密室门(87 token)保留[set visiblity]与69660死亡条件，不能当作无条件传送");
+        foreach (int at in new[] { 5,6,19,32,33,34,35,36,43,46,49,57,58,60,61,70,73,81,82,84,85 })
+        {
+            var invalid = labSecret.ToArray();
+            invalid[at] = at switch
+            {
+                43 => Tag("PLAYER"), 49 => Tag("="), 73 => Tag(">"),
+                57 or 81 => Tag("SET VISIBILITY"), 61 => Tag("ON"), 85 => Tag("OFF"),
+                32 or 34 => new(0,-1), 33 => new(0,256), 35 => new(0,65536),
+                _ => new(0, labSecret[at].Value + 1)
+            };
+            That(DungeonLostLandLabGate.LabSecretMove(invalid,Resolve) is null, "Boss密室门ACT任一关键token、第二怪物ID或目标边界变化均拒绝");
+        }
+        foreach (var invalid in new[] { labSecret[..^1], labSecret.Concat(labSecret).ToArray(), labSecret.Append(new PvfToken(0,1)).ToArray() })
+            That(DungeonLostLandLabGate.LabSecretMove(invalid,Resolve) is null, "Boss密室门ACT截断、重复或附加未知token仍拒绝");
     }
 }
 

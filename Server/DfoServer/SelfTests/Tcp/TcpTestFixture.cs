@@ -20,6 +20,7 @@ internal sealed class TcpTestFixture : IAsyncDisposable
     public string Database => Path.Combine(Options.DataDirectory, "game.db");
     public ServerOptions Options { get; private set; }
     public DateTimeOffset UtcNow => (clock ?? TimeProvider.System).GetUtcNow();
+    internal DfoServer.GameWorld.Dungeons.DazzlementTowerCatalog? DazzlementTowerCatalog => resources?.Dungeons.DazzlementTower;
 
     readonly Dictionary<byte, ushort[]> skillGuideIds = new();
     internal IReadOnlyList<ushort> SkillGuideIds(byte job)
@@ -194,7 +195,14 @@ internal sealed class TcpTestFixture : IAsyncDisposable
             LogDirectory = Path.Combine(Root, "Logs"),
             SessionTtlSeconds = 300
         };
-        if (resources is not null && !Directory.Exists(Options.DataDirectory)) InitializeNewSharedDefaults();
+        if (resources is not null)
+        {
+            if (!Directory.Exists(Options.DataDirectory)) InitializeNewSharedDefaults();
+            // 夹具默认显式关闭网吧身份，保留既有虚弱、Actor与副本断言；网吧专项自行写文件或用GM开启。
+            Directory.CreateDirectory(Options.DataDirectory);
+            string pcRoomFile = Path.Combine(Options.DataDirectory, "pc-room.json");
+            if (!File.Exists(pcRoomFile)) File.WriteAllText(pcRoomFile, "{\"enabled\":false}");
+        }
     }
 
     // 仅全新共享资源夹具在调用方seed前完成真实发行升级；已有Data及CLI冷启动保持原路径。
@@ -361,6 +369,12 @@ internal sealed class TcpTestFixture : IAsyncDisposable
         if (File.Exists(ready))
             throw new InvalidOperationException("Fresh phase required");
         Directory.CreateDirectory(Options.DataDirectory);
+        if (resources is null)
+        {
+            // 非共享资源夹具延迟到真实起服时再写 pc-room.json，避免纯CLI/错误参数用例提前创建 Data 目录。
+            string pcRoomFile = Path.Combine(Options.DataDirectory, "pc-room.json");
+            if (!File.Exists(pcRoomFile)) File.WriteAllText(pcRoomFile, "{\"enabled\":false}");
+        }
         // 业务夹具显式关闭无关活动；gm-events使用无配置实例验证线上默认值，重启保留各用例的既有开关。
         if (!useDefaultActivities)
         {
@@ -393,7 +407,8 @@ internal sealed class TcpTestFixture : IAsyncDisposable
                 using var log = new ServerLog(options.LogDirectory);
                 // 与正式启动装配相同的成长及冒险团目录，不能把TCP中的账号经验默默禁用。
                 var repository=new CharacterRepository(Database,quests,resources.Adventure,resources.Growth,
-                    guildDungeonMileage: resources.ItemResources.GuildContents.DungeonMileage, promotions: CurrentPromotions, promotionClock: clock, rewardItems: resources.ItemResources.Items);
+                    guildDungeonMileage: resources.ItemResources.GuildContents.DungeonMileage, promotions: CurrentPromotions,
+                    promotionClock: clock, rewardItems: resources.ItemResources.Items, epicCollection: resources.ItemResources.EpicCollection);
                 // 旧测试允许先种角色再由原生登录自动注册；正式账本要求账号先存在。
                 // 只补孤立的合成角色账号，不覆盖已有密码、禁用状态或 revision。
                 var authentication = new AuthenticationService(new AuthenticationRepository(Database));

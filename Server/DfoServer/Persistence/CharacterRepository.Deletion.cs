@@ -27,6 +27,7 @@ internal sealed partial class CharacterRepository
         "character_boss_selection_buff",
         "character_privilege_service",
         "character_tutorial_receipts", "character_tutorial_state",
+        "character_dazzlement_tower_clears", "character_dazzlement_tower_progress",
         "character_grief_tower_clears", "character_grief_tower_entries", "character_grief_tower",
         "character_fiendwar_counter_stream", "character_fiendwar_title_facts", "character_title_book_slots", "character_title_progress", "character_title_sections",
         "character_dungeon_reward_extra", "character_dungeon_tournament_rewards", "character_dungeon_card_options", "character_dungeon_card_rewards",
@@ -37,7 +38,7 @@ internal sealed partial class CharacterRepository
         "character_operation_hope_reward_receipts",
         "character_fiendwar_recovery", "character_raid_reward_receipts", "character_raid_runs",
         "character_quest_completion_receipts", "character_quest_clear_receipts", "character_quest_daily_clear", "character_quest_drop_receipts",
-        "character_dungeon_settlement_receipts", "character_dungeon_scene_clear_receipts",
+        "character_dungeon_settlement_receipts", "character_dungeon_best_clear_times", "character_dungeon_scene_clear_receipts",
         "character_dungeon_growth_receipts", "character_adventure_credits",
         "character_dungeon_fatigue_receipts", "character_gold_card_uses",
         "character_quest_skip_receipts", "character_quest_lifecycle_receipts",
@@ -66,7 +67,9 @@ internal sealed partial class CharacterRepository
             SELECT c.id,c.slot,c.name,c.revision,EXISTS(SELECT 1 FROM account_adventure_expedition_members m WHERE m.account=$account AND m.character_id=c.id),
               (EXISTS(SELECT 1 FROM marriage_active_members m WHERE m.character_id=c.id) OR
                EXISTS(SELECT 1 FROM marriage_records r,json_each(r.aggregate_json,'$.Wedding.Gifts') gift
-                 WHERE json_extract(gift.value,'$.CharacterId')=c.id AND json_extract(gift.value,'$.Settled')=0))
+                 WHERE json_extract(gift.value,'$.CharacterId')=c.id AND json_extract(gift.value,'$.Settled')=0)),
+              (EXISTS(SELECT 1 FROM guild_cargo_slots s JOIN guilds g ON g.guild_id=s.guild_id WHERE g.master_character_id=c.id) OR
+               EXISTS(SELECT 1 FROM guild_members m JOIN guilds g ON g.guild_id=m.guild_id WHERE g.master_character_id=c.id AND m.character_id<>c.id))
             FROM characters c WHERE c.account=$account AND c.slot=$slot
             """;
         command.Parameters.AddWithValue("$account", account);
@@ -74,7 +77,7 @@ internal sealed partial class CharacterRepository
         using var reader = command.ExecuteReader();
         if (!reader.Read()) throw new InvalidDataException("Deletion slot absent");
         return new(checked((ushort)reader.GetInt32(0)), checked((ushort)reader.GetInt32(1)), reader.GetString(2), reader.GetInt64(3))
-            { AdventureBusy = reader.GetBoolean(4), MarriageBusy = reader.GetBoolean(5) };
+            { AdventureBusy = reader.GetBoolean(4), MarriageBusy = reader.GetBoolean(5), GuildMasterBusy = reader.GetBoolean(6) };
     }
 
     public CharacterDeletion Delete(AccountOwners.Lease owner, CharacterDeletion expected) => owner.Execute(() =>
@@ -104,6 +107,12 @@ internal sealed partial class CharacterRepository
             """;
         if (command.ExecuteScalar() is not null)
             throw new InvalidDataException("公会仓库仍有物品，不能删除会长角色");
+        command.CommandText = """
+            SELECT 1 FROM guild_members m JOIN guilds g ON g.guild_id=m.guild_id
+            WHERE g.master_character_id=$id AND m.character_id<>$id LIMIT 1
+            """;
+        if (command.ExecuteScalar() is not null)
+            throw new InvalidDataException("公会仍有其他成员，不能删除会长角色");
         // 会长角色被删除时公会不能留下悬空的 master_character_id：连同该公会全部成员行一起解散。
         // 接任/转让由公会成员玩法（阶段 3）接管后再替换本策略；在此之前解散是唯一不产生悬空状态的选择。
         command.CommandText = "DELETE FROM guild_members WHERE guild_id IN (SELECT guild_id FROM guilds WHERE master_character_id=$id)";

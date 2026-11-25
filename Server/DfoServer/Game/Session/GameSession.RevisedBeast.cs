@@ -137,13 +137,23 @@ internal sealed partial class GameSession
         formalDungeon?.RevisedBeastSettlement == receipt && SelectionEpoch == receipt.Scene.SelectionEpoch &&
         ReferenceEquals(Selected,receipt.Commit.Character) && formalDungeon.Run.Snapshot.Identity == receipt.Terminal.Identity);
 
-    public FormalDungeonReceipt? FinishRevisedBeastDeathTimeout(DungeonDeathReturnReceipt scheduled) => owner.Execute(()=>
+    FormalDungeon? RevisedBeastDeathAtDeadline(DungeonDeathReturnReceipt scheduled)
     {
         if (!Ready || Selected?.Id != scheduled.CharacterId || owner.Generation != scheduled.Generation ||
             SelectionEpoch != scheduled.SelectionEpoch || formalDungeon is not { CharacterDead:true,Entry.IsRevisedBeast:true } dungeon ||
             dungeon.DeathSerial != scheduled.DeathSerial || dungeon.Run.Snapshot.Identity.InstanceId != scheduled.InstanceId ||
             dungeon.RevisedBeastDeathDue is not { } due ||
             (timeProvider ?? TimeProvider.System).GetUtcNow().ToUnixTimeMilliseconds() < due ||
+            !dungeon.Run.CanFinishRevisedBeastOnDeathTimeout) return null;
+        return dungeon;
+    }
+
+    public bool CanFinishRevisedBeastDeathTimeout(DungeonDeathReturnReceipt scheduled) =>
+        owner.Execute(() => RevisedBeastDeathAtDeadline(scheduled) is not null);
+
+    public FormalDungeonReceipt? FinishRevisedBeastDeathTimeout(DungeonDeathReturnReceipt scheduled) => owner.Execute(()=>
+    {
+        if (RevisedBeastDeathAtDeadline(scheduled) is not { } dungeon ||
             !dungeon.Run.FinishRevisedBeastOnDeathTimeout()) return null;
         FreezeRevisedBeastElapsed(dungeon);
         SetState(SessionPhase.Settlement);

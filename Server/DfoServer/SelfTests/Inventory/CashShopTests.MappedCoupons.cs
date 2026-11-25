@@ -17,7 +17,27 @@ namespace DfoServer.Testing.Inventory;
 
 internal static partial class CashShopTests
 {
-    internal static void VerifyMappedCoupons(TownCatalog towns, ItemResources resources)
+    // 当前资源已下架整组神选礼包时，先核对保留映射且14项全部下架，再用合成销售目录验证同一购买与回滚合同；物品仍取本轮PVF。
+    internal static void VerifyMappedCouponsResources(TownCatalog towns, ItemResources resources)
+    {
+        if (resources.CashShop.Product(108628) is not null)
+        {
+            VerifyMappedCoupons(towns, resources);
+            return;
+        }
+        var mappings = resources.CashShop.CouponMappings[54];
+        That(mappings.Count == 14 && Enumerable.Range(0, 14).All(index =>
+                mappings[105276 + index] == 108628 + index && resources.CashShop.Product(108628 + index) is null),
+            "下架分支仅适用于明确保留映射但全部14商品下架的资源");
+        VerifyMappedCoupons(towns, resources, RetiredMappedCouponShop(mappings));
+    }
+
+    internal static CashShopCatalog RetiredMappedCouponShop(IReadOnlyDictionary<int, int> mappings) => CashShopCatalog.Parse(
+        "[package]\n" + string.Join('\n', Enumerable.Range(0, 14)
+            .Select(index => $"{108628 + index} {490701918 - index} 1 0 19900 0 0 0 0 0 0")) + "\n[/package]",
+        couponText: "[coupon]\n" + string.Join('\n', mappings.Select(pair => $"54 {pair.Key} {pair.Value}")) + "\n[/coupon]");
+
+    internal static void VerifyMappedCoupons(TownCatalog towns, ItemResources resources, CashShopCatalog? fixtureShop = null)
     {
         int checks = Count;
         var now = DateTimeOffset.UtcNow;
@@ -30,7 +50,7 @@ internal static partial class CashShopTests
             Job = 0, Level = 95,
             Inventory = new([source]) { AccountWallet = AccountWallet.Empty.Set(CurrencyKind.Cera, 100_000) }
         };
-        var service = new InventoryCashShopService(resources.Items, resources.CashShop, resources.GoldLimits,
+        var service = new InventoryCashShopService(resources.Items, fixtureShop ?? resources.CashShop, resources.GoldLimits,
             resources.EpicPieces, resources.Cargo, contracts: resources.Contracts);
         // 首个失败必须是合法券购买被拒绝，不能用新增API导致的编译失败冒充RED。
         var first = service.Buy(role, CouponRequest(108628), out var receipt, now);

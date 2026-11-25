@@ -47,7 +47,7 @@ internal static partial class LukeRaidRunTcpTests
         }
     }
 
-    static void ProductionLiveHp(TcpPeer[] peers, TcpPeer[] members, TcpPeer reporter,
+    static void ProductionLiveHp(TcpPeer[] peers, TcpPeer[] members, TcpPeer reporter, ushort activeSquad,
         System.Collections.Immutable.ImmutableArray<LukeMonsterMonitor> monitors)
     {
         foreach (var peer in peers) Drain(peer, true);
@@ -71,7 +71,7 @@ internal static partial class LukeRaidRunTcpTests
             }));
             byte[] expected = Build(writer =>
             {
-                writer.Write((byte)1); writer.Write((ushort)1); writer.Write((byte)members.Length);
+                writer.Write((byte)1); writer.Write(activeSquad); writer.Write((byte)members.Length);
                 foreach (var member in members) writer.Write(member.Id);
                 writer.Write(0u); writer.Write(0x12345678u); writer.Write((byte)values.Length);
                 foreach (uint value in values) writer.Write(value);
@@ -87,7 +87,7 @@ internal static partial class LukeRaidRunTcpTests
         }
     }
 
-    static void ProductionMonitorRoomHp(TcpPeer[] peers, TcpPeer[] members, TcpPeer reporter,
+    static void ProductionMonitorRoomHp(TcpPeer[] peers, TcpPeer[] members, TcpPeer reporter, ushort activeSquad,
         System.Collections.Immutable.ImmutableArray<LukeMonsterMonitor> monitors, HashSet<int> killed)
     {
         foreach (var peer in peers) Drain(peer, true);
@@ -101,7 +101,7 @@ internal static partial class LukeRaidRunTcpTests
             }));
             var expected = Build(writer =>
             {
-                writer.Write((byte)1); writer.Write((ushort)1); writer.Write((byte)members.Length);
+                writer.Write((byte)1); writer.Write(activeSquad); writer.Write((byte)members.Length);
                 foreach (var peer in members) writer.Write(peer.Id);
                 writer.Write(0u); writer.Write(report.Context); writer.Write((byte)monitors.Length);
                 foreach (var target in monitors) writer.Write(!target.Passive && killed.Contains(target.Template) ? 0u : report.Value);

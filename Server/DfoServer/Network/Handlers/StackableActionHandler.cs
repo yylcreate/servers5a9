@@ -87,6 +87,8 @@ internal sealed partial class StackableActionHandler(QuestCatalog quests,ItemCat
             return await UseMileageAsync(context, request);
         if (request.Action == ActionConsumableDefinition.RidingAction)
             return await UseRidingAsync(context, request);
+        if (request.Action == ActionConsumableDefinition.MoveMapAction)
+            return await UseMoveMapAsync(context, request);
         if (request.Action == 149)
             return cargo is not null ? await cargo.UseAccountUpgradeToolAsync(context, request) : CommandResult.Unhandled;
         if (request.Action == 151)
@@ -247,6 +249,59 @@ internal sealed partial class StackableActionHandler(QuestCatalog quests,ItemCat
         // 028C0AE0->028BEC5E在ACK515成功后挂接CAppendageRiding并由028C0C02扣一件源；不再重复下发源槽NOTI14。
         if (result.Accepted && inventoryProjection is not null)
             await inventoryProjection.RefreshAsync(context, result, new HashSet<InventorySlot> { source }, refreshEquipment: false);
+        return CommandResult.Handled;
+    }
+
+    async Task<CommandResult> UseMoveMapAsync(GameConnectionContext context, StackableActionUseRequest request)
+    {
+        var before = context.Owner.Execute(() => (context.Session.Selected, context.Session.SelectionEpoch, context.Session.Phase));
+        bool valid = request.List == (byte)InventoryListType.Main && request.Slot <= short.MaxValue &&
+            request.Reserved == 0 && request.FirstArgument <= byte.MaxValue && request.SecondArgument <= byte.MaxValue &&
+            inventoryProjection is not null && context.Activity?.BlocksTownActions != true;
+        var source = new InventorySlot(InventoryListType.Main, unchecked((short)request.Slot));
+        Game.Session.LostLandMoveMapResult result;
+        try
+        {
+            result = !valid
+                ? new(InventoryResult.Reject(19), null)
+                : context.Session.UseLostLandMoveMapConsumable(source, (byte)request.FirstArgument, (byte)request.SecondArgument, items);
+        }
+        catch (Exception error) when (error is DbException or InvalidDataException or KeyNotFoundException)
+        {
+            log.Write("lost_land_move_map_commit_failed", new { Connection = context.Id, request.Slot, Error = error.Message });
+            result = new(InventoryResult.Reject(19), null);
+        }
+        bool Guard() => result.Move is { } move ? context.Session.CanPublishFormalDungeon(move)
+            : result.Inventory.Receipt is { } receipt ? context.Session.CanPublishInventory(receipt)
+            : context.Owner.Execute(() => ReferenceEquals(context.Session.Selected, before.Selected) &&
+                context.Session.SelectionEpoch == before.SelectionEpoch && context.Session.Phase == before.Phase);
+        log.Write("lost_land_move_map_use", new
+        {
+            Connection = context.Id,
+            request.Slot,
+            SourceX = request.FirstArgument,
+            SourceY = request.SecondArgument,
+            result.Inventory.Accepted,
+            result.Inventory.Error,
+            Target = result.Move?.Snapshot.CurrentMap.Position,
+            MapId = result.Move?.Snapshot.CurrentMap.Id,
+            Payload = result.Move?.Snapshot.MapPayload,
+            Revision = result.Inventory.Receipt?.Character.Revision
+        });
+        await context.Reply(CmdPacketType.USE_STACKABLE_ACTION,
+            result.Inventory.Accepted ? StackableActionPackets.Used(request) : StackableActionPackets.Rejected(request),
+            result.Inventory.Accepted ? "lost_land_move_map_used" : "lost_land_move_map_rejected", Guard);
+        if (result.Inventory.Accepted)
+        {
+            // 028C0AE0->028BE970->028BEE1F在ACK515成功后于028C0C02自行扣1件源胶囊并启动冷却；不再重复下发源槽NOTI14。
+            await inventoryProjection!.RefreshAsync(context, result.Inventory, new HashSet<InventorySlot> { source }, refreshEquipment: false);
+            if (result.Move is { } moved)
+            {
+                await MonsterAiProjection.SendAsync(context, moved, "formal_monster_ai", Guard);
+                await context.Notify(NotiPacketType.START_MAP, DungeonPackets.StartMap(moved.Entry, moved.Monsters, moved.MapSeed,
+                    moved.Snapshot.MapOperation, moved.Snapshot.MapPayload, moved.PassiveItems), "formal_lost_land_capsule_map", Guard);
+            }
+        }
         return CommandResult.Handled;
     }
 

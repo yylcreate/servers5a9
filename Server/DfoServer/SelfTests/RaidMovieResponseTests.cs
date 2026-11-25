@@ -82,6 +82,18 @@ internal static class RaidMovieResponseTests
                 written.Count(row => row.Kind == 0 && row.Opcode == stateOpcode && row.Body[0] == 3) == 1,
                 $"{battle.Kind}/{queued}：实际24后唯一601与团本原生状态依次写出，后续重放不重建电影");
 
+            if (battle.Kind == RaidKind.Fiendwar)
+            {
+                var movie = battle.CaptureMovie(actor)!.Value;
+                That(RaidCombatProjection.Movie(context, actor, battle, movie.View, Guid.Empty, true, out var rejected) &&
+                    rejected is null && Snapshot().Length == written.Length,
+                    "失效电影事件仍由处理器接管，但不能报告已接受、改变电影事实或伪造ACK");
+                That(RaidCombatProjection.Movie(context, actor, battle, movie.View, movie.Event, false, out var accepted) &&
+                    accepted is { Changed: false, Acknowledged: true },
+                    "有效跳过确认的接受、事实变化与ACK入队分别记录");
+                await sender.DrainAsync();
+            }
+
             (byte Kind, ushort Opcode, byte[] Body)[] Snapshot() { lock (gate) return frames.ToArray(); }
         }
     }

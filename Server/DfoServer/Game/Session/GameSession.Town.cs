@@ -100,9 +100,13 @@ internal sealed partial class GameSession
                 plan.Position.Area != (preparing.Guide ? 33 : 2))
             { TravelReason = "fiendwar-raid-or-battle-required"; return null; }
         }
-        using var movement = fiendwar is not null && plan.Position is { Town: 57 } target
+        bool fiendwarExit = fiendwar is { FiendwarFinalExitCommitted: false } &&
+            CanChangeTownParty && formalDungeon is null && PartyDungeon is null && CurrentDungeonSelection is null &&
+            Selected is { Position.Town: 57 } departing && departing.Position.Area == fiendwar.Battle.FiendwarBaseArea &&
+            plan.Position is { Town: 57, Area: 1 } && fiendwar.Battle.CanExitFiendwarWaiting(fiendwar.Actor);
+        using var movement = fiendwar is not null && !fiendwarExit && plan.Position is { Town: 57 } target
             ? fiendwar.Battle.ReserveFiendwarMovement(fiendwar.Actor, target.Area, allowEncounter: false) : null;
-        if (fiendwar is not null && movement is null)
+        if (fiendwar is not null && !fiendwarExit && movement is null)
         { TravelReason = "fiendwar-area-unavailable"; return null; }
         var prey = raidCombat is { Actor.IsCurrent: true, Battle.Kind: Game.Raids.RaidKind.Prey, Battle.PreyGuide: false } preyBinding
             ? preyBinding : null;
@@ -117,6 +121,8 @@ internal sealed partial class GameSession
         var saved = SaveTownPosition(Selected!, plan.Position!, plan.Return, hallEntry);
         if (saved is null) { TravelReason = "guild-membership-required"; return null; }
         Selected = saved;
+        // 位置保存失败不消费出口；保留原奖励绑定供重复660，旧最终返场任务据此停止。
+        if (fiendwarExit) fiendwar!.FiendwarFinalExitCommitted = true;
         movement?.Install();
         // 保存成功后才替换来源；失败重试保留原票据，不提前消耗也不制造成功入场。
         npcTownVisit = plan.NpcVisit is { } visit ? (visit, SelectionEpoch) : null;

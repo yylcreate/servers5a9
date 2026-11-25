@@ -162,7 +162,7 @@ internal static partial class SessionPlanningTests
         TestCheck.That(ReferenceEquals(snapshot, failed.Session.Selected) && Equal(snapshot!, failed.Read()), "初始化SQL失败整笔回滚且不替换Selected");
     }
 
-    static void Deletion()
+    internal static void Deletion()
     {
         using var f = new Fixture();
         var original = f.Read();
@@ -810,6 +810,14 @@ internal static partial class SessionPlanningTests
                 INSERT INTO character_grief_tower VALUES({{id}},'planning',20261023,0,1,'1234567890abcdef1234567890abcdef',1);
                 INSERT INTO character_grief_tower_entries VALUES({{id}},'planning','1234567890abcdef1234567890abcdef',1,20261023,1,5115,0,1,1,1);
                 INSERT INTO character_grief_tower_clears VALUES({{id}},'planning','1234567890abcdef1234567890abcdef','1234567890abcdef1234567890abcdef',1,20261023,1,5115,'{}',NULL,1);
+                INSERT INTO character_dazzlement_tower_progress(
+                  character_id,account,week,cleared_floors,basic_reward_count,basic_reward_claimed,slots_json,stash_json)
+                  VALUES({{id}},'planning',20261022,3,1,0,'[]','[]');
+                INSERT INTO character_dazzlement_tower_clears(
+                  character_id,instance_id,account,event_id,task_attempt,week,game_day,floor,dungeon_id,
+                  basic_reward_count,unlocked_slot,drops_json)
+                  VALUES({{id}},'abcdef1234567890abcdef1234567893','planning','1234567890abcdef1234567890abcdef',1,
+                    20261022,20261022,1,7601,1,1,'[]');
                 INSERT INTO character_dungeon_fatigue_receipts VALUES({{id}},'planning','1234567890abcdef1234567890abcdef',1,1,1,1,'test',0,1,'{}','{}');
                 INSERT INTO character_gold_card_uses VALUES({{id}},'planning',20261011,2);
                 INSERT INTO character_quest_daily_clear VALUES({{id}},'planning',13200,20261011,'1234567890abcdef1234567890abcdef',1);
@@ -931,6 +939,7 @@ internal static partial class SessionPlanningTests
                 INSERT INTO character_server_item_usage VALUES({{id}},'{}');
                 INSERT INTO character_prey_normal_progress VALUES({{id}},'planning',20261031,3,4);
                 INSERT INTO character_anton_normal_progress VALUES({{id}},'planning',20261031,3,4);
+                INSERT INTO character_dungeon_best_clear_times VALUES({{id}},'planning',3,0,12345,'abcdef1234567890abcdef1234567890',0);
                 INSERT INTO character_strongway2019_statistics VALUES('planning',{{id}},'abcdef1234567890abcdef1234567890',1,1,5359,0,1000,'{}');
                 INSERT INTO account_strongway2019_rewards VALUES('planning','abcdef1234567890abcdef1234567890',{{id}},1,1,5359,0,20261102,20261028,1,'{}','{}',1);
                 INSERT INTO character_strongway2019_completions(account,instance_id,character_id,task_attempt,run_epoch,

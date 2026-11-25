@@ -214,10 +214,17 @@ internal static partial class CashShopTests
             opened.Plan!.After.Items is [{ Core.ItemId: 2683028, Core.Count: 1 }] && role.Inventory.Items.Single() == source,
             "背包同类纯选择礼包按518原子消费源并交付子礼盒: " +
                 string.Join(",", opened.Plan!.After.Items.Select(item => item.Core.ItemId + "x" + item.Core.Count)));
-        That(!opener.OpenCeraPackage(role, new(65, []), out _, now).Accepted &&
-            !opener.OpenCeraPackage(role, new(65, [new(1106, 0)]), out _, now).Accepted &&
+        var implicitOpened = opener.OpenCeraPackage(role, new(65, []), out var implicitReceipt, now);
+        That(resources.Boosters.Get(product.ItemId).PackageSelections is [{ Rewards.Length: 1 }] &&
+            implicitOpened.Accepted && implicitReceipt!.Rewards is [{ ItemId: 2683028, Count: 1 }] &&
+            implicitOpened.Plan!.After.Items is [{ Core.ItemId: 2683028, Core.Count: 1 }] &&
+            implicitOpened.Plan.OverflowItems.IsEmpty &&
+            implicitOpened.Plan.After.AccountWallet == role.Inventory.AccountWallet &&
+            role.Inventory.Items.Single() == source,
+            "单候选外盒沿原生空选择请求只交付唯一子盒，不代选子盒职业或属性");
+        That(!opener.OpenCeraPackage(role, new(65, [new(1106, 0)]), out _, now).Accepted &&
             !opener.OpenCeraPackage(role, new(65, [new(2683028, 0), new(1106, 0)]), out _, now).Accepted &&
             !opener.Open(role, new(65, 1), out _, now).Accepted,
-            "纯选择礼包缺选、错选和普通开箱入口均不能消耗源");
+            "纯选择礼包错选、额外奖励和普通开箱入口均不能消耗源");
     }
 }

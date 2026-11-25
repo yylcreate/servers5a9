@@ -11,6 +11,7 @@ internal static class GuildTeleportTcpTests
 {
     public static async Task RunAsync(ServerOptions source, string root, TcpTestResources resources)
     {
+        GuildTeleportTests.RunCore();
         int before = Count;
         await using var fixture = new TcpTestFixture(source, Path.Combine(root, "guild-teleport"), resources: resources);
         var repository = new CharacterRepository(fixture.Database); var owners = new AccountOwners();
@@ -24,7 +25,7 @@ internal static class GuildTeleportTcpTests
                 var coin = resources.ItemResources.Items.Get(490011648);
                 inventory = inventory with { Items = inventory.Items.Add(new(0,
                     new(Game.Inventory.Models.InventoryListType.Main, ItemSlotBoundService.Range(coin.Kind, inventory).Start),
-                    new(coin.Id, coin.Kind, 10))) };
+                    new(coin.Id, coin.Kind, 15))) };
             }
             return repository.Create(owner, new(name, resources.Towns.Room, resources.Towns.InitialReturn)
             {
@@ -135,6 +136,26 @@ internal static class GuildTeleportTcpTests
                 SELECT COALESCE(sum(json_extract(item_core,'$.Value')),0) FROM character_inventory_items
                 WHERE character_id=$p0 AND json_extract(item_core,'$.ItemId')=490011648
                 """, master.Id)[0][0]);
+            ushort coinPartySeq = sequences[alpha];
+            Send(alpha, 434, Request(38, 0, 1327, 234, source: 5));
+            Bytes(Ack(Flush(alpha), 434).Body, [1], "source=5个人公会币组队传送确认开启窗口");
+            var coinInvite = Flush(beta).Single(packet => packet is { Kind: 0, Opcode: 377 });
+            That(coinInvite.Body.Length == 30 && coinInvite.Body[1] == 0 && coinInvite.Body[29] == 5,
+                "队友377收到source=5组队传送邀请");
+            Send(beta, 435, [1]);
+            var coinBeta = Flush(beta); var coinAlpha = Flush(alpha);
+            That(new[] { coinAlpha, coinBeta }.All(packets =>
+                packets.Any(packet => packet is { Kind: 0, Opcode: 377 } && packet.Body[1] == 1 && packet.Body[29] == 5) &&
+                packets.Any(packet => packet is { Kind: 0, Opcode: 24 })) &&
+                coinAlpha.Any(packet => packet is { Kind: 0, Opcode: 1681 }) &&
+                Coins() == 10 && Remaining() == 1 &&
+                fixture.Query("SELECT town,area,x,y FROM characters ORDER BY id") is
+                    [[38L, 0L, 1327L, 234L], [38L, 0L, 1327L, 234L]],
+                "source=5同意后扣除队长5枚公会贡献币、发布1681并全员传送，不消耗公共传送次数");
+            alpha.SendAtSequence(434, coinPartySeq, Request(38, 0, 1327, 234, source: 5));
+            Bytes(Ack(Flush(alpha), 434).Body, [1], "source=5同序号重放返回已提交确认");
+            That(Coins() == 10 && Remaining() == 1, "source=5重放不重复扣币");
+            Flush(beta);
             byte[] native = Convert.FromHexString("0000000000000026059E01950103");
             byte[] nativeNext = Convert.FromHexString("000000000000002605AA02580103");
             foreach (int field in new[] { 0, 6, 13 })
@@ -178,8 +199,10 @@ internal static class GuildTeleportTcpTests
             Send(beta, 237, native);
             Bytes(Ack(Flush(beta), 237).Body, [0, 0, 0], "非公会成员不能借零槽237免费传送");
             That(Coins() == 0 && Positions() == committed && Remaining() == 1 &&
-                fixture.Query("SELECT count(*) FROM guild_teleport_receipts") is [[4L]],
-                "两次个人地图传送只扣10币，失败和重放零资产影响且保护公共次数");
+                fixture.Query("SELECT count(*) FROM guild_teleport_receipts") is [[5L]],
+                "source=5组队及两次237个人地图传送只扣15币，失败和重放零资产影响且保护公共次数");
+            Send(alpha, 434, Request(38, 0, 1327, 234, source: 5));
+            Bytes(Ack(Flush(alpha), 434).Body, [0, 7, 0, 38, 0, 0, 0, 0, 0], "余额不足时source=5返回7拒绝而非19");
         }
         await fixture.StopAsync();
         That(fixture.Query("PRAGMA integrity_check") is [["ok"]] &&
@@ -187,9 +210,9 @@ internal static class GuildTeleportTcpTests
         Console.WriteLine($"PASS {Count - before} 公会单人及真实双连接确认传送TCP断言");
     }
 
-    static byte[] Request(byte town, byte area, ushort x, ushort y) => Build(writer =>
+    static byte[] Request(byte town, byte area, ushort x, ushort y, byte source = 0) => Build(writer =>
     {
-        writer.Write(town); writer.Write(area); writer.Write(x); writer.Write(y); writer.Write((byte)5); writer.Write((byte)0);
+        writer.Write(town); writer.Write(area); writer.Write(x); writer.Write(y); writer.Write((byte)5); writer.Write(source);
     });
     static bool Allowed(TcpPeer peer, WirePacket packet)
     {

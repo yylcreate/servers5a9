@@ -141,6 +141,38 @@ internal static class GuildContributionTests
                 Number("SELECT count(*) FROM guild_contribution_settlements WHERE guild_id=2") == 0 &&
                 repository.List(other).Single(character => character.Id == capped.Id).Inventory.Find(new(InventoryListType.Main, 121))!.Core.Count == 9900,
                 "持有上限不足保留整周待结算资格，不吞币、不超发也不调用发币规划");
+            var prefix = repository.Create(other, new("PrefixMem", room, room)
+            {
+                DungeonState = CharacterDungeonState.NewOrdinary,
+                Inventory = new([new(0, new(InventoryListType.Main, 121),
+                    new(GuildContributionRules.CoinItemId, ItemKind.Material, 9500))])
+            });
+            Sql($"""
+                INSERT INTO guilds(guild_id,name,address,master_character_id,created_at_unix)
+                VALUES(3,'前缀公会','contrib-prefix',{prefix.Id},1000);
+                INSERT INTO guild_members(guild_id,character_id,grade,joined_at_unix) VALUES(3,{prefix.Id},1,1000)
+                """);
+            var prefixActor = Identity(other, prefix);
+            long week1 = GuildContributionRules.WeekStart(boundary) - 2 * 7 * 86400 + 3600;
+            long week2 = week1 + 7 * 86400;
+            repository.ObserveGuildContribution(prefixActor, GuildContributionSource.Login, week1);
+            repository.ObserveGuildContribution(prefixActor, GuildContributionSource.Login, week2);
+            var prefixPaid = repository.SettleGuildContribution(prefixActor, prefix, boundary,
+                (character, amount) => new(character.Inventory, character.Inventory with
+                {
+                    Items = character.Inventory.Items.Replace(
+                        character.Inventory.Find(new(InventoryListType.Main, 121))!,
+                        character.Inventory.Find(new(InventoryListType.Main, 121))! with
+                        {
+                            Core = new(GuildContributionRules.CoinItemId, ItemKind.Material, 9500 + amount)
+                        })
+                }, "guild_weekly_coins", new(character)));
+            That(prefixPaid is { Success: true, Coins: 300, Character: not null } &&
+                prefixPaid.Character.Inventory.Find(new(InventoryListType.Main, 121))!.Core.Count == 9800 &&
+                Number($"SELECT count(*) FROM guild_contribution_settlements WHERE guild_id=3 AND week_start_unix={GuildContributionRules.WeekStart(week1)}") == 1 &&
+                Number($"SELECT count(*) FROM guild_contribution_settlements WHERE guild_id=3 AND week_start_unix={GuildContributionRules.WeekStart(week2)}") == 0 &&
+                repository.SettleGuildContribution(prefixActor, prefixPaid.Character, boundary, (_, _) => throw new InvalidOperationException()).Error == 22,
+                "多周待结算超上限时先从最旧周起结算能完整放下的前缀，其余周保留待后续领取");
             foreach (var (starting, offset) in new[] { (100, 1), (int.MaxValue - 100, 2), (int.MaxValue - 1, 3), (int.MaxValue, 4) })
             {
                 Sql($"UPDATE guild_members SET contribution={starting} WHERE character_id={capped.Id}");

@@ -1,6 +1,7 @@
 using DfoServer.Game.Characters;
 using DfoServer.Game.Inventory.Models;
 using DfoServer.Game.Currency;
+using DfoServer.Game.Skills;
 using System.Collections.Immutable;
 
 namespace DfoServer.Game.Dungeons;
@@ -10,6 +11,7 @@ internal sealed record FormalDungeonReceipt(Character Character, long Generation
 {
     // 房间加载前的身份在本次访问内保持不变；业务Epoch仍随加载、死亡等提交推进。
     public DungeonRunIdentity? RoomLoadingIdentity { get; init; }
+    public DungeonSkillSwitchInput? SkillSwitchInput { get; init; }
     public DungeonPracticeTransition? Practice { get; init; }
     public bool PracticeInitialLoaded { get; init; }
     public TimeProvider? BattlePassMissionClock { get; init; }
@@ -108,6 +110,8 @@ internal readonly record struct DungeonObjectExperience(uint ObjectKey, uint Exp
 internal sealed record DungeonSettlementPresentation(uint ClearTimeMilliseconds, byte RankPoint, byte RankGrade,
     uint MonsterExperience)
 {
+    public uint BestClearTimeMilliseconds { get; init; } = ClearTimeMilliseconds;
+    public bool IsNewRecord { get; init; }
     public uint MonsterGrowthContractExperience { get; init; }
     public uint MonsterEquipmentExperience { get; init; }
     public uint MonsterFatigueBurningExperience { get; init; }
@@ -137,6 +141,7 @@ internal sealed record FormalDungeonSettlementResult(DungeonRunOutcome Outcome, 
     public int ClearPartyBuffId { get; init; }
     public DungeonCardReward? Card { get; init; }
     public GriefTowerReward? GriefReward { get; init; }
+    public DazzlementFloorClear? DazzlementClear { get; init; }
     public InventoryResult? Inventory { get; init; }
     public uint? MailId { get; init; }
     public DfoServer.Game.Session.AssaultClearResult? AssaultClear { get; init; }

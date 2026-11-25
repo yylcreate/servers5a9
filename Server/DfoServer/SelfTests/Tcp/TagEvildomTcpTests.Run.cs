@@ -116,6 +116,7 @@ internal static partial class TagEvildomTcpTests
                     peer.Send(45, move); peer.Expect(1, 45, [1]); map = peer.Expect(0, 29).Body;
                 }
             }
+            RaidClearAnnouncementTests.CheckChat(peer.Expect(0, 502).Body, "魔界会盟");
             var result = peer.Expect(0, 1679).Body;
             That(result.Length == 92 && U32(result, 80) is 2 or 3 && U32(result, 84) == 125_000 && U32(result, 88) == 0,
                 "1679只在真实五房终点提交后展示，使用首加载到末Boss的125秒单调耗时");

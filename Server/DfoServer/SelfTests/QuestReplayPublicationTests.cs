@@ -38,7 +38,10 @@ internal static class QuestReplayPublicationTests
             var growth = CharacterGrowthCatalog.Load(pvf,sharedSkills ?? global::DfoServer.Testing.SelfTestCatalogs.SkillLearning(pvf));
             var kills = global::DfoServer.Testing.SelfTestCatalogs.KillExperience(pvf);
             var dungeons = global::DfoServer.Testing.SelfTestCatalogs.Dungeons(pvf); var rooms = global::DfoServer.Testing.SelfTestCatalogs.Rooms(pvf);
-            await ResourceLoadingAsync();
+            await ResourceLoadingAsync(3158,7159,311189,95,"resource-replay.db","replay-resource",
+                entered => That(entered.Monsters.Monsters.Single(row => row.MonsterId == 62245) is { IsBoss:true,CanReportDeath:true,IsFriendly:false },
+                    "真实城镇回放保留62245脚本Boss身份"));
+            await ResourceLoadingAsync(3197,21,53351,90,"behemoth-replay.db","replay-behemoth-1314");
             await LoadingAsync();
             await UnauthorizedAsync();
             await CancelAsync();
@@ -59,18 +62,19 @@ internal static class QuestReplayPublicationTests
                 commands.Seal(); return commands;
             }
 
-            async Task ResourceLoadingAsync()
+            async Task ResourceLoadingAsync(uint questId,uint dungeonId,uint expectedStartMapId,byte level,string dbName,
+                string accountKey,Action<FormalDungeonReceipt>? verifyEntered = null)
             {
                 var quests = global::DfoServer.Testing.SelfTestCatalogs.Quests(pvf);
                 var connections = global::DfoServer.Testing.SelfTestCatalogs.QuestConnections(pvf);
-                var repository = new CharacterRepository(Path.Combine(root,"resource-replay.db"),quests);
-                using var owner = new AccountOwners().Acquire("replay-resource",() => { });
+                var repository = new CharacterRepository(Path.Combine(root,dbName),quests);
+                using var owner = new AccountOwners().Acquire(accountKey,() => { });
                 var point = new Location(38,2,450,240);
                 var map = new TownMap("synthetic-replay-town.map",[new(new(0,0,2000,1000),[],[])],[],false,[]);
                 var area = new TownArea(point.Town,point.Area,1,[],[],[],point,map,[],[]);
                 var towns = new TownCatalog(new() { [(point.Town,point.Area)]=area },point,point,new(0,[],[]),[],new Dictionary<uint,uint[]>());
                 repository.Create(owner,new("ReplayTown",point,point)
-                { Level=95,AcceptedStoryLevel=95,CompletedQuests=[3158],ActiveMainQuests=[new(0,3145,1)],DungeonState=CharacterDungeonState.NewOrdinary });
+                { Level=level,AcceptedStoryLevel=level,CompletedQuests=[checked((int)questId)],ActiveMainQuests=[new(0,3145,1)],DungeonState=CharacterDungeonState.NewOrdinary });
                 var session = new GameSession(repository,towns,owner,questCatalog:quests);
                 try
                 {
@@ -85,45 +89,49 @@ internal static class QuestReplayPublicationTests
                     using var stop = new CancellationTokenSource(); using var output = new ControlledOutput();
                     await using var sender = new GameConnectionSender(owner,output,stop,0,(_,_,_,_,_) => { });
                     var context = new GameConnectionContext(new(90,IPAddress.Loopback,output,stop),owner,session,sender);
-                    byte[] request = new byte[4]; BinaryPrimitives.WriteUInt32LittleEndian(request,3158);
+                    byte[] request = new byte[4]; BinaryPrimitives.WriteUInt32LittleEndian(request,questId);
                     var dispatch = await commands.DispatchAsync(context,new(1,1459,request));
                     var afterPreparation = repository.LoadCharacter(owner,0);
-                    Console.WriteLine($"quest_replay_publication QuestId=3158 Dispatch={dispatch} Ready={session.Ready} Phase={session.Phase} " +
-                        $"Rejection={session.LastFormalDungeonRejection ?? "none"} Completed={session.Selected?.CompletedQuests.Contains(3158)} " +
+                    Console.WriteLine($"quest_replay_publication QuestId={questId} Dispatch={dispatch} Ready={session.Ready} Phase={session.Phase} " +
+                        $"Rejection={session.LastFormalDungeonRejection ?? "none"} Completed={session.Selected?.CompletedQuests.Contains(checked((int)questId))} " +
                         $"Same={Same(before,afterPreparation)} Frames=" +
                         string.Join(";",output.Frames.Select(frame => $"{frame[0]}/{Opcode(frame)}:{Convert.ToHexString(Body(frame))}")));
-                    That(dispatch == CommandResult.Handled,"真实Q3158的1459由已注册Handler处理");
+                    That(dispatch == CommandResult.Handled,$"真实Q{questId}的1459由已注册Handler处理");
                     That(Frames(output,(1,1459)) && Body(output.Frames.Single()).SequenceEqual<byte>([1,0,0,0,0]),
-                        "真实Q3158的1459完成资源/房间/Run准备后只发布成功应答");
+                        $"真实Q{questId}的1459完成资源/房间/Run准备后只发布成功应答");
                     That(Same(before,afterPreparation),"真实回放1459不写任务、奖励或持久预留");
                     That(session.Phase == SessionPhase.Town && session.DungeonSnapshot is null,
                         "真实回放1459准备后仍在城镇，不提前安装实例");
                     output.Frames.Clear();
-                    That(await commands.DispatchAsync(context,Entry(7159)) == CommandResult.Handled && Frames(output,(1,15),(0,3)) &&
+                    That(await commands.DispatchAsync(context,Entry(dungeonId)) == CommandResult.Handled && Frames(output,(1,15),(0,3)) &&
                         session.Phase == SessionPhase.MapSelect && Same(before,repository.LoadCharacter(owner,0)),
-                        "真实城镇回放15消费原资源准备，尚不预留attempt/key");
+                        $"真实回放15(D{dungeonId})消费原资源准备，尚不预留attempt/key");
                     output.Frames.Clear();
-                    That(await commands.DispatchAsync(context,Selection(7159,3158)) == CommandResult.Handled && Frames(output,(0,28),(0,29)) &&
-                        BinaryPrimitives.ReadUInt32LittleEndian(Body(output.Frames[0])) == 7159 &&
-                        BinaryPrimitives.ReadUInt32LittleEndian(Body(output.Frames[1])[14..]) == 311189,
-                        "真实回放16发布D7159和MAP311189，不复用合成Prepared或改写原地图身份");
+                    That(await commands.DispatchAsync(context,Selection(dungeonId,questId)) == CommandResult.Handled &&
+                        Frames(output,(0,27),(0,28),(0,29)) &&
+                        Body(output.Frames[0]).SequenceEqual(DungeonPackets.SelectionNotice(0)) &&
+                        BinaryPrimitives.ReadUInt32LittleEndian(Body(output.Frames[1])) == dungeonId &&
+                        Body(output.Frames[1])[4] == 0 &&
+                        BinaryPrimitives.ReadUInt32LittleEndian(Body(output.Frames[2])[14..]) is var startMapId &&
+                        startMapId == expectedStartMapId && startMapId > 0,
+                        $"真实回放16(Q{questId}/D{dungeonId})先发布42B NOTI27切入选图场景，再发布D{dungeonId}与MAP{expectedStartMapId}，不复用合成Prepared或改写原地图身份");
                     var reserved = repository.LoadCharacter(owner,0);
-                    var entered = session.BeginQuestReplayDungeonSelection(7159).Replay!;
-                    That(entered is { Entry.IsQuestReplay:true,Entry.QuestId:0,Entry.RouteQuestId:3158 } &&
-                        entered.Monsters.Monsters.Single(row => row.MonsterId == 62245) is { IsBoss:true,CanReportDeath:true,IsFriendly:false } &&
+                    var entered = session.BeginQuestReplayDungeonSelection(dungeonId).Replay!;
+                    verifyEntered?.Invoke(entered);
+                    That(entered is { Entry.IsQuestReplay:true,Entry.QuestId:0 } && entered.Entry.RouteQuestId == questId &&
                         reserved.Revision == before.Revision+1 && reserved.DungeonState!.LastAttempt == before.DungeonState!.LastAttempt+1 &&
                         Same(before with { Revision=reserved.Revision,DungeonState=reserved.DungeonState },reserved),
-                        "真实回放只持久预留一次实例，保留其它活动任务、完成、库存及成长");
+                        $"真实回放Q{questId}/D{dungeonId}只持久预留一次实例，保留其它活动任务、完成、库存及成长");
                     output.Frames.Clear();
                     That(await commands.DispatchAsync(context,new(1,37,new byte[8])) == CommandResult.Handled &&
                         Frames(output,(1,37),(0,30),(0,3)) && session.Phase == SessionPhase.Dungeon &&
-                        !session.BeginQuestReplayDungeonSelection(7159).Pending && Same(reserved,repository.LoadCharacter(owner,0)),
-                        "真实城镇回放37完成加载并清pending，保留原持久快照");
+                        !session.BeginQuestReplayDungeonSelection(dungeonId).Pending && Same(reserved,repository.LoadCharacter(owner,0)),
+                        $"真实回放37(Q{questId}/D{dungeonId})完成加载并清pending，保留原持久快照");
                     var loaded = session.DungeonSnapshot!.Identity;
                     output.Frames.Clear();
                     That(await commands.DispatchAsync(context,new(1,37,new byte[8])) == CommandResult.Unhandled && output.Frames.Count == 0 &&
                         session.DungeonSnapshot!.Identity == loaded && Same(reserved,repository.LoadCharacter(owner,0)),
-                        "真实城镇回放重复37不重做加载或持久预留");
+                        $"真实回放重复37(Q{questId}/D{dungeonId})不重做加载或持久预留");
                 }
                 finally { session.End(); }
             }
@@ -157,8 +165,8 @@ internal static class QuestReplayPublicationTests
                         "回放16复验准备的副本/qid/难度与已证字段，不成功投影或预留错误实例");
                 }
                 output.Frames.Clear();
-                That(await commands.DispatchAsync(context,Selection()) == CommandResult.Handled && Frames(output,(0,28),(0,29)),
-                    "真实回放16接受不作为资格的Scene附加值，按顺序发布副本与地图初始化");
+                That(await commands.DispatchAsync(context,Selection()) == CommandResult.Handled && Frames(output,(0,27),(0,28),(0,29)),
+                    "真实回放16接受不作为资格的Scene附加值，先发布27建立选图场景(scene=2)，再按顺序发布副本与地图初始化");
                 var entered = f.Session.BeginQuestReplayDungeonSelection(1).Replay!;
                 var reserved = f.Read(); var identity = f.Session.DungeonSnapshot!.Identity;
                 That(entered is { Entry.IsQuestReplay:true,Entry.QuestId:0,Entry.RouteQuestId:101 } &&
@@ -168,12 +176,13 @@ internal static class QuestReplayPublicationTests
                     Same(before with { Revision=reserved.Revision,DungeonState=reserved.DungeonState },reserved) &&
                     Same(reserved,f.Session.Selected!),
                     "回放入场只提交一次真实attempt/key预留，保留原接取、完成、库存与成长快照");
-                That(Body(output.Frames[0]).Length == 36 && BinaryPrimitives.ReadUInt32LittleEndian(Body(output.Frames[0])) == 1 &&
-                    Body(output.Frames[0])[4] == 0 && Body(output.Frames[0])[7] == 0 &&
-                    Body(output.Frames[1]).Length == 45 && Body(output.Frames[1])[18] == 1 &&
-                    BinaryPrimitives.ReadUInt32LittleEndian(Body(output.Frames[1])[14..]) == 1 &&
-                    BinaryPrimitives.ReadUInt16LittleEndian(Body(output.Frames[1])[25..]) == entered.Monsters.Monsters.Single().ObjectKey,
-                    "28/29投影合成原剧情迷宫与实际已预留怪物key，不打开第二份选图界面");
+                That(Body(output.Frames[0]).SequenceEqual(DungeonPackets.SelectionNotice(0)) &&
+                    Body(output.Frames[1]).Length == 36 && BinaryPrimitives.ReadUInt32LittleEndian(Body(output.Frames[1])) == 1 &&
+                    Body(output.Frames[1])[4] == 0 && Body(output.Frames[1])[7] == 0 &&
+                    Body(output.Frames[2]).Length == 45 && Body(output.Frames[2])[18] == 1 &&
+                    BinaryPrimitives.ReadUInt32LittleEndian(Body(output.Frames[2])[14..]) == 1 &&
+                    BinaryPrimitives.ReadUInt16LittleEndian(Body(output.Frames[2])[25..]) == entered.Monsters.Monsters.Single().ObjectKey,
+                    "27/28/29先切scene=2再投影合成原剧情迷宫与实际已预留怪物key");
                 That(f.Session.AdvanceQuestCycle(after) is null && Same(reserved,f.Read()),
                     "回放等待真实37期间跨周期不替换安装快照");
 
@@ -256,28 +265,33 @@ internal static class QuestReplayPublicationTests
 
             async Task ReselectDuringSendAsync()
             {
-                using var f = new QuestCycleContinuationTests.Fixture(DateTimeOffset.UtcNow,forReplay:true);
-                f.PrepareContinuation(forReplay:true); var commands = Registry(f);
-                using var stop = new CancellationTokenSource(); using var output = new ControlledOutput { HoldOn = 3 };
-                await using var sender = new GameConnectionSender(f.Owner,output,stop,0,(_,_,_,_,_) => { });
-                var context = Context(f,output,sender,stop);
-                await commands.DispatchAsync(context,Entry(1)); output.Frames.Clear();
-                var publication = commands.DispatchAsync(context,Selection());
-                Character reserved;
-                try
+                foreach (int holdOn in new[] { 3,4 })
                 {
-                    await output.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                    reserved = f.Read();
-                    That(f.Session.Phase == SessionPhase.Loading && Same(reserved,f.Session.Selected!) && !publication.IsCompleted,
-                        "回放28网络等待前已提交入场预留，等待不占owner锁");
-                    f.Session.ReturnToRoster(); f.Session.Select(0); f.Session.MarkReady();
+                    using var f = new QuestCycleContinuationTests.Fixture(DateTimeOffset.UtcNow,forReplay:true);
+                    f.PrepareContinuation(forReplay:true); var commands = Registry(f);
+                    using var stop = new CancellationTokenSource(); using var output = new ControlledOutput { HoldOn = holdOn };
+                    await using var sender = new GameConnectionSender(f.Owner,output,stop,0,(_,_,_,_,_) => { });
+                    var context = Context(f,output,sender,stop);
+                    await commands.DispatchAsync(context,Entry(1)); output.Frames.Clear();
+                    var publication = commands.DispatchAsync(context,Selection());
+                    Character reserved;
+                    try
+                    {
+                        await output.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                        reserved = f.Read();
+                        That(f.Session.Phase == SessionPhase.Loading && Same(reserved,f.Session.Selected!) && !publication.IsCompleted,
+                            "回放场景/副本通知网络等待前已提交入场预留，等待不占owner锁");
+                        f.Session.ReturnToRoster(); f.Session.Select(0); f.Session.MarkReady();
+                    }
+                    finally { output.Release.TrySetResult(); }
+                    (byte Kind,ushort Opcode)[] expectedFrames = holdOn == 3 ? [(0,27)] : [(0,27),(0,28)];
+                    That(await publication.WaitAsync(TimeSpan.FromSeconds(5)) == CommandResult.Handled &&
+                        Frames(output,expectedFrames) &&
+                        f.Session.Phase == SessionPhase.Town && f.Session.DungeonSnapshot is null &&
+                        !f.Session.BeginQuestReplayDungeonSelection(1).Pending && Same(reserved,f.Read()) &&
+                        Same(reserved,f.Session.Selected!) && !stop.IsCancellationRequested && sender.PendingBytes == 0,
+                        $"重选允许在途HoldOn={holdOn}通知结束，阻止后续28/29投影或恢复旧回放；已预留key/attempt保持");
                 }
-                finally { output.Release.TrySetResult(); }
-                That(await publication.WaitAsync(TimeSpan.FromSeconds(5)) == CommandResult.Handled && Frames(output,(0,28)) &&
-                    f.Session.Phase == SessionPhase.Town && f.Session.DungeonSnapshot is null &&
-                    !f.Session.BeginQuestReplayDungeonSelection(1).Pending && Same(reserved,f.Read()) &&
-                    Same(reserved,f.Session.Selected!) && !stop.IsCancellationRequested && sender.PendingBytes == 0,
-                    "重选允许在途28结束，阻止旧29投影或恢复旧回放；已预留key/attempt保持");
             }
 
             async Task CancelLoadingAsync()
@@ -383,9 +397,9 @@ internal static class QuestReplayPublicationTests
                 That(await commands.DispatchAsync(context,Entry(1)) == CommandResult.Handled && Frames(output,(1,15),(0,3)) &&
                     !f.Session.HasDungeonContinuationRequest(),"合法回放15在原选择身份复验后消费连图取消终态");
                 output.Frames.Clear();
-                That(await commands.DispatchAsync(context,Selection()) == CommandResult.Handled && Frames(output,(0,28),(0,29)) &&
+                That(await commands.DispatchAsync(context,Selection()) == CommandResult.Handled && Frames(output,(0,27),(0,28),(0,29)) &&
                     f.Read().DungeonState!.LastAttempt == before.DungeonState!.LastAttempt+1,
-                    "取消连图后新回放真实16仍可安装且只预留一次attempt");
+                    "取消连图后新回放真实16先发27再发布28/29且只预留一次attempt");
             }
         }
         finally

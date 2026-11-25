@@ -97,6 +97,12 @@ internal static class CreatureEggTests
         That(definition is { EggItemId: 63022, OutputItemId: 63023, Species: 20 } &&
             items.Get(63023).CreatureName is not null && eggs.Get(63023) is null,
             "匹配波比蛋63022单向输出63023，目标subtype0不可再次孵化");
+        var eggTemplate = items.Get(63022);
+        var adultTemplate = items.Get(63023);
+        foreach (string attachType in new[] { "[sealing trade]", "[sealing]", "[trade]" })
+            That(InventoryRewardGrantService.Create(eggTemplate with { AttachType = attachType }).SealFlag == 1 &&
+                InventoryRewardGrantService.Create(adultTemplate with { AttachType = attachType }).SealFlag == 0,
+                "创建宠物核心以模板subtype区分蛋和成宠，不把交易封装标签当成孵化资格");
         var crossSpecies = eggs.Get(2681358);
         That(crossSpecies is { EggItemId: 2681358, OutputItemId: 2681359, Species: 87 } &&
             items.Get(2681359).CreatureName is not null && eggs.Get(2681359) is null,

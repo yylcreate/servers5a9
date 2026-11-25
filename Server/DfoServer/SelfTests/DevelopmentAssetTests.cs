@@ -1,14 +1,21 @@
+using System.Collections.Immutable;
+using System.Buffers.Binary;
+using System.Text.Json;
 using DfoServer.Development;
-using DfoServer.Game.Mailbox;
+using DfoServer.Game.Accounts;
+using DfoServer.Game.Characters;
 using DfoServer.Game.Currency;
+using DfoServer.Game.Dungeons;
+using DfoServer.Game.Inventory.Models;
+using DfoServer.Game.Inventory.Services;
+using DfoServer.Game.Mailbox;
 using DfoServer.Game.Session;
 using DfoServer.GameWorld.Items;
 using DfoServer.GameWorld.Towns;
 using DfoServer.Infrastructure;
-using DfoServer.Testing;
-using System.Text.Json;
-using System.Buffers.Binary;
 using DfoServer.Network.Builders.Inventory;
+using DfoServer.Persistence;
+using DfoServer.Testing;
 
 namespace DfoServer;
 
@@ -145,7 +152,113 @@ internal static class DevelopmentAssetTests
         TestCheck.That(Answer($"recharge-ticket {finalTicket.Token} {finalTicket.Key} cera 100", _ => session).StartsWith("ERR ") &&
             f.Snapshot() == snapshot && replacement.IsCurrent, "旧generation票据不能触碰新owner资产");
         f.Integrity();
+        VerifySharedCargoSyncAndTransientGuards();
         Console.WriteLine($"PASS {TestCheck.Count - before} GM金币解析、角色隔离、原子提交与重新选角断言");
+    }
+
+    static void VerifySharedCargoSyncAndTransientGuards()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "S5A9-dev-shared-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var repo = new CharacterRepository(Path.Combine(root, "game.db"));
+            var owners = new AccountOwners();
+            var owner = owners.Acquire("dev-shared", () => { });
+            var point = new Location(1, 0, 100, 100);
+            var map = new TownMap("synthetic-gm.map", [new(new(0, 0, 1000, 1000), [], [])], [], false, []);
+            var area = new TownArea(point.Town, point.Area, 1, [], [], [], point, map, [], []);
+            var towns = new TownCatalog(new() { [(point.Town, point.Area)] = area }, point, point, new(0, [], []), [], new Dictionary<uint, uint[]>());
+            var clock = new ConsumableUseSessionTests.FakeClock();
+            var disguiseDef = new RecoveryConsumableDefinition(490013028, 1, 0, 0)
+            {
+                Unlimited = true, Places = ["[town]"], Disguise = new ConsumableDisguiseDefinition(2, 56673, 300)
+            };
+            var consumables = new RecoveryConsumableCatalog([ConsumableUseTests.Hp, disguiseDef]);
+            var consumableService = new InventoryConsumableUseService(consumables, clock);
+            repo.Create(owner, new("Primary", point, point)
+            {
+                Level = 16,
+                Inventory = new([
+                    new(0, new(InventoryListType.Main, 65), new(ConsumableUseTests.Hp.ItemId, ItemKind.Consumable, 3)),
+                    new(0, new(InventoryListType.Main, 66), new(490013028, ItemKind.Consumable, 1))
+                ], Gold: 100)
+            });
+            repo.Create(owner, new("Secondary", point, point) { Level = 16 });
+            var session = new GameSession(repo, towns, owner, timeProvider: clock, consumables: consumables);
+            session.Select(0);
+            session.MarkReady();
+            TestCheck.That(session.ApplyUnlimitedDisguise(2, 56673, 490013028, consumableService) is not null &&
+                session.Selected!.Disguise is not null, "激活在线变身状态");
+            var disguise = session.Selected!.Disguise!;
+
+            // 1. AccountCargo 通过同账号非当前角色写入时，在线 Selected 同步金库状态与金库物品，后续写入不触发过期异常。
+            session.CommitDevelopmentInventory("Primary", false, role => new(true, 0,
+                new(role.Inventory, role.Inventory with { AccountCargo = new(role.Inventory.AccountCargo.Revision, 8, 100) }, "gm_open_cargo")), "open");
+            var cargoUpdated = session.CommitDevelopmentInventory("Secondary", false, role =>
+            {
+                var after = role.Inventory with
+                {
+                    AccountCargo = role.Inventory.AccountCargo with { Gold = 500 },
+                    Items = role.Inventory.Items.Add(new(0, new(InventoryListType.AccountCargo, 0),
+                        new(ConsumableUseTests.Hp.ItemId, ItemKind.Consumable, 2)))
+                };
+                return new(true, 0, new(role.Inventory, after, "gm_shared_cargo"));
+            }, "cargo");
+            TestCheck.That(cargoUpdated.Inventory.AccountCargo.Gold == 500 &&
+                session.Selected!.Inventory.AccountCargo.Gold == 500 &&
+                session.Selected.Inventory.Find(new(InventoryListType.AccountCargo, 0))?.Core.ItemId == ConsumableUseTests.Hp.ItemId &&
+                session.Selected.Disguise == disguise,
+                "通过同账号备用角色写入账号金库后，在线 Selected 同步金库资产并保留变身");
+            var primaryAfter = session.CommitDevelopmentInventory("Primary", false, role => new(true, 0,
+                new(role.Inventory, role.Inventory with { Gold = 222 }, "test_after_cargo")), "primary");
+            TestCheck.That(primaryAfter.Inventory.Gold == 222 && session.Selected!.Disguise == disguise,
+                "备用角色改动账号金库后，当前在线角色后续提交仍可通过 revision 校验");
+
+            // 2. 在线 GM 改写会员、进度、成就与副职业时保留临时 Disguise 状态。
+            long tomorrow = clock.GetUtcNow().AddDays(1).ToUnixTimeSeconds();
+            session.SetCardMembership("Primary", CardMembershipKind.BlackDiamond, tomorrow);
+            TestCheck.That(ReferenceEquals(session.Selected!.Disguise, disguise), "SetCardMembership 保留在线变身");
+            session.UpdateProgress(new(CharacterProgressField.Story, owner.Account, "Primary", 10, 0));
+            TestCheck.That(session.Selected.AcceptedStoryLevel == 10 && ReferenceEquals(session.Selected.Disguise, disguise),
+                "UpdateProgress 保留在线变身");
+            session.SetExpertJob("Primary", 1, 100);
+            TestCheck.That(session.Selected.ExpertJobType == 1 && ReferenceEquals(session.Selected.Disguise, disguise),
+                "SetExpertJob 保留在线变身");
+            session.CommitDevelopmentTitle("Primary", (lease, ch) =>
+                (repo.UpdateProgress(lease, new(CharacterProgressField.Story, owner.Account, ch.Name, 11, 0)), true));
+            TestCheck.That(session.Selected.AcceptedStoryLevel == 11 && ReferenceEquals(session.Selected.Disguise, disguise),
+                "CommitDevelopmentTitle 保留在线变身");
+            session.End();
+            owner.Dispose();
+
+            // 3. 当在线角色持有 pendingConsumableUse 时，所有 GM 写入口与跨角色共享资产写入必须统一拒绝。
+            using var pendingOwner = owners.Acquire("dev-shared", () => { });
+            var lostRepo = new QuestCompletionRepositoryTests.LostResultRepository(repo) { LoseInventoryResult = true };
+            var pendingSession = new GameSession(lostRepo, towns, pendingOwner, timeProvider: clock, consumables: consumables);
+            pendingSession.Select(0);
+            pendingSession.MarkReady();
+            TestCheck.Reject<IOException>(() => pendingSession.UseConsumable(
+                new(new(InventoryListType.Main, 65), 0, ConsumableUseTests.Hp.ItemId, 0), consumableService),
+                "注入耗材提交丢失以建立待确认业务状态");
+            TestCheck.Reject<InvalidOperationException>(() => pendingSession.CommitDevelopmentInventory("Secondary", false, role => new(true, 0,
+                new(role.Inventory, role.Inventory with { AccountCargo = role.Inventory.AccountCargo with { Gold = 600 } }, "gm_vault_gold")), "rejected"),
+                "待确认耗材结果存在时拒绝跨角色修改账号金库");
+            TestCheck.Reject<InvalidOperationException>(() => pendingSession.SetCharacterGold("Primary", 333),
+                "待确认耗材结果存在时 SetCharacterGold 拒绝覆盖");
+            TestCheck.Reject<InvalidOperationException>(() => pendingSession.UpdateProgress(new(CharacterProgressField.Story, "dev-shared", "Primary", 12, 0)),
+                "待确认耗材结果存在时 UpdateProgress(Story) 拒绝覆盖");
+            TestCheck.Reject<InvalidOperationException>(() => pendingSession.UpdateProgress(new(CharacterProgressField.ExpertContract, "dev-shared", "Secondary", checked((int)tomorrow + 100), 0)),
+                "待确认耗材结果存在时跨角色 UpdateProgress(ExpertContract) 拒绝覆盖");
+            TestCheck.Reject<InvalidOperationException>(() => pendingSession.CommitDevelopmentTitle("Primary", (_, ch) => (ch, true)),
+                "待确认耗材结果存在时 CommitDevelopmentTitle 拒绝覆盖");
+            TestCheck.Reject<InvalidOperationException>(() => pendingSession.SetExpertJob("Primary", 1, 200),
+                "待确认耗材结果存在时 SetExpertJob 拒绝覆盖");
+            TestCheck.Reject<InvalidOperationException>(() => pendingSession.SetCardMembership("Primary", CardMembershipKind.GoldCard, tomorrow),
+                "待确认耗材结果存在时 SetCardMembership 拒绝覆盖");
+            pendingSession.End();
+        }
+        finally { TestFiles.DeleteDirectory(root, true); }
     }
 
     public static void RunResources(TownCatalog towns, ItemResources resources)

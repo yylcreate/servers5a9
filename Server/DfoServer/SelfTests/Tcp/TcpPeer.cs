@@ -197,6 +197,7 @@ internal sealed partial class TcpPeer : IDisposable
             digest ??= account == "10000" ? "e10adc3949ba59abbe56e057f20f883e" : NativeLoginWire.Digest;
             peer.Send(1, NativeLoginWire.Login(account, digest));
             peer.LoginEndpoint = peer.Expect(1, 1).Body;
+            peer.ReadPrivilegeSelectionEvent();
             peer.PrivilegeSelectionRoster = peer.Expect(0, 1643).Body;
             TestCheck.That(peer.PrivilegeSelectionRoster.Length == 496, "首次登录在角色名册创建前安装完整礼遇购买状态");
             peer.Roster = peer.Expect(0, 2).Body;
@@ -450,14 +451,60 @@ internal sealed partial class TcpPeer : IDisposable
         var f = fixture ?? throw new InvalidOperationException("眩惑通知核验需要真实账本");
         int day = DfoServer.Game.Inventory.Models.ShopPurchaseCount.Today(f.UtcNow);
         int week = DfoServer.Game.Dungeons.WeeklyDungeonPolicy.WeekKey(f.UtcNow);
-        var account = f.Query("SELECT account FROM characters WHERE id=$p0", characterId ?? Id).Single()[0];
+        ushort targetId = characterId ?? Id;
+        var account = f.Query("SELECT account FROM characters WHERE id=$p0", targetId).Single()[0];
         var rows = f.Query("""
             SELECT last_entry_day FROM account_dazzlement_tower_bindings
             WHERE account=$p0 AND character_id=$p1 AND week=$p2
-            """, account, characterId ?? Id, week);
+            """, account, targetId, week);
         byte used = rows.Any(row => Convert.ToInt32(row[0]) >= day) ? (byte)1 : (byte)0;
         if (expectedUsed is { } expected) TestCheck.That(used == expected, "眩惑日次数的独立持久账本预期");
-        DazzlementState = Expect(0, 1605, [0, 0, 0, 0, 0, 0, used, 0, 0, 0, 0]).Body;
+
+        var progressRows = f.Query("""
+            SELECT week,cleared_floors,basic_reward_count,basic_reward_claimed,slots_json,stash_json
+            FROM character_dazzlement_tower_progress
+            WHERE character_id=$p0 AND account=$p1
+            """, targetId, account);
+        var progress = progressRows.Length == 0
+            ? DfoServer.Game.Dungeons.DazzlementTowerProgress.Initial(week)
+            : new DfoServer.Game.Dungeons.DazzlementTowerProgress(
+                Convert.ToInt32(progressRows[0][0]),
+                Convert.ToByte(progressRows[0][1]),
+                Convert.ToInt32(progressRows[0][2]),
+                Convert.ToInt32(progressRows[0][3]) != 0,
+                [.. System.Text.Json.JsonSerializer.Deserialize<DfoServer.Game.Dungeons.DazzlementSelectSlot[]>((string)progressRows[0][4])!],
+                [.. System.Text.Json.JsonSerializer.Deserialize<DfoServer.Game.Dungeons.DazzlementStashEntry[]>((string)progressRows[0][5])!]);
+        var effective = progress.ForPeriod(week);
+        bool hasUnclaimedWeekly = effective.Week < week && effective.HasUnclaimedUnlockedReward;
+        int basicItemId = f.DazzlementTowerCatalog?.BasicRewardItemId ?? 10307465;
+        int maxLayer = f.DazzlementTowerCatalog?.MaxLayer ?? 7;
+        byte[] expectedPayload = Build(w =>
+        {
+            w.Write((byte)3);
+            w.Write((int)effective.ClearedFloors);
+            w.Write((byte)(effective.ClearedFloors >= maxLayer ? 1 : 0));
+            w.Write((int)used);
+            w.Write((byte)(hasUnclaimedWeekly ? 1 : 0));
+            w.Write((byte)4);
+            w.Write((byte)(effective.BasicRewardClaimed ? 1 : 0));
+            w.Write((byte)(effective.BasicRewardCount > 0 ? 1 : 0));
+            w.Write(effective.BasicRewardCount > 0 ? basicItemId : 0);
+            w.Write(effective.BasicRewardCount);
+            foreach (var slot in effective.Slots)
+            {
+                w.Write((byte)(slot.Claimed ? 1 : 0));
+                w.Write((byte)(slot.Unlocked ? 1 : 0));
+                w.Write(slot.ItemId);
+                w.Write(slot.ItemCount);
+            }
+            w.Write(checked((ushort)effective.Stash.Length));
+            foreach (var item in effective.Stash)
+            {
+                if (item.IsEmpty) { w.Write(uint.MaxValue); w.Write(0u); }
+                else { w.Write(checked((uint)item.ItemId)); w.Write(checked((uint)item.Count)); }
+            }
+        });
+        DazzlementState = Expect(0, 1605, expectedPayload).Body;
     }
 
     // 已显式校验悲叹状态的选图用例使用同一真实账本断言，不交给27的兼容读取再次猜测前置包。
@@ -737,14 +784,23 @@ internal sealed partial class TcpPeer : IDisposable
 
     public void Closed()
     {
+        int first;
         try
         {
-            TestCheck.That(stream.ReadByte() == -1, "connection closes without extra packet");
+            first = stream.ReadByte();
         }
         catch (IOException e) when (e.InnerException is SocketException { SocketErrorCode: SocketError.ConnectionReset or SocketError.ConnectionAborted })
         {
             TestCheck.That(true, "connection reset after rejection");
+            return;
         }
+        // 已读到额外字节后，后续解包即使遇到 reset 也必须失败，不能被正常断线分支吞掉。
+        if (first >= 0)
+        {
+            var extra = ReadCore(channelNumber, first);
+            throw new InvalidOperationException($"FAIL: connection closes without extra packet; actual {extra.Kind}/{extra.Opcode}: {Convert.ToHexString(extra.Body.AsSpan(0, Math.Min(extra.Body.Length, 32)))}");
+        }
+        TestCheck.That(true, "connection closes without extra packet");
     }
 
     public static byte[] Build(Action<BinaryWriter> write)
@@ -891,7 +947,7 @@ internal sealed partial class TcpPeer : IDisposable
     }
 
     public void CheckBlackDiamondRefresh(bool active, bool dungeon = false, bool appearanceChanged = true, bool pcRoom = false,
-        bool allowDailyReset = false, bool devilExpired = false)
+        bool allowDailyReset = false, bool devilExpired = false, bool devilActivated = false)
     {
         Send(63);
         SendBarrier();
@@ -923,21 +979,25 @@ internal sealed partial class TcpPeer : IDisposable
             Enumerable.Range(0, overview.Body[0]).Any(index => overview.Body[1 + index * 9] == 56) == active,
             "黑钻有效时1760包含正期限56，失效时移除该项，不用0秒条目假清除");
         var cleared = new List<byte>();
-        bool updatedBlackDiamond = false;
+        bool updatedBlackDiamond = false, updatedDevil = false;
         var next = Read();
         while (next is { Kind: 0, Opcode: 66 })
         {
             long seconds = next.Body.Length == 11 ? BinaryPrimitives.ReadInt64LittleEndian(next.Body.AsSpan(3)) : -1;
+            // 协议/物品.md：新获取、续期与到期都为有效契约发66；魔王58仅在本次确实新开通时允许正期限。
             TestCheck.That(next.Body.Length == 11 && U16(next.Body, 0) == 2 && next.Body[2] is 56 or 58 &&
-                (next.Body[2] == 56 ? seconds >= 0 && (seconds > 0) == active && !updatedBlackDiamond : seconds == 0) &&
+                (next.Body[2] == 56 ? seconds >= 0 && (seconds > 0) == active && !updatedBlackDiamond :
+                    seconds == 0 || devilActivated && seconds > 0 && !updatedDevil) &&
                 !cleared.Contains(next.Body[2]),
-                "56有效时实际刷新横幅，失效时原生66清除；58仅在真实到期时撤销且不重复");
+                "56有效时实际刷新横幅，失效时原生66清除；58仅在新开通时刷新、真实到期时撤销且不重复");
             if (next.Body[2] == 56) updatedBlackDiamond = true;
+            if (next.Body[2] == 58 && seconds > 0) updatedDevil = true;
             if (seconds == 0) cleared.Add(next.Body[2]);
             next = Read();
         }
         pushedBack = next;
         TestCheck.That(updatedBlackDiamond, "黑钻资格变更必须实际收到56的66通知，不能仅靠1760或Actor代替横幅触发");
+        TestCheck.That(!devilActivated || updatedDevil, "同批新开通的魔王58必须实际收到正期限66，不能仅靠1760代替横幅时钟刷新");
         TestCheck.That(!devilExpired || cleared.Contains(58), "曾有效的魔王到期必须收到58的66清除，不在1760中伪造零期限");
         if (appearanceChanged)
         {

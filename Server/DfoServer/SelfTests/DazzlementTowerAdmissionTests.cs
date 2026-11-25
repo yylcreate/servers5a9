@@ -1,18 +1,66 @@
+using System.Collections.Immutable;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Auth;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Dungeons;
+using DfoServer.GameWorld.Dungeons;
+using DfoServer.Network.Builders;
 using DfoServer.Persistence;
 using Microsoft.Data.Sqlite;
+using PvfLib;
 using static DfoServer.Testing.TestCheck;
 
 namespace DfoServer;
 
 internal static class DazzlementTowerAdmissionTests
 {
+    static DazzlementTowerCatalog CreateSampleCatalog()
+    {
+        var strings = new List<string>
+        {
+            "[max layer]",
+            "[basic reward item index]",
+            "[basic reward drop count]",
+            "[/basic reward drop count]",
+            "[base layer dungeon index]",
+            "[open slot key item index]",
+            "[open reward slot]",
+            "[/open reward slot]",
+            "[dungeon list]",
+            "[/dungeon list]",
+            "[drop list]",
+            "[/drop list]",
+        };
+        int Idx(string s) => strings.IndexOf(s);
+        var tokens = new List<PvfToken>
+        {
+            new(3, Idx("[max layer]")), new(0, 7),
+            new(3, Idx("[basic reward item index]")), new(0, 10307465),
+            new(3, Idx("[basic reward drop count]")), new(0, 4), new(0, 100), new(0, 5), new(0, 100), new(0, 6), new(0, 100), new(3, Idx("[/basic reward drop count]")),
+            new(3, Idx("[base layer dungeon index]")), new(0, 7601),
+            new(3, Idx("[open slot key item index]")), new(0, 10307466),
+            new(3, Idx("[open reward slot]")), new(0, 3), new(0, 1), new(0, 5), new(0, 2), new(0, 7), new(0, 3), new(3, Idx("[/open reward slot]")),
+            new(3, Idx("[dungeon list]")), new(0, 7601), new(0, 0), new(0, 8000), new(0, 7651), new(0, 1), new(0, 1500), new(0, 7701), new(0, 2), new(0, 500), new(3, Idx("[/dungeon list]")),
+            new(3, Idx("[drop list]")), new(0, 0), new(0, 1), new(0, 10307460), new(0, 8800), new(0, 1), new(0, 10307440), new(0, 1200), new(0, 1), new(3, Idx("[/drop list]")),
+            new(3, Idx("[drop list]")), new(0, 1), new(0, 2), new(0, 10307460), new(0, 8000), new(0, 1), new(0, 10307439), new(0, 2000), new(0, 1), new(3, Idx("[/drop list]")),
+            new(3, Idx("[drop list]")), new(0, 2), new(0, 3), new(0, 10307439), new(0, 7000), new(0, 1), new(0, 10307441), new(0, 3000), new(0, 1), new(3, Idx("[/drop list]")),
+        };
+        return new DazzlementTowerCatalog(tokens, i => strings[i]);
+    }
+
     internal static void RunCore()
     {
         int before = Count;
+        var catalog = CreateSampleCatalog();
+        That(catalog.SelectDungeon(_ => 0).DungeonId == 7601 &&
+            catalog.SelectDungeon(_ => 8000).DungeonId == 7651 &&
+            catalog.SelectDungeon(_ => 9500).DungeonId == 7701,
+            "眩惑地下城列表按区间权重精确抽样");
+        That(catalog.RollBasicRewardCount(_ => 0) == 4 &&
+            catalog.RollBasicRewardCount(_ => 100) == 5 &&
+            catalog.RollBasicRewardCount(_ => 200) == 6,
+            "眩惑基础邪念体数量按权重抽取 4/5/6");
+
         var boundary = DateTimeOffset.Parse("2026-10-29T06:00:00+08:00");
         var previous = DazzlementTowerAdmission.At(boundary.AddTicks(-1));
         var next = DazzlementTowerAdmission.At(boundary);
@@ -22,34 +70,69 @@ internal static class DazzlementTowerAdmissionTests
         That(ordinaryDay.Week == previous.Week && ordinaryDay.Day == previous.Day,
             "周三06:00切日不换周");
         previous = DazzlementTowerAdmission.At(boundary.AddDays(-3));
-        Bytes(DfoServer.Network.Builders.DazzlementTowerPackets.State(0), new byte[11], "1605 type0未入场完整11B正文");
-        Bytes(DfoServer.Network.Builders.DazzlementTowerPackets.State(1), [0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0],
+
+        Bytes(DazzlementTowerPackets.State(0), new byte[11], "1605 type0未入场完整11B正文");
+        Bytes(DazzlementTowerPackets.State(1), [0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0],
             "1605已用资格只写offset6，不把日用量写到层进度或领奖标志");
-        Bytes(DfoServer.Network.Builders.DazzlementTowerPackets.State(1, 7, 1, 1), [0, 7, 0, 0, 0, 1, 1, 0, 0, 0, 1],
-            "1605 type0完整编码7层进度、通关与周领奖标志");
-        Reject<InvalidDataException>(() => DfoServer.Network.Builders.DazzlementTowerPackets.State(2), "每日上限1不截断非法计数");
-        var progress = DazzlementTowerProgress.Initial(20261022);
+        Bytes(DazzlementTowerPackets.State(1, 7, 1, 1), [0, 7, 0, 0, 0, 1, 1, 0, 0, 0, 1],
+            "1605 type0完整编码7层进度、通关与未领周结算标志");
+        Reject<InvalidDataException>(() => DazzlementTowerPackets.State(2), "每日上限1不截断非法计数");
+
+        var progress = DazzlementTowerProgress.Initial(previous.Week);
         for (int floor = 1; floor <= 7; floor++)
-            progress = progress.AdvanceFloor(1000 + floor, floor, dropSpecialKey: floor is 3 or 6);
-        That(progress.Floor == 7 && progress.Cleared && progress.NormalKeys == 7 && progress.SpecialKeys == 2 &&
-            progress.AllowedSelectionCount == 3 && progress.StashBox.Length == 7,
-            "眩惑7层递进累积贮藏箱候选、普通钥匙与最多2把特殊死神之钥");
-        progress = progress.SelectRewards([0, 2, 5]);
-        Bytes(DfoServer.Network.Builders.DazzlementTowerPackets.ReaperKeys(progress.NormalKeys, progress.SpecialKeys),
-            [2, 7, 2], "1605 type2死神之钥通知");
-        Bytes(DfoServer.Network.Builders.DazzlementTowerPackets.SelectedRewards([0, 2, 5]),
-            [3, 3, 0, 2, 5], "1605 type3已选贮藏箱槽位通知");
-        Bytes(DfoServer.Network.Builders.DazzlementTowerPackets.SelectRewardReply(1, [0, 2, 5]),
-            [1, 3, 0, 2, 5], "1592眩惑奖励选择成功ACK");
-        That(progress.TryClaimWeeklyRewards(out var claimedProgress, out var claimedCards, out _) &&
-            claimedProgress.RewardClaimed && claimedCards.Select(c => c.Slot).SequenceEqual(new byte[] { 0, 2, 5 }) &&
-            !claimedProgress.TryClaimWeeklyRewards(out _, out _, out string? repeatErr) &&
-            repeatErr == "dazzlement-weekly-reward-already-claimed",
-            "眩惑第7层通关后按所选槽位结算周奖励且拒绝重复领取");
-        Bytes(DfoServer.Network.Builders.DazzlementTowerPackets.Bindings(new(previous,
+        {
+            progress = progress.AdvanceFloor(catalog, 5, [(10307460 + floor, 1)], out int? unlockedSlot);
+            int? expectedSlot = floor switch { 3 => 1, 5 => 2, 7 => 3, _ => null };
+            That(unlockedSlot == expectedSlot, $"第{floor}层精确开槽校验");
+        }
+        That(progress.ClearedFloors == 7 && progress.BasicRewardCount == 35 &&
+            progress.Slots.All(slot => slot is { Unlocked: true, Claimed: false }) &&
+            progress.Stash.Length == 7,
+            "眩惑7层递进累积基础邪念体、3个开锁选择槽与7格储物箱");
+        That(progress.EntryRejection(previous, catalog) == "dazzlement-weekly-floors-cleared",
+            "同周第7层通关后阻止继续入场");
+        That(progress.EntryRejection(next, catalog) == "dazzlement-unclaimed-weekly-reward",
+            "跨周仍有未领取奖励时阻断新周入场并置位 hasUnclaimedWeeklySettlement");
+
+        var rolloverView = progress.ToView(next, catalog, usedToday: 0);
+        That(rolloverView.ClearedFloors == 7 && rolloverView.AllCleared && rolloverView.HasUnclaimedWeeklySettlement &&
+            rolloverView.Slots[0] == new DazzlementSelectSlotView(false, true, 10307465, 35),
+            "跨周未领奖视图正确填充+0x78=1与0号位基础邪念体");
+        byte[] stateFullBytes = DazzlementTowerPackets.StateFull(rolloverView);
+        That(stateFullBytes[0] == 3 && stateFullBytes[1] == 7 && stateFullBytes[5] == 1 &&
+            stateFullBytes[6] == 0 && stateFullBytes[10] == 1 && stateFullBytes[11] == 4,
+            "1605 subType3 头部、4个选择槽与储物箱计数编码符合 ARAD.exe 006F8F20");
+
+        byte[] claimPayload = new byte[33];
+        claimPayload[0] = 4;
+        BitConverter.GetBytes(-1).CopyTo(claimPayload, 1);
+        BitConverter.GetBytes(10307465u).CopyTo(claimPayload, 5);
+        BitConverter.GetBytes(0).CopyTo(claimPayload, 9);
+        BitConverter.GetBytes(10307461u).CopyTo(claimPayload, 13);
+        BitConverter.GetBytes(2).CopyTo(claimPayload, 17);
+        BitConverter.GetBytes(10307463u).CopyTo(claimPayload, 21);
+        BitConverter.GetBytes(5).CopyTo(claimPayload, 25);
+        BitConverter.GetBytes(10307466u).CopyTo(claimPayload, 29);
+        That(DazzlementTowerPackets.TryParseClaimRequest(claimPayload, out var parsedClaim) &&
+            parsedClaim.Length == 4 && parsedClaim[0].StashSlotIndex == -1 && parsedClaim[1].StashSlotIndex == 0 &&
+            parsedClaim[2].StashSlotIndex == 2 && parsedClaim[3].StashSlotIndex == 5,
+            "1592 C2S 33B 请求解析符合 ARAD.exe 006F6980");
+        That(!DazzlementTowerPackets.TryParseClaimRequest(new byte[5], out _), "1592 非33B畸形载荷拒绝");
+
+        That(progress.TryPlanClaim(next, catalog, parsedClaim, out var claimedProgress, out var grants, out var claimedSlots, out _) &&
+            claimedSlots.SequenceEqual([0, 1, 2, 3]) &&
+            grants.Length == 4 && grants[0] == (10307465, 35) &&
+            claimedProgress.Week == next.Week && claimedProgress.ClearedFloors == 0 && !claimedProgress.HasUnclaimedUnlockedReward,
+            "跨周全部解锁奖励领完后重置为新周 B1 初始进度");
+        Bytes(DazzlementTowerPackets.ClaimReplySuccess(), [1], "1592领奖成功ACK为[1]");
+        Bytes(DazzlementTowerPackets.ClaimReplyError(0x7B), [0, 0x7B, 0], "1592二级密码失败码0x7B按u16小端编码");
+        Bytes(DazzlementTowerPackets.UpdateInventorySlot(0, -1, 0), [0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0],
+            "1606空储物箱槽按0xFFFFFFFF哨兵编码");
+        Bytes(DazzlementTowerPackets.Bindings(new(previous,
                 [new(1, 1, previous.Day, "眩惑", 0)])),
             [1, 4, 0, 0, 0, 0xD1, 0xA3, 0xBB, 0xF3, 0],
             "1608按CP936名称字节长度和职业构包，不把角色ID当名称写入");
+
         string root = Path.Combine(Path.GetTempPath(), "S5A9-dazzlement-" + Guid.NewGuid().ToString("N"));
         string path = Path.Combine(root, "game.db");
         try
@@ -64,7 +147,7 @@ internal static class DazzlementTowerAdmissionTests
             var character = characters[0];
             DungeonEntryCharge Charge(Character c, DazzlementTowerAdmission period) =>
                 new(null, 0, new(c.Id, 0, c.DungeonState!.LastAttempt + 1, Guid.NewGuid(), 1), 450001)
-                { DungeonId = 7601, Dazzlement = period };
+                { DungeonId = 7601, Dazzlement = period, DazzlementCatalog = catalog };
             void Sql(string sql)
             {
                 using var db = new SqliteConnection("Data Source=" + path + ";Pooling=False");
@@ -117,12 +200,14 @@ internal static class DazzlementTowerAdmissionTests
             DatabaseSchemaTests.RewindRaidLifecycle(path);
             // 眩惑账本在本线为 v107（公会及其余新增迁移已接在 120-143），回退点相应改为 v106。
             DatabaseSchemaTests.RemoveEmptyAuctionGoldFixtureSchema(path);
-            Sql("DROP TABLE account_dazzlement_tower_bindings; PRAGMA user_version=106");
+            Sql("DROP TABLE IF EXISTS character_dazzlement_tower_clears; DROP TABLE IF EXISTS character_dazzlement_tower_progress; DROP TABLE account_dazzlement_tower_bindings; PRAGMA user_version=106");
             repo = new CharacterRepository(path);
-            That(repo.LoadDazzlementTower(owner).Bindings.IsEmpty && repo.LoadCharacter(owner, character.Slot).Revision == character.Revision,
-                "v106升级建立空眩惑账本，保留旧角色资产与尝试号，不伪造历史绑定");
+            That(repo.LoadDazzlementTower(owner).Bindings.IsEmpty &&
+                repo.LoadDazzlementTowerProgress(owner, character.Id).ClearedFloors == 0 &&
+                repo.LoadCharacter(owner, character.Slot).Revision == character.Revision,
+                "v106升级建立空眩惑账本与进度表，保留旧角色资产与尝试号，不伪造历史绑定");
         }
         finally { if (Directory.Exists(root)) TestFiles.DeleteDirectory(root, true); }
-        Console.WriteLine($"PASS {Count - before} 眩惑日周边界、账号绑定、事务回滚和持久化断言");
+        Console.WriteLine($"PASS {Count - before} 眩惑日周边界、账号绑定、7层进度、1592协议、事务回滚和持久化断言");
     }
 }

@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using DfoServer.Game.Inventory.Models;
 using DfoServer.Game.Inventory.Services;
 using DfoServer.GameWorld.Dungeons;
@@ -11,7 +12,8 @@ namespace DfoServer.Game.Dungeons;
 // 这里只核对持有（第三列为 0 也核对）；第三列非 0 的入场扣除在 GameSession.EntryCost，已泛化到任意城镇的计次范围入场（客户端 018E6EDC 47702「消耗」）。
 internal static class ChannelTownDungeonRequirement
 {
-    public static string? Check(DungeonDefinition definition, InventorySnapshot inventory, EpicPieceCatalog? pieces, DateTimeOffset utcNow)
+    public static string? Check(DungeonDefinition definition, InventorySnapshot inventory, EpicPieceCatalog? pieces, DateTimeOffset utcNow,
+        ImmutableArray<DungeonFreePassCost> passes = default)
     {
         if (!definition.DeclaresRequiredItem)
             return null;
@@ -20,6 +22,8 @@ internal static class ChannelTownDungeonRequirement
             var rows = definition.RequiredItemRows;
             if (rows.IsEmpty || rows.Any(row => row.Third != 1)) return "channel-town-required-item-format";
             if (pieces is null) return "channel-town-required-item-unverifiable";
+            if (DungeonFreePassEntryCost.SelectAncientInfinite(inventory, pieces, utcNow, passes) is not null)
+                return null;
             return InventoryMaterialConsumptionService.Plan(inventory,
                 rows.Select(row => new ItemMaterialCost(row.ItemId, row.Count)).ToArray(), pieces, utcNow).Accepted
                 ? null : "ancient-required-items-insufficient";
@@ -28,8 +32,7 @@ internal static class ChannelTownDungeonRequirement
             return "channel-town-required-item-format";
         if (pieces is null)
             return "channel-town-required-item-unverifiable";
-        required = DaybreakEntryCost.Select(definition.Id, required, inventory, pieces, utcNow)!;
-        required = ParticularHellEntryCost.Select(definition.Id, required, inventory, pieces, utcNow)!;
+        required = DungeonFreePassEntryCost.Select(definition.Id, required, inventory, pieces, utcNow, passes)!;
         return InventoryMaterialConsumptionService.Plan(inventory, [new ItemMaterialCost(required.ItemId, required.Count)], pieces, utcNow).Accepted
             ? null
             : "channel-town-required-item:" + required.ItemId;

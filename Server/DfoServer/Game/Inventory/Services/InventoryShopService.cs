@@ -208,7 +208,7 @@ internal sealed class InventoryShopService(ItemCatalog catalog, NpcShopCatalog s
         int count = InventoryStackRuleService.NormalizeMoveCount(source.Core, request.Count);
         var template = catalog.Get(source.Core.ItemId);
         // 时装穿戴后位于 Equipment，不能只靠容器排除；宠物蛋和成宠仍按原事务出售。
-        if (template.Kind == ItemKind.Avatar || template.PvpFreeEquipment)
+        if (template.Kind == ItemKind.Avatar || template.PvpFreeEquipment || source.Core.IsRental)
             return InventoryResult.Reject();
         // 交易商人按名册收购价结算；名册只列兑换/特殊交易或不在名册内的商品沿用模板价。
         int price = shops.TradingSellGold(request.NpcContext, source.Core.ItemId)

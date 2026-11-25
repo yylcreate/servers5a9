@@ -1,17 +1,24 @@
 using System.Text.Json;
 using PvfLib;
 
+if (args is ["--anton-maps", var antonPvf, var antonEligibility, var antonOutput])
+{
+    AntonCompanionMapTests.Run(antonPvf, antonEligibility, antonOutput);
+    return;
+}
+
+if (args is ["--map-eligibility", var eligibilityServer, var eligibilityPvf, var eligibilityReport])
+{
+    SupportMapEligibilityTests.Run(eligibilityServer, eligibilityPvf, eligibilityReport);
+    return;
+}
+
 if (args is ["--behavior-decisions", var decisionReport])
 {
     SupportBehaviorTests.Run(null, decisionReport);
     return;
 }
 
-if (args is ["--account-support-ai", var accountDelta, var accountReport])
-{
-    AccountSupportAiTests.Run(accountDelta, accountReport);
-    return;
-}
 
 if (args is ["--nen-utilities", var utilitiesBefore, var utilitiesAfter, var utilitiesReport])
 {

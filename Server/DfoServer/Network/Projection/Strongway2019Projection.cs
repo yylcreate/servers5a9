@@ -54,7 +54,7 @@ internal sealed class Strongway2019Projection(Strongway2019RewardProjection? rew
     }
 
     // 必须在原Session释放Formal/选角之前调用，避免无个人clear的匹配胜者丢失原奖励身份。
-    public async Task BeforeDepartureAsync(GameConnectionContext context)
+    public async Task BeforeDepartureAsync(GameConnectionContext context, Func<SemaphoreSlim, bool>? alreadyHeld = null)
     {
         var current = context.Session.CurrentStrongway2019Match;
         var match = current ?? matching?.MatchFor(context.Session);
@@ -63,9 +63,17 @@ internal sealed class Strongway2019Projection(Strongway2019RewardProjection? rew
             if (ReferenceEquals(current, match) && context.Session.PartyDungeon is { } instance &&
                 context.Session.CaptureStrongway2019Run(instance) is { } run)
                 match.Competition.Exit(run, run.Scene.Identity);
-            await TerminalAsync(match);
+            await TerminalAsync(match, alreadyHeld);
         }
-        else if (context.Owner.IsCurrent && rewards?.Commit(context) is { } receipt) await rewards.CommittedAsync(context, receipt);
+        else if (context.Owner.IsCurrent)
+        {
+            try
+            {
+                if (rewards?.Commit(context) is { } receipt)
+                    await rewards.CommittedAsync(context, receipt);
+            }
+            catch (InvalidOperationException) when (!context.Owner.IsCurrent) { }
+        }
         matching?.Detach(context.Session);
     }
 
@@ -98,21 +106,32 @@ internal sealed class Strongway2019Projection(Strongway2019RewardProjection? rew
             try
             {
                 if (!Current() || delivery.TerminalSent) return;
-                // 原Session缓存提交回执；重复终局投影可重试失败提交，不重复发奖。
-                var receipt = rewards?.Commit(context);
-                // 胜者尚未取得原Session提交回执时保留发布位，不能将暂不可提交误记为终局已完成。
-                if (rewards is not null && terminal.WinnerSide == (int)notice.Side && receipt is null) return;
-                if (receipt is not null) await rewards!.CommittedAsync(context, receipt);
-                if (delivery.TerminalSent || !Current()) return;
-                byte winningSide = terminal.WinnerSide is { } side ? checked((byte)side) : byte.MaxValue;
-                // condition仅被原生存入结果，实际展示update不消费；不虚构原因枚举。
-                await SendAsync(context, () => context.Notify(NotiPacketType.DPL_E_DUNGEON_RESULT,
-                    Strongway2019Packets.Result(winningSide, 0), "strongway_result", Current));
-                lock (recipients)
+                bool acquired = false;
+                if (notice.AlreadyHeld?.Invoke(context.CommandGate) != true)
                 {
-                    delivery.TerminalSent = true;
-                    display.FirstTerminalTimestamp ??= Clock.GetTimestamp();
+                    if (!context.CommandGate.Wait(0)) return;
+                    acquired = true;
                 }
+                try
+                {
+                    // 原Session缓存提交回执；重复终局投影可重试失败提交，不重复发奖。
+                    var receipt = rewards?.Commit(context);
+                    // 胜者尚未取得原Session提交回执时保留发布位，不能将暂不可提交误记为终局已完成。
+                    if (rewards is not null && terminal.WinnerSide == (int)notice.Side && receipt is null) return;
+                    if (receipt is not null) await rewards!.CommittedAsync(context, receipt);
+                    if (delivery.TerminalSent || !Current()) return;
+                    byte winningSide = terminal.WinnerSide is { } side ? checked((byte)side) : byte.MaxValue;
+                    // condition仅被原生存入结果，实际展示update不消费；不虚构原因枚举。
+                    await SendAsync(context, () => context.Notify(NotiPacketType.DPL_E_DUNGEON_RESULT,
+                        Strongway2019Packets.Result(winningSide, 0), "strongway_result", Current));
+                    lock (recipients)
+                    {
+                        delivery.TerminalSent = true;
+                        display.FirstTerminalTimestamp ??= Clock.GetTimestamp();
+                    }
+                }
+                catch (InvalidOperationException) when (!context.Owner.IsCurrent) { return; }
+                finally { if (acquired) context.CommandGate.Release(); }
             }
             finally { delivery.Gate.Release(); }
         }
@@ -249,7 +268,8 @@ internal sealed class Strongway2019Projection(Strongway2019RewardProjection? rew
         {
             foreach (var row in group)
                 row.Match.Competition.ObserveClear(row.Member.Run, row.Member.Run.Scene.Identity, row.Notice.Death!.ClearFact!);
-            await TerminalAsync(group.Key);
+            var heldGates = group.SelectMany(row => row.Notice.Members.Select(m => m.Actor.Session.CommandGate)).ToHashSet();
+            await TerminalAsync(group.Key, heldGates.Contains);
         }
     }
 
@@ -284,10 +304,10 @@ internal sealed class Strongway2019Projection(Strongway2019RewardProjection? rew
             rows.All(row => row.Notice.Scene!.Snapshot.CurrentMap.Id == scene.Snapshot.CurrentMap.Id &&
                 row.Notice.Scene.Snapshot.CurrentMap.Position == scene.Snapshot.CurrentMap.Position);
     }
-    public async Task TerminalAsync(Strongway2019Match match)
+    public async Task TerminalAsync(Strongway2019Match match, Func<SemaphoreSlim, bool>? alreadyHeld = null)
     {
         if (match.Competition.Snapshot.Terminal is null) return;
         if (rewards is not null && (!rewards.FreezeMatch(match) || !await rewards.RecoverReadyRecipientsAsync(match))) return;
-        await PublishAsync(Members(match).Select(row => new Strongway2019Notice(Strongway2019NoticeKind.Terminal, match, row.Member, row.Side)));
+        await PublishAsync(Members(match).Select(row => new Strongway2019Notice(Strongway2019NoticeKind.Terminal, match, row.Member, row.Side, AlreadyHeld: alreadyHeld)));
     }
 }

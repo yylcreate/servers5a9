@@ -14,6 +14,11 @@ namespace DfoServer;
 
 internal static partial class Strongway2019HandlerTests
 {
+    // v214起奖励背包有空位时直接入包；按实例列出本角色持有的该奖励数量，用于核对唯一完整实例。
+    static int[] HeldReward(DfoServer.Persistence.CharacterRepository repository, DfoServer.Game.Accounts.AccountOwners.Lease owner,
+        ushort character, int itemId) => [.. repository.List(owner).Single(role => role.Id == character)
+            .Inventory.Items.Where(item => item.Core.ItemId == itemId).Select(item => (int)item.Core.Count)];
+
     public static async Task RunAsync()
     {
         int before = Count;
@@ -57,7 +62,7 @@ internal static partial class Strongway2019HandlerTests
     {
         int before = Count;
         var activity = new Strongway2019Catalog(archive);
-        using var f = new Strongway2019MatchingTests.Fixture(towns, activity);
+        using var f = new Strongway2019MatchingTests.Fixture(towns, activity, rewardItems: resources.Items);
         var first = f.Team(); var second = f.Team(); var sessions = first.Concat(second).ToArray();
         var matching = new Strongway2019MatchingService(f.Parties, activity, f.Clock);
         using var log = new ServerLog(Path.Combine(Path.GetTempPath(), "strongway-handler-resources-" + Guid.NewGuid().ToString("N")));
@@ -172,8 +177,8 @@ internal static partial class Strongway2019HandlerTests
             await Task.WhenAll(senders.Select(sender => sender.DrainAsync()));
             That(frames.All(rows => rows.Count(row => row.Opcode == 1494) == 1 && rows.All(row => row.Opcode != 522)) &&
                 first.All(session => MailCount(session) == 0) && second.All(session => MailCount(session) == 1) &&
-                frames.Skip(4).All(rows => rows.Count(row => row.Opcode == (ushort)NotiPacketType.MAILBOX_ALARM) == 1),
-                "重复终局只投影一次1494，522不添加未证ACK");
+                frames.All(rows => rows.All(row => row.Opcode != (ushort)NotiPacketType.MAILBOX_ALARM)),
+                "重复终局只投影一次1494，522不添加未证ACK；胜方奖励背包有空位直接入包，不另发邮件提示");
             That(first.All(session => Statistics(session) == new Strongway2019Statistics(0, 0, 0, 0)) &&
                 second.All(session => Statistics(session) == new Strongway2019Statistics(1, 0, 0, 0)) &&
                 frames.Take(4).All(rows => rows.All(row => row.Opcode != 1491)) &&
@@ -197,8 +202,8 @@ internal static partial class Strongway2019HandlerTests
         Task<CommandResult> Symbol(int connection, uint side, uint kind, uint value) =>
             commands.DispatchAsync(contexts[connection], new Packet(1, 1525,
                 Network.Builders.Strongway2019Packets.Symbol(side, kind, value)[1..]));
-        int MailCount(DfoServer.Game.Session.GameSession session) => f.Repository.LoadMailbox(
-            session.CaptureSocialActor()!.Owner, session.Selected!.Id, f.Clock.GetUtcNow().ToUnixTimeSeconds()).Entries.Length;
+        int MailCount(DfoServer.Game.Session.GameSession session) => Strongway2019MatchingTests.Delivered(f.Repository,
+            session.CaptureSocialActor()!.Owner, session.Selected!.Id, f.Clock.GetUtcNow().ToUnixTimeSeconds());
         Strongway2019Statistics Statistics(DfoServer.Game.Session.GameSession session) => f.Repository.ReadStrongway2019Statistics(
             session.CaptureSocialActor()!.Owner, session.Selected!.Id);
     }
@@ -213,7 +218,7 @@ internal static partial class Strongway2019HandlerTests
     {
         int before = Count;
         var activity = new Strongway2019Catalog(archive);
-        using var f = new Strongway2019MatchingTests.Fixture(towns, activity);
+        using var f = new Strongway2019MatchingTests.Fixture(towns, activity, rewardItems: resources.Items);
         var first = f.Team(); var second = f.Team(); var sessions = first.Concat(second).ToArray();
         var matching = new Strongway2019MatchingService(f.Parties, activity, f.Clock);
         var ticket = matching.Queue(first[0], first.Select(session => session.PrepareStrongway2019Admission(5360, true)!).ToArray())!;
@@ -254,9 +259,9 @@ internal static partial class Strongway2019HandlerTests
             await Task.WhenAll(senders.Where((_, index) => index != closedConnection).Select(sender => sender.DrainAsync()));
             That(failure is null && first[1].CurrentStrongway2019Match is null &&
                 results.Where((_, index) => index != closedConnection).All(count => count == 1) &&
-                second.All(session => f.Repository.LoadMailbox(session.CaptureSocialActor()!.Owner, session.Selected!.Id,
-                    f.Clock.GetUtcNow().ToUnixTimeSeconds()).Entries.Length == 1),
-                "单收件sender已关闭（含获胜1491）仍发布其余七连接、完成获胜四邮件，重试后BeforeDeparture可Detach且不重复结果");
+                second.All(session => Strongway2019MatchingTests.Delivered(f.Repository, session.CaptureSocialActor()!.Owner,
+                    session.Selected!.Id, f.Clock.GetUtcNow().ToUnixTimeSeconds()) == 1),
+                "单收件sender已关闭（含获胜1491）仍发布其余七连接、完成获胜四份奖励，重试后BeforeDeparture可Detach且不重复结果");
             if (winnerProfiles)
                 That(second.All(session => f.Repository.ReadStrongway2019Statistics(session.CaptureSocialActor()!.Owner,
                     session.Selected!.Id) == new Strongway2019Statistics(1, 0, 0, 0)) &&
@@ -279,7 +284,7 @@ internal static partial class Strongway2019HandlerTests
     public static async Task RunStaleOwnerResourcesAsync(PvfArchive archive, TownCatalog towns, ItemResources resources)
     {
         int before = Count;
-        using var f = new Strongway2019MatchingTests.Fixture(towns, new Strongway2019Catalog(archive));
+        using var f = new Strongway2019MatchingTests.Fixture(towns, new Strongway2019Catalog(archive), rewardItems: resources.Items);
         var session = f.Team()[0]; var actor = session.CaptureSocialActor()!;
         using var log = new ServerLog(Path.Combine(Path.GetTempPath(), "strongway-handler-stale-" + Guid.NewGuid().ToString("N")));
         var projection = new Strongway2019Projection(new Strongway2019RewardProjection(resources.Items, f.Repository, log));
@@ -299,7 +304,7 @@ internal static partial class Strongway2019HandlerTests
     {
         int before = Count;
         var activity = new Strongway2019Catalog(archive);
-        using var f = new Strongway2019MatchingTests.Fixture(towns, activity);
+        using var f = new Strongway2019MatchingTests.Fixture(towns, activity, rewardItems: resources.Items);
         var first = f.Team(); var second = f.Team(); var sessions = first.Concat(second).ToArray();
         var matching = new Strongway2019MatchingService(f.Parties, activity, f.Clock);
         var ticket = matching.Queue(first[0], first.Select(session => session.PrepareStrongway2019Admission(5360, true)!).ToArray())!;
@@ -338,8 +343,8 @@ internal static partial class Strongway2019HandlerTests
             foreach (var stop in stops) stop.Dispose();
         }
         Console.WriteLine($"PASS {Count - before} 首期真实Loading退出固定胜队奖励");
-        int MailCount(DfoServer.Game.Session.GameSession session) => f.Repository.LoadMailbox(
-            session.CaptureSocialActor()!.Owner, session.Selected!.Id, f.Clock.GetUtcNow().ToUnixTimeSeconds()).Entries.Length;
+        int MailCount(DfoServer.Game.Session.GameSession session) => Strongway2019MatchingTests.Delivered(f.Repository,
+            session.CaptureSocialActor()!.Owner, session.Selected!.Id, f.Clock.GetUtcNow().ToUnixTimeSeconds());
     }
 
     public static Task RunAutomaticReturnResourcesAsync(PvfArchive archive, TownCatalog towns, ItemResources resources) =>
@@ -352,7 +357,7 @@ internal static partial class Strongway2019HandlerTests
     {
         int before = Count;
         var activity = new Strongway2019Catalog(archive);
-        using var f = new Strongway2019MatchingTests.Fixture(towns, activity);
+        using var f = new Strongway2019MatchingTests.Fixture(towns, activity, rewardItems: resources.Items);
         var first = f.Team(); var second = f.Team(); var sessions = first.Concat(second).ToArray();
         var matching = new Strongway2019MatchingService(f.Parties, activity, f.Clock);
         var ticket = matching.Queue(first[0], first.Select(session => session.PrepareStrongway2019Admission(5360, true)!).ToArray())!;
@@ -441,7 +446,7 @@ internal static partial class Strongway2019HandlerTests
                 var channel = second[0].ChannelEntry;
                 second[0].ReturnToRoster();
                 var replacement = f.Takeover(original.Owner);
-                var reopened = new DfoServer.Persistence.CharacterRepository(f.DatabasePath);
+                var reopened = new DfoServer.Persistence.CharacterRepository(f.DatabasePath, rewardItems: resources.Items);
                 var restored = new DfoServer.Game.Session.GameSession(reopened, towns, replacement, entry: channel,
                     timeProvider: f.Clock, strongway2019Catalog: activity, strongway2019AntiEvil: _ => 5400);
                 using var newStop = new CancellationTokenSource(); using var newOutput = new MemoryStream();
@@ -461,17 +466,17 @@ internal static partial class Strongway2019HandlerTests
                         newFrames.Single(row => row.Opcode == 1491).Body.SequenceEqual(
                             Network.Builders.Strongway2019ProfilePackets.CharacterData(new(1, 0, 0, 0), activity.DungeonStartDelay)),
                         "匹配获胜后新Repository与新Session只恢复持久胜场，1491真实发送且不复活旧Run或Match");
-                    var mail = reopened.LoadMailbox(replacement, original.Character.Id, f.Clock.GetUtcNow().ToUnixTimeSeconds());
-                    That(mail.Entries is [{ Attachments: [{ Item.Core: { ItemId: 490012737, Count: 1 } }] }],
-                        "新Session读取匹配唯一737完整附件，重建仓储不重复发奖或丢失收件身份");
+                    That(reopened.LoadMailbox(replacement, original.Character.Id, f.Clock.GetUtcNow().ToUnixTimeSeconds()).Entries.IsEmpty &&
+                        HeldReward(reopened, replacement, original.Character.Id, 490012737) is [1],
+                        "新Session读取匹配唯一737完整背包实例，重建仓储不重复发奖或丢失收件身份");
                     await projection.BeforeDepartureAsync(contexts[4]);
                     await projection.TerminalAsync(entry.Match);
                     await projection.SymbolAsync(entry.Match, 1, 6, 99);
                     await newSender.DrainAsync();
                     That(restored.Phase == DfoServer.Game.Session.SessionPhase.Town && restored.CurrentStrongway2019Match is null &&
                         newFrames.Count == 1 && reopened.ReadStrongway2019Statistics(replacement, original.Character.Id).MatchingWins == 1 &&
-                        reopened.LoadMailbox(replacement, original.Character.Id, f.Clock.GetUtcNow().ToUnixTimeSeconds()).Entries.Length == 1,
-                        "旧owner/context终局、HUD及断线清理不能向新连接发包、重记胜场或重复737邮件");
+                        Strongway2019MatchingTests.Delivered(reopened, replacement, original.Character.Id, f.Clock.GetUtcNow().ToUnixTimeSeconds()) == 1,
+                        "旧owner/context终局、HUD及断线清理不能向新连接发包、重记胜场或重复发放737");
                 }
                 finally { restored.End(); }
             }
@@ -484,8 +489,8 @@ internal static partial class Strongway2019HandlerTests
             foreach (var stop in stops) stop.Dispose();
         }
         Console.WriteLine($"PASS {Count - before} 首期真实八连接终局延迟自动返城与忙门重试");
-        int MailCount(DfoServer.Game.Session.GameSession session) => f.Repository.LoadMailbox(
-            session.CaptureSocialActor()!.Owner, session.Selected!.Id, f.Clock.GetUtcNow().ToUnixTimeSeconds()).Entries.Length;
+        int MailCount(DfoServer.Game.Session.GameSession session) => Strongway2019MatchingTests.Delivered(f.Repository,
+            session.CaptureSocialActor()!.Owner, session.Selected!.Id, f.Clock.GetUtcNow().ToUnixTimeSeconds());
         Strongway2019Statistics Statistics(DfoServer.Game.Session.GameSession session) => f.Repository.ReadStrongway2019Statistics(
             session.CaptureSocialActor()!.Owner, session.Selected!.Id);
     }
@@ -506,7 +511,7 @@ internal static partial class Strongway2019HandlerTests
     {
         int before = Count;
         var activity = new Strongway2019Catalog(archive);
-        using var f = new Strongway2019MatchingTests.Fixture(towns, activity);
+        using var f = new Strongway2019MatchingTests.Fixture(towns, activity, rewardItems: resources.Items);
         var first = f.Team(); var second = f.Team(); var sessions = first.Concat(second).ToArray();
         var matching = new Strongway2019MatchingService(f.Parties, activity, f.Clock, serverEvents: f.Events);
         var ticket = matching.Queue(first[0], first.Select(session => session.PrepareStrongway2019Admission(5360, true)!).ToArray())!;
@@ -598,8 +603,8 @@ internal static partial class Strongway2019HandlerTests
             foreach (var stop in stops) stop.Dispose();
         }
         Console.WriteLine($"PASS {Count - before} 首期八连接600秒超时FF00无奖与资源延迟原路径返城");
-        int MailCount(DfoServer.Game.Session.GameSession session) => f.Repository.LoadMailbox(
-            session.CaptureSocialActor()!.Owner, session.Selected!.Id, f.Clock.GetUtcNow().ToUnixTimeSeconds()).Entries.Length;
+        int MailCount(DfoServer.Game.Session.GameSession session) => Strongway2019MatchingTests.Delivered(f.Repository,
+            session.CaptureSocialActor()!.Owner, session.Selected!.Id, f.Clock.GetUtcNow().ToUnixTimeSeconds());
         Strongway2019Statistics Statistics(DfoServer.Game.Session.GameSession session) => f.Repository.ReadStrongway2019Statistics(
             session.CaptureSocialActor()!.Owner, session.Selected!.Id);
     }

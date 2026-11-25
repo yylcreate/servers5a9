@@ -37,7 +37,8 @@ internal sealed partial class GameSession
         var prepared = store.ReadLukeRewardRecovery(owner, committed.Character, identity).Prepared;
         if (before is null) return (true, (InventoryResult?)null, prepared);
         Selected = before.Id == target.Id ? committed.Character :
-            before with { Inventory = before.Inventory with { AccountWallet = committed.Character.Inventory.AccountWallet } };
+            before with { Inventory = before.Inventory with { AccountWallet = committed.Character.Inventory.AccountWallet,
+                EpicCollection = committed.Character.Inventory.EpicCollection } };
         var refresh = new InventoryResult(true, 0, new(before.Inventory, Selected.Inventory, "raid_reward"))
         {
             Receipt = new(Selected, owner.Generation, SelectionEpoch)

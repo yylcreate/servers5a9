@@ -140,7 +140,7 @@ internal static class QuestRelationProgress
     static bool HasSolveDialogue(StoryQuest quest) => quest.Definition?.Fields.Any(field =>
         (field.Name is "solve message" or "male solve message" && field.Values.Length == 1 ||
          field.Name == "solve message depend on job" && field.Values.Length > 1) &&
-        field.Values[^1] is { Type: 6, Text: { } text } && !string.IsNullOrWhiteSpace(text)) == true;
+        field.Values[^1] is { Type: 6 or 8, Text: { } text } && !string.IsNullOrWhiteSpace(text)) == true;
 
     public static StoryQuest? TerminalClearDialogue(StoryQuest parent, QuestCatalog quests) =>
         SequentialParent(parent,quests) && quests.Get(parent.IntData[^1]) is { } child && ClearDialogueChild(child,quests)

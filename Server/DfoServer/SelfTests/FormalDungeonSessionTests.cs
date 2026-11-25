@@ -45,7 +45,7 @@ internal static partial class FormalDungeonSessionTests
         Lifecycle(14);
         OrdinaryJobs();
         OtherAdmissions();
-        LostLandSessionTests.Run(towns, pvf, characters);
+        LostLandSessionTests.Run(towns, pvf, characters, itemResources.Items);
         RejectedEntry();
         Reservation();
         ObjectKeyReuse();

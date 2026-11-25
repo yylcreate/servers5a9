@@ -318,6 +318,9 @@ internal static class StackableActionTests
         That(StackableActionCatalog.Parse(new("[story book]", [3108])) is
             { Status: StackableActionParseStatus.Parsed, Identity.ClientType: 139, Parser.Business: StackableActionBusinessStatus.ExistingVariants },
             "故事簿在统一动作注册中关联139及已接入业务，不影响其它待接入动作");
+        That(StackableActionCatalog.Parse(new("[move map]", [9, 6, 300, 270, 0])) is
+            { Status: StackableActionParseStatus.Parsed, Identity.ClientType: 102, Parser.Business: StackableActionBusinessStatus.ExistingVariants },
+            "瞬移胶囊[move map]在统一动作注册中关联102及已接入业务");
         That(StackableActionCatalog.ParseFile(new StackableFile(1, "stackable/bad.stk", null, null, null, null, null, null, [])
             { HasActionType = true }).Status == StackableActionParseStatus.InvalidDeclaration,
             "存在但无唯一合法声明的动作不是无动作");

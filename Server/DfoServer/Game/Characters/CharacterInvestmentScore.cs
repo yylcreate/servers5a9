@@ -11,6 +11,7 @@ internal sealed record CharacterInvestmentSnapshot(InvestmentSnapshot Equipment,
 {
     // 官方风格战斗力（cp-official/v1）的永久属性来源；建设分不读取。
     public PermanentStatBonuses Permanent { get; init; } = PermanentStatBonuses.Empty;
+    public ImmutableSortedSet<int> EpicCollection { get; init; } = [];
 }
 internal sealed record CharacterInvestmentPart(string Module, string Source, int Score, bool Partial, bool Capped, string Note)
 {
@@ -46,7 +47,11 @@ internal static class CharacterInvestmentScore
         var box = character.CollectBox;
         return new(basis, character.Level, character.Job, character.GrowType, worn,
             new(box.SelectedBox, box.Items.IsDefault ? default : [.. box.Items],
-                box.Expirations.IsDefault ? default : [.. box.Expirations])) { Permanent = character.PermanentStats };
+                box.Expirations.IsDefault ? default : [.. box.Expirations]))
+        {
+            Permanent = character.PermanentStats,
+            EpicCollection = character.Inventory.EpicCollection
+        };
     }
 
     // 目录查询均在owner外；仅解析已装宿主及其依赖，不扫描玩家仓库或全PVF。

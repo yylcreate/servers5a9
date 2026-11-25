@@ -27,7 +27,8 @@ internal sealed partial class CharacterHandler(CharacterCatalog characters, Town
     ImperialArenaProjection? imperialArena = null, RaidHandler? raids = null,
     PvpTotalTeamProjection? totalTeamProjection = null, PvpMissionProjection? pvpMissions = null,
     DfoServer.Game.Pvp.PvpMissionBook? missionBook = null, ItemCatalog? renameItems = null,
-    SelectionContentsProjection? selectionContents = null, Strongway2019Projection? strongway2019 = null, BattlePassProjection? battlePass = null) : IGameCommandModule
+    SelectionContentsProjection? selectionContents = null, Strongway2019Projection? strongway2019 = null,
+    BattlePassProjection? battlePass = null, InventoryProjection? inventoryProjection = null) : IGameCommandModule
 {
     public void Register(GameCommandRegistry commands)
     {
@@ -51,15 +52,24 @@ internal sealed partial class CharacterHandler(CharacterCatalog characters, Town
 
     async Task<CommandResult> ChangePvpPrivateToNormalAsync(GameConnectionContext context, Packet request)
     {
-        var converted = context.Session.ConvertSelectedPvpPrivateToNormal();
+        var (converted, stripResult) = request.Body.Length == 0 && !context.BlocksTownActions
+            ? context.Session.ConvertSelectedPvpPrivateToNormal(renameItems)
+            : default;
         if (converted is null)
         {
             await context.Reply(CmdPacketType.CHANGE_PVP_PRIVATE_TO_NOMAL, [0, 19, 0], "pvp_private_convert_rejected");
             return CommandResult.Handled;
         }
         await context.Reply(CmdPacketType.CHANGE_PVP_PRIVATE_TO_NOMAL, [1], "pvp_private_converted");
-        await context.Notify(NotiPacketType.USERINFO, TownPackets.Actor(converted, context.Session.ReadPvpGrade(converted), context.Channel,
-            adventureName: context.Session.ReadAdventureName(), premiumPcRoom: context.Session.PremiumPcRoom, returningAdventurerType: context.Session.ReturningAdventurerType, marriage: context.MarriageAppearance), "pvp_private_converted_actor");
+        if (stripResult is { Accepted: true, Plan.Changed: true } && inventoryProjection is not null)
+            await inventoryProjection.RefreshAsync(context, stripResult);
+        if (stripResult is not { Accepted: true, Plan.Changed: true } || inventoryProjection is null ||
+            !stripResult.Plan.ChangedSlots.Any(slot => slot.List == DfoServer.Game.Inventory.Models.InventoryListType.Equipment))
+        {
+            projection.Refresh(context);
+            await context.Notify(NotiPacketType.USERINFO, TownPackets.Actor(converted, context.Session.ReadPvpGrade(converted), context.Channel,
+                adventureName: context.Session.ReadAdventureName(), premiumPcRoom: context.Session.PremiumPcRoom, returningAdventurerType: context.Session.ReturningAdventurerType, marriage: context.MarriageAppearance), "pvp_private_converted_actor");
+        }
         log.Write("pvp_private_converted", new { Connection = context.Id, Character = converted.Id, converted.Revision });
         return CommandResult.Handled;
     }
@@ -148,6 +158,18 @@ internal sealed partial class CharacterHandler(CharacterCatalog characters, Town
             return CommandResult.Handled;
         }
         try { context.Session.SelectFromRosterIndex(selection, goldLimits, resumeTown); }
+        catch (DfoServer.Game.Creatures.CreatureResourceCapacityException)
+        {
+            var rejectedEpoch = context.Session.SelectionEpoch;
+            log.Write("select_failed", new { Connection = context.Id,
+                Reason = DfoServer.Game.Creatures.CreatureResourceSafety.CapacityReason, Channel = context.Channel.Number });
+            await context.Reply(CmdPacketType.SELECT_CHARACTER, [0, 96, 0], "creature_resource_recovery_rejected");
+            await context.Notify(NotiPacketType.SERVER_NOTICE_MESSAGE,
+                ServerNoticePackets.Information(DfoServer.Game.Creatures.CreatureResourceSafety.CapacityMessage),
+                "creature_resource_recovery_capacity", () => context.Owner.Execute(() => context.Session.Selected is null &&
+                    context.Session.SelectionEpoch == rejectedEpoch));
+            return CommandResult.Handled;
+        }
         catch (DfoServer.Game.Raids.RaidAdmissionException error)
         {
             log.Write("select_failed", new { Connection = context.Id, Reason = error.Message, Channel = context.Channel.Number });
@@ -174,6 +196,7 @@ internal sealed partial class CharacterHandler(CharacterCatalog characters, Town
         if (refundedWarSeats > 0)
             log.Write("evildom_war_entry_refunded", new { Connection = context.Id, Character = context.Session.Selected!.Id, Seats = refundedWarSeats });
         var c = context.Session.Selected!;
+        var selectedEpoch = context.Session.SelectionEpoch;
         log.Write("selected", new { Connection = context.Id, Character = c.Id, c.Position, c.Return, c.Revision, ResumeTown = resumeTown, NativeSwitch = nativeSwitch,
             UserMode = context.Session.Mode.ToString(), UserState = context.Session.GetState().ToString() });
         if (createdBase)
@@ -185,6 +208,14 @@ internal sealed partial class CharacterHandler(CharacterCatalog characters, Town
             await context.Notify(NotiPacketType.EXPERT_JOB_INFO, ExpertJobPackets.Info(selected, expertJobs, includeQualifications: true), "expert_job_info");
         context.Session.MarkReady();
         context.HasEnteredWorld = true;
+        if (context.Session.CreatureRecoveredOnSelection)
+        {
+            log.Write("creature_resource_recovered", new { Connection = context.Id, Character = c.Id, Epoch = selectedEpoch });
+            await context.Notify(NotiPacketType.SERVER_NOTICE_MESSAGE,
+                ServerNoticePackets.Information(DfoServer.Game.Creatures.CreatureResourceSafety.RecoveredMessage),
+                "creature_resource_recovered", () => context.Owner.Execute(() => context.Session.Ready &&
+                    context.Session.Selected?.Id == c.Id && context.Session.SelectionEpoch == selectedEpoch));
+        }
         if (strongway2019 is not null) await strongway2019.RecoverRewardsAsync(context);
         if (warRewards is not null)
         {

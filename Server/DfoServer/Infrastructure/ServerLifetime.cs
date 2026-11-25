@@ -51,11 +51,12 @@ internal static class ServerLifetime
             watcher.Renamed += (_, _) => RequestStop();
             if (File.Exists(Path.Combine(options.LogDirectory, "stop.request")))
                 throw new InvalidDataException("Remove prior stop.request before starting a new run");
-            await ServerRuntime.Create(options, pvf, repository, towns, characters, learning, itemResources, log, quests,
+            var host = StartupStage.Run(log, "Runtime construction", () => ServerRuntime.Create(options, pvf, repository, towns, characters, learning, itemResources, log, quests,
                 adventureCatalog: adventureCatalog, growthCatalog: growthCatalog, promotions: promotions,
                 promotionConfiguration: promotionConfiguration,
                 enablePromotionPage: options.EnablePromotionPage,
-                epicRoad2019Enabled: options.EpicRoad2019Enabled, dungeonCatalog: dungeonCatalog).RunAsync(stop.Token);
+                epicRoad2019Enabled: options.EpicRoad2019Enabled, dungeonCatalog: dungeonCatalog));
+            await host.RunAsync(stop.Token);
         }
         finally
         {

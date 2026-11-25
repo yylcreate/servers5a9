@@ -32,6 +32,7 @@ internal sealed partial class ItemCatalog
     readonly ConcurrentDictionary<int, Lazy<LegacyStatusConsumableDefinition?>> legacyStatusConsumables = new();
     readonly ConcurrentDictionary<int, Lazy<FatigueConsumableDefinition?>> fatigueConsumables = new();
     readonly ConcurrentDictionary<int, Lazy<ActionConsumableDefinition?>> actionConsumables = new();
+    readonly ConcurrentDictionary<int, Lazy<ItemChangeDefinition?>> itemChanges = new();
     readonly ConcurrentDictionary<int, Lazy<InventoryExpansionDefinition?>> inventoryExpansions = new();
     readonly ConcurrentDictionary<int, Lazy<EquipmentPeriodChangeDefinition?>> periodChanges = new();
     readonly ConcurrentDictionary<int, Lazy<StackableFile>> stackableDefinitions = new();
@@ -80,6 +81,7 @@ internal sealed partial class ItemCatalog
     readonly Lazy<ImmutableArray<CosmoPassCost>> cosmoPasses;
     readonly Lazy<ImmutableArray<LegendHellPassCost>> legendHellPasses;
     readonly Lazy<ImmutableArray<OrdinaryHellPassCost>> ordinaryHellPasses;
+    readonly Lazy<ImmutableArray<DungeonFreePassCost>> dungeonFreePasses;
     readonly Lazy<RuneSystemFile> runeSystem;
     readonly Lazy<TalismanRefineCost> talismanRefineCost;
     readonly Lazy<TalismanCompoundCost> talismanCompoundCost;
@@ -111,6 +113,7 @@ internal sealed partial class ItemCatalog
         cosmoPasses = new(() => CosmoPassCost.Load(archive));
         legendHellPasses = new(() => LegendHellPassCost.Load(archive));
         ordinaryHellPasses = new(() => OrdinaryHellPassCost.Load(archive));
+        dungeonFreePasses = new(() => DungeonFreePassCost.Load(archive));
         runeSystem = new(() => RuneSystemFile.Parse(
             archive.ReadTokens("etc/runesystem.etc"), archive.ResolveString));
         talismanRefineCost = new(() => TalismanRefineCost.Parse(runeSystem.Value));
@@ -396,6 +399,8 @@ internal sealed partial class ItemCatalog
         .Where(row => stackable.ContainsKey(row.ItemId) && Get(row.ItemId).Kind == ItemKind.Material).ToImmutableArray();
     public ImmutableArray<OrdinaryHellPassCost> OrdinaryHellPasses() => ordinaryHellPasses.Value
         .Where(row => stackable.ContainsKey(row.ItemId) && Get(row.ItemId).Kind is ItemKind.Material or ItemKind.Quest).ToImmutableArray();
+    public ImmutableArray<DungeonFreePassCost> DungeonFreePasses() => dungeonFreePasses.Value
+        .Where(row => stackable.ContainsKey(row.ItemId) && Get(row.ItemId).Kind is ItemKind.Material or ItemKind.Quest).ToImmutableArray();
 
     public IReadOnlyList<(int ItemId, int Count)>? NeededMaterials(int id)
     {
@@ -517,6 +522,15 @@ internal sealed partial class ItemCatalog
         if (!stackable.TryGetValue(id, out var path)) return null;
         return actionConsumables.GetOrAdd(id, key => new(() => ActionConsumableDefinition.Parse(
             RecoveryConsumableFile.Parse(key, "stackable/" + path, pvf.ReadTokens("stackable/" + path), pvf.ResolveString), Get(key)))).Value;
+    }
+
+    public ItemChangeDefinition? ItemChange(int id)
+    {
+        if (!stackable.TryGetValue(id, out var path)) return null;
+        return itemChanges.GetOrAdd(id, key => new(() =>
+            StackableDefinition(key) is { } raw &&
+            StackableActionCatalog.Arguments(raw) is { Label: ItemChangeDefinition.Label, Parameters.Count: 0 }
+                ? ItemChangeDefinition.Parse(pvf.ReadTokens("stackable/" + path), pvf.ResolveString) : null)).Value;
     }
 
     public SharedEffectConsumableDefinition? SharedEffect(int id)
@@ -765,6 +779,10 @@ internal sealed partial class ItemCatalog
             CannotBeHiddenByCloneTitle = isEquipment && text.ContainsString("item category", "cannot be hidden by clone title"),
             AvatarGiftType = isEquipment ? null : AvatarTypeSelectionFile.GiftType(text),
             EmblemTargetSockets = kind == ItemKind.Emblem ? ReadEmblemTargetSockets(text) : (ushort)0,
+            IsEquipmentSocketOpener = !isEquipment && kind == ItemKind.Consumable &&
+                normalizedStackableType == "[etc] 0" && !text.Has("action type") && !text.Has("booster info") &&
+                (name is "镶嵌栏开启装置" or "[活动]镶嵌栏开启装置" ||
+                 Path.GetFileNameWithoutExtension(path ?? "").Contains("makesocket", StringComparison.OrdinalIgnoreCase)),
             GuardianGemEffects = kind == ItemKind.GuardianGem ? ReadGuardianGemEffects(text) : [],
             ExperiencePercent = isEquipment ? ReadExperiencePercent(text) : 0,
             QuickSlotEquipment = isEquipment && slot == QuickSlotEquipmentDefinition.EquipmentType

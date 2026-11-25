@@ -400,7 +400,16 @@ internal static class SqliteMigrations
         new(213, "金币寄售本金来源与延续托管", AuctionGoldSchema.Upgrade),
         new(214, "通关奖励直接入包回执", ClearRewardDeliverySchema.Upgrade),
         new(215, "强者之路活动账号领奖", (db, tx) => Execute(db, tx, Strongway2019EventSchema.Definition.Replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ", StringComparison.Ordinal))),
+        new(216, "角色正式副本最佳通关时间", DungeonBestClearTimeSchema.Upgrade),
+        new(217, "眩惑之塔层数进度、储物箱与通关回执", DazzlementTowerSchema.UpgradeProgress),
+        new(218, "账号史诗收集", static (db, tx) => Execute(db, tx, EpicCollectionSchema.Definition)),
+        new(219, "账号注销后保留身份记录", static (db, tx) =>
+        {
+            if (!KnownTable(db, tx, "retired_accounts", RetiredAccountsSchema)) Execute(db, tx, RetiredAccountsSchema);
+        }),
     ];
+
+    const string RetiredAccountsSchema = "CREATE TABLE retired_accounts(account_id TEXT NOT NULL PRIMARY KEY REFERENCES accounts(account_id))";
 
     static void UpgradeFatigueBattery209(SqliteConnection db, SqliteTransaction tx)
     {
@@ -2674,6 +2683,8 @@ internal static class SqliteMigrations
 
     internal static void ValidateSchema(SqliteConnection db, SqliteTransaction tx)
     {
+        if (!KnownTable(db, tx, "retired_accounts", RetiredAccountsSchema))
+            throw new InvalidDataException("账号注销记录结构不兼容");
         if (!KnownTable(db, tx, "auction_gold_deliveries", AuctionGoldSchema.Definition))
             throw new InvalidDataException("金币寄售本金托管结构不兼容");
         using (var query = db.CreateCommand())
@@ -2770,6 +2781,8 @@ internal static class SqliteMigrations
             (AntonNormalProgressSchema.Table,AntonNormalProgressSchema.Definition),
             (OrdinaryLukeDropSchema.Table,OrdinaryLukeDropSchema.Definition),
             (DazzlementTowerSchema.Table,DazzlementTowerSchema.Definition),
+            (DazzlementTowerSchema.ProgressTable,DazzlementTowerSchema.ProgressDefinition),
+            (DazzlementTowerSchema.ClearTable,DazzlementTowerSchema.ClearDefinition),
             ("marriage_records",MarriageSameAccountSchema.Definition),
             ("marriage_active_members",MarriageSchema.ActiveMembersSql),
             (PvpArenaResultSchema.Table,PvpArenaResultSchema.Definition),
@@ -2800,6 +2813,7 @@ internal static class SqliteMigrations
             (Strongway2019RewardSchema.Table,Strongway2019RewardSchema.Definition),
             (Strongway2019StatisticsSchema.Table,Strongway2019StatisticsSchema.Definition),
             (Strongway2019EventSchema.Table,Strongway2019EventSchema.Definition),
+            (DungeonBestClearTimeSchema.Table,DungeonBestClearTimeSchema.Definition),
             (Strongway2019CompletionSchema.Table,Strongway2019CompletionSchema.Definition),
             (Strongway2019MatchingCheckpointSchema.Table,Strongway2019MatchingCheckpointSchema.Definition),
             ("evildom_war_battles",EvildomWarRecoverySchema.Battles.Replace(" IF NOT EXISTS", "", StringComparison.Ordinal)),
@@ -2994,6 +3008,7 @@ internal static class SqliteMigrations
         "SELECT character_id,account,day,clear_count,daily_reward FROM character_crack_daily LIMIT 0",
         "SELECT character_id,account,change_count FROM character_growup_change LIMIT 0",
         "SELECT character_id,account,dungeon,day,daily_used,week,weekly_used FROM character_dungeon_incount LIMIT 0",
+        "SELECT character_id,account,dungeon_id,difficulty,best_clear_time_ms,updated_instance_id,updated_is_new_record FROM character_dungeon_best_clear_times LIMIT 0",
         "SELECT account,dungeon,period,used FROM account_dungeon_incount LIMIT 0",
         "SELECT character_id,account,event_id,instance_id,quest_id,task_attempt,epoch,dungeon_id,map_id,death_events,report_body,generation,base_experience,rank_experience,total_experience,rank_bonus_index,rule_id,resource_source,before_level,after_level,before_experience,after_experience,revision,potion_experience,adventure_experience,other_bonus_experience,bonus_json,proficiency_gain FROM character_dungeon_settlement_receipts LIMIT 0",
         "SELECT character_id,account,event_id,instance_id,task_attempt,epoch,map_id,monster_key,rule_id,resource_source,ground_key,core,x,y,record_slot FROM character_dungeon_loot_receipts LIMIT 0",
@@ -3022,6 +3037,7 @@ internal static class SqliteMigrations
         "SELECT [character_id],[context],[sp],[tp] FROM [character_skill_points] LIMIT 0",
         "SELECT [character_id],[context],[slot],[skill_id],[level] FROM [character_skill_bindings] LIMIT 0",
         "SELECT [audit_id],[created_at],[account],[character_id],[generation],[action_name],[list_type],[slot_index],[item_uid_before],[item_uid_after],[item_id_before],[item_id_after],[value_before],[value_after],[item_kind_before],[item_kind_after],[count_before],[count_after],[count_delta],[core_hash_before],[core_hash_after] FROM [inventory_audit_log] LIMIT 0",
+        "SELECT [account],[item_id],[acquired_at] FROM [account_epic_collection] LIMIT 0",
         "SELECT [account],[revision],[rental_points],[mileage],[mileage_cash_earned],[mileage_shop_purchases],[seria_luck],[premium_contracts],[character_slots] FROM [account_wallets] LIMIT 0",
         "SELECT charac_no,account,weapon,cloth,leather,light_armor,heavy_armor,plate,amulet,wrist,ring,support,magic_stone FROM item_making_skill_info LIMIT 0",
         "SELECT avatar_expansion FROM characters LIMIT 0",

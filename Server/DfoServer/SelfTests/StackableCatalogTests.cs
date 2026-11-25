@@ -32,8 +32,9 @@ internal static class StackableCatalogTests
             potion.DeclaredPrice == 300 && potion.DeclaredMinimumLevel == 1 && potion.DeclaredItemGroupName == "potion" &&
             potion.DeclaredSellPrice is null, "石化恢复剂实际原始声明");
         StackableFile cube = catalog.Get(3037);
+        // 售价随PVF版本调整，独立重读原文唯一[price]标签取期望，不写死某一版数值；材料缺[stack limit]仍不猜容量。
         That(cube.ScriptPath == "stackable/material/cubepiece_clear.stk" && cube.TypeDeclaration!.Label == "[material]" &&
-            cube.TypeDeclaration.Parameters.SequenceEqual(new[] { 2 }) && cube.DeclaredPrice == 100 &&
+            cube.TypeDeclaration.Parameters.SequenceEqual(new[] { 2 }) && cube.DeclaredPrice == SingleIntTag(pvf, cube.ScriptPath, "[price]") &&
             cube.DeclaredStackLimit is null && cube.DeclaredItemGroupName == "cube stuff", "材料缺limit不猜容量");
         StackableFile recipe = catalog.Get(2631000);
         That(recipe.ScriptPath == "stackable/recipe/nrcp_lswd_2choro14.equ" && recipe.TypeDeclaration!.Label == "[recipe]" &&
@@ -111,6 +112,22 @@ internal static class StackableCatalogTests
         Reject<InvalidDataException>(() => PvfItemIndex.Stackable(index, id => Strings[id], _ => false));
         Console.WriteLine($"PASS {Count - checks} 堆叠物品全索引、真实声明和非法token断言");
 
+    }
+
+    private static int? SingleIntTag(PvfArchive pvf, string path, string tag)
+    {
+        PvfToken[] tokens = pvf.ReadTokens(path);
+        int? value = null;
+        int count = 0;
+        for (int i = 0; i + 1 < tokens.Length; i++)
+        {
+            if (tokens[i].Type == 3 && tokens[i + 1].Type == 0 && pvf.ResolveString(tokens[i].Value) == tag)
+            {
+                value = tokens[i + 1].Value;
+                count++;
+            }
+        }
+        return count == 1 ? value : null;
     }
 
     private static StackableFile Parse(PvfToken[] tokens) => StackableFile.Parse(1, "stackable/fixture.stk", tokens, id => Strings[id]);

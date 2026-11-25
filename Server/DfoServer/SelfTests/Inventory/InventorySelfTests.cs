@@ -260,6 +260,21 @@ internal static class InventorySelfTests
             using var next = owners.Acquire(owner.Account, () => { });
             Reject(() => repo.CommitInventory(owner, saved, service.Move(saved, request).Plan!), "old generation cannot mutate inventory");
             That(new CharacterRepository(path).List(next)[0].Inventory.Items.SequenceEqual(saved.Inventory.Items), "reopen and new generation retain inventory");
+            var fastItem = saved.Inventory.Items.First(i => i.Position.List == InventoryListType.Equipment && i.Core.Kind == ItemKind.Equipment);
+            short[] emptyBagSlots = Enumerable.Range(9, 30).Select(s => (short)s).Where(s => saved.Inventory.Find(new(InventoryListType.Main, s)) is null).Take(2).ToArray();
+            var unequipFastPlan = service.Move(saved, new(new(InventoryListType.Main, emptyBagSlots[0]), 0, 1, fastItem.Position, fastItem.Core.ItemId, 0, -1, 0, 0)).Plan!;
+            var inBagFast = repo.CommitInventory(next, saved, unequipFastPlan);
+            var fastPlan = service.Move(inBagFast, new(new(InventoryListType.Main, emptyBagSlots[0]), fastItem.Core.ItemId, 1, new(InventoryListType.Main, emptyBagSlots[1]), 0, 0, -1, 0, 0)).Plan!;
+            Sql("CREATE TRIGGER fail_wide_move BEFORE UPDATE OF avatar_preset_state ON characters BEGIN SELECT RAISE(ABORT,'wide move trigger'); END");
+            var fastCommitted = repo.CommitInventory(next, inBagFast, fastPlan);
+            Sql("DROP TRIGGER fail_wide_move");
+            That(fastCommitted.Revision == inBagFast.Revision + 1 && fastCommitted.Inventory.Find(new(InventoryListType.Main, emptyBagSlots[1]))?.Uid == fastItem.Uid &&
+                fastCommitted.Inventory.Gold == saved.Inventory.Gold,
+                "纯move_item快路径提交递增revision并准确写回新槽位");
+            Sql("CREATE TRIGGER fail_fast_move BEFORE UPDATE ON character_inventory_items BEGIN SELECT RAISE(ABORT,'fast move trigger'); END");
+            var backPlan = service.Move(fastCommitted, new(new(InventoryListType.Main, emptyBagSlots[1]), fastItem.Core.ItemId, 1, new(InventoryListType.Main, emptyBagSlots[0]), 0, 0, -1, 0, 0)).Plan!;
+            Reject(() => repo.CommitInventory(next, fastCommitted, backPlan), "快路径move_item仍真实执行character_inventory_items更新并在失败时回滚");
+            Sql("DROP TRIGGER fail_fast_move");
 
             using var wire = new MemoryStream();
             using var itemWriter = new BinaryWriter(wire);
@@ -283,6 +298,9 @@ internal static class InventorySelfTests
                 "captured discard-all frame preserves client item-id value and trailing state");
             Reject(() => InventoryRequests.Sort([0, 0, 0, 0, 8]), "protobuf length mismatch rejects");
             Reject(() => InventoryRequests.Sort(Convert.FromHexString("0200000008FF")), "truncated varint rejects");
+            DfoServer.Testing.TestCheck.Reject<InvalidDataException>(
+                () => InventoryRequests.Delete(Convert.FromHexString("06000000088080808008")),
+                "unsigned >int32 varint rejects as InvalidDataException");
             Reject(() => InventoryRequests.Move(new byte[27]), "move truncated body rejects");
             var actor = TownPackets.Actor(saved, 0);
             var roster = CharacterPackets.Roster([CharacterRosterEntry.FromCharacter(saved)]);

@@ -37,6 +37,8 @@ internal static class RevisedBeastProjection
             return;
         }
         bool Guard()=>context.Session.CanPublishRevisedBeast(receipt);
+        if (receipt.Terminal.Success)
+            DungeonClearAnnouncementProjection.Personal(context, receipt.Scene, "魔兽完整讨伐");
         if(!receipt.Commit.ChangedSlots.IsEmpty)
             await context.Notify(NotiPacketType.UPDATE_ITEM_LIST,InventoryPackets.Delta(receipt.Commit.Character.Inventory,
                 InventoryListType.Main,[..receipt.Commit.ChangedSlots]),"revised_beast_reward_inventory",Guard);

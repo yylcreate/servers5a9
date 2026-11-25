@@ -241,8 +241,8 @@ internal static class AdventurePackets
     public static byte[] WeeklyReset() => Build(_ => { });
 
     // 719每周地下城信息：u8 key、u8 count，每行 u32名称长度 + CP936名称 + 0x51字节记录。
-    // 记录布局：A[9]u32已用次数@0、B[9]u32高亮阈值@0x24、C[9]u8是否参与显示@0x48。
-    // 客户端显示 max(列上限 - A, 0)；A==-1 或 C==0 显示"-"。次数来自角色本周实际入场，B没有服务端来源保持0。
+    // 记录布局：A[9]u32周已用次数@0、B[9]u32日已用次数@0x24、C[9]u8是否参与显示@0x48。
+    // 客户端显示 max(列上限 - A, 0)；A==-1 或 C==0 显示"-"，B达到列日上限时切当日耗尽色。
     // names 为空表示整份名册（客户端打开面板后仍会按可见行逐名请求，回复用请求里的 key）。
     public static byte[] WeeklyDungeonInfo(byte key, IReadOnlyList<AdventureWeeklyCharacter> rows,
         IReadOnlyList<string>? names = null) => Build(writer =>
@@ -255,7 +255,10 @@ internal static class AdventurePackets
         for (int i = 0; i < count; i++)
         {
             for (int slot = 0; slot < WeeklyDungeonPolicy.SlotCount; slot++)
+            {
                 U32(block, slot * 4, unchecked((uint)selected[i].UsedAt(slot)));
+                U32(block, 0x24 + slot * 4, unchecked((uint)selected[i].DailyUsedAt(slot)));
+            }
             byte[] bytes = Prefix(selected[i].Name, ServerCharacterNameMaxBytes);
             writer.Write(checked((uint)bytes.Length)); writer.Write(bytes); writer.Write(block);
         }

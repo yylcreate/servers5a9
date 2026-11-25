@@ -10,8 +10,9 @@ internal sealed partial class CharacterRepository : ISocialPresenceStore
         if (observedAtUnix <= 0) return false;
         using var db = database.Open();
         using var write = db.BeginWrite("CharacterRepository.ObserveSocialAccountOnline");
+        using var tx = write.Transaction;
         using var command = db.CreateCommand();
-        command.Transaction = write.Transaction;
+        command.Transaction = tx;
         command.CommandText = """
             INSERT INTO account_social_presence(account,last_seen_unix) VALUES($account,$observed)
             ON CONFLICT(account) DO UPDATE SET last_seen_unix=max(last_seen_unix,excluded.last_seen_unix)
@@ -19,7 +20,7 @@ internal sealed partial class CharacterRepository : ISocialPresenceStore
         command.Parameters.AddWithValue("$account", owner.Account);
         command.Parameters.AddWithValue("$observed", observedAtUnix);
         bool changed = command.ExecuteNonQuery() != 0;
-        write.Transaction.Commit();
+        tx.Commit();
         return changed;
     });
 }

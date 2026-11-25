@@ -173,8 +173,8 @@ internal static class MixedAvatarPackageTcpTests
                 "真实光环165B投影保364天倒计时、无能力0及完整RAW颜色块");
             for (int i = 0; i < 5; i++)
                 That(U16(row, 127 + i * 6) == (i < 2 ? 0xFFEF : 0) &&
-                    U32(row, 129 + i * 6) == (i < 2 ? uint.MaxValue : 0),
-                    "模板默认双M原生FFEF及空徽章FFFFFFFF，其余三孔关闭");
+                    U32(row, 129 + i * 6) == 0,
+                    "模板默认双M原生FFEF及未镶嵌线下发0，其余三孔关闭");
         }
         string State() => JsonSerializer.Serialize(new[]
         {
@@ -351,8 +351,8 @@ internal static class MixedAvatarPackageTcpTests
                 "#976原生165B装扮差量保正确槽/模板、永久期限及真实能力2");
             for (int index = 0; index < 5; index++)
                 That(U16(row, 127 + index * 6) == (index < 2 ? 2 : 0) &&
-                    U32(row, 129 + index * 6) == (index < 2 ? uint.MaxValue : 0),
-                    "#976双B原生0002与空徽章FFFFFFFF，其余孔关闭（只有M孔特殊映射FFEF）");
+                    U32(row, 129 + index * 6) == 0,
+                    "#976双B原生0002与未镶嵌线上下发0，其余孔关闭（只有M孔特殊映射FFEF）");
         }
         string State() => JsonSerializer.Serialize(new[]
         {
@@ -454,8 +454,8 @@ internal static class MixedAvatarPackageTcpTests
                     "#981合成TCP光环永久/无能力/RAW详情完整，第二次相同模板仍定位新UID对应槽");
                 for (int index = 0; index < 5; index++)
                     That(U16(row, 127 + index * 6) == (index < 2 ? 0xFFEF : 0) &&
-                        U32(row, 129 + index * 6) == (index < 2 ? uint.MaxValue : 0),
-                        "#981合成TCP双M映射FFEF/空徽章，其余孔关闭");
+                        U32(row, 129 + index * 6) == 0,
+                        "#981合成TCP双M映射FFEF并线上下发0，其余孔关闭");
 
                 var pet = rewards.Single(item => item.Core.ItemId == ids[2]);
                 byte[] petPage = peer.Expect(0, 14).Body;

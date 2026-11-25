@@ -71,19 +71,19 @@ internal static class EquipmentEmblemTests
         int now = 1_800_000_000;
         var closed = fixture.Character(
             fixture.Equipment(1, new(InventoryListType.Main, 9), 100, expiry: now + 10),
-            fixture.Stack(2, new(InventoryListType.Main, 121), 500, ItemKind.Material, 2, expiry: now + 20));
-        var opened = fixture.Service.OpenSockets(closed, new(9, 100, 121),
+            fixture.Stack(2, new(InventoryListType.Main, 65), 500, ItemKind.Consumable, 2, expiry: now + 20));
+        var opened = fixture.Service.OpenSockets(closed, new(9, 100, 65),
             out var openReceipt, out var openRejection, now);
         var openedTarget = opened.Plan!.After.Find(new(InventoryListType.Main, 9))!;
         That(opened.Accepted && openRejection is null &&
-            openReceipt == new EquipmentSocketReceipt(new(InventoryListType.Main, 9), 121) &&
+            openReceipt == new EquipmentSocketReceipt(new(InventoryListType.Main, 9), 65) &&
             openedTarget.Core is { EmblemSocketCount: 2, Emblem1: -1, Emblem2: -1, Attr: 7, Durability: 44 } &&
-            opened.Plan.After.Find(new(InventoryListType.Main, 121))?.Core.Count == 1 &&
+            opened.Plan.After.Find(new(InventoryListType.Main, 65))?.Core.Count == 1 &&
             opened.Plan.CharacterPrecondition!.Matches(closed, now + 9) &&
             !opened.Plan.CharacterPrecondition.Matches(closed, now + 10),
             "普通装备开两孔、扣一件材料、保留完整核心并冻结最早期限");
         That(closed.Inventory.Find(new(InventoryListType.Main, 9))!.Core.EmblemSocketCount == 0 &&
-            closed.Inventory.Find(new(InventoryListType.Main, 121))!.Core.Count == 2,
+            closed.Inventory.Find(new(InventoryListType.Main, 65))!.Core.Count == 2,
             "开孔仅生成不可变计划，不修改原角色快照");
 
         var openCharacter = fixture.Character(
@@ -134,12 +134,37 @@ internal static class EquipmentEmblemTests
             fixture.Service.OpenSockets(closed with
             {
                 Inventory = new([fixture.Equipment(1, new(InventoryListType.Main, 9), 100, locked: true),
-                    fixture.Stack(2, new(InventoryListType.Main, 121), 500, ItemKind.Material, 2)])
-            }, new(9, 100, 121), out _, out _, now),
-            fixture.Service.OpenSockets(openCharacter, new(9, 100, 289), out _, out _, now)
+                    fixture.Stack(2, new(InventoryListType.Main, 65), 500, ItemKind.Consumable, 2)])
+            }, new(9, 100, 65), out _, out _, now),
+            fixture.Service.OpenSockets(fixture.Character(
+                fixture.Equipment(1, new(InventoryListType.Main, 9), 100, sockets: 2, emblem1: -1, emblem2: -1),
+                fixture.Stack(2, new(InventoryListType.Main, 65), 500, ItemKind.Consumable, 1)), new(9, 100, 65), out _, out _, now),
+            fixture.Service.OpenSockets(fixture.Character(
+                fixture.Equipment(1, new(InventoryListType.Main, 9), 100),
+                fixture.Stack(2, new(InventoryListType.Main, 65), 501, ItemKind.Consumable, 1)), new(9, 100, 65), out _, out _, now),
+            fixture.Service.OpenSockets(fixture.Character(
+                fixture.Equipment(1, new(InventoryListType.Main, 9), 100),
+                fixture.Stack(2, new(InventoryListType.Main, 289), 300, ItemKind.Emblem, 1)), new(9, 100, 289), out _, out _, now),
+            fixture.Service.OpenSockets(fixture.Character(
+                fixture.Equipment(1, new(InventoryListType.Main, 9), 102, expiry: now + 10),
+                fixture.Stack(2, new(InventoryListType.Main, 65), 500, ItemKind.Consumable, 1)), new(9, 102, 65), out _, out _, now),
+            fixture.Service.OpenSockets(fixture.Character(
+                fixture.Equipment(1, new(InventoryListType.Main, 9), 100, expiry: now + 10, rental: true),
+                fixture.Stack(2, new(InventoryListType.Main, 65), 500, ItemKind.Consumable, 1)), new(9, 100, 65), out _, out _, now),
+            fixture.Service.OpenSockets(fixture.Character(
+                fixture.Equipment(1, new(InventoryListType.Main, 9), 103, expiry: now + 10),
+                fixture.Stack(2, new(InventoryListType.Main, 65), 500, ItemKind.Consumable, 1)), new(9, 103, 65), out _, out _, now),
+            fixture.Service.UseEmblems(fixture.Character(
+                fixture.Equipment(1, new(InventoryListType.Main, 9), 100, sockets: 2, emblem1: -1, emblem2: -1, rental: true),
+                fixture.Stack(2, new(InventoryListType.Main, 289), 300, ItemKind.Emblem, 1)),
+                new(9, 100, ImmutableArray.Create(new EquipmentEmblemEntry(289, 300, 0))), out _, out _, now),
+            fixture.Service.UseEmblems(fixture.Character(
+                fixture.Equipment(1, new(InventoryListType.Main, 9), 103, sockets: 2, emblem1: -1, emblem2: -1),
+                fixture.Stack(2, new(InventoryListType.Main, 289), 300, ItemKind.Emblem, 1)),
+                new(9, 103, ImmutableArray.Create(new EquipmentEmblemEntry(289, 300, 0))), out _, out _, now)
         })
             That(!denied.Accepted && denied.Plan is null && denied.Error == InventoryEquipmentEmblemService.Rejection,
-                "颜色不兼容、数量不足、到期、单孔重复、安全锁及已开孔目标均原子拒绝");
+                "颜色不兼容、非开孔材料、非防具首饰槽位、租赁与决斗免费装备、数量不足、到期、单孔重复、安全锁及已开孔目标均原子拒绝");
 
         Console.WriteLine($"PASS {Count - checks} 普通装备开孔、徽章资源、领域事务及915/916协议断言");
     }
@@ -160,19 +185,22 @@ internal static class EquipmentEmblemTests
         public Fixture()
         {
             Items = new(null!,
-                new Dictionary<int, string> { [100] = "coat.equ", [101] = "support.equ" },
+                new Dictionary<int, string> { [100] = "coat.equ", [101] = "support.equ", [102] = "weapon.equ", [103] = "pvp.equ" },
                 new Dictionary<int, string>
                 {
-                    [300] = "green.stk", [301] = "red.stk", [302] = "platinum.stk", [500] = "material.stk"
+                    [300] = "green.stk", [301] = "red.stk", [302] = "platinum.stk", [500] = "makesocket.stk", [501] = "material.stk"
                 }, 0);
             Items.PrefillTemplates(new Dictionary<int, ItemTemplate>
             {
                 [100] = Template(100, ItemKind.Equipment, 14),
                 [101] = Template(101, ItemKind.Equipment, 22),
+                [102] = Template(102, ItemKind.Equipment, 12),
+                [103] = Template(103, ItemKind.Equipment, 14, pvpFree: true),
                 [300] = Template(300, ItemKind.Emblem, mask: 4),
                 [301] = Template(301, ItemKind.Emblem, mask: 1),
                 [302] = Template(302, ItemKind.Emblem, mask: 16),
-                [500] = Template(500, ItemKind.Material)
+                [500] = Template(500, ItemKind.Consumable, socketOpener: true),
+                [501] = Template(501, ItemKind.Consumable)
             });
             Service = new(Items);
         }
@@ -185,7 +213,7 @@ internal static class EquipmentEmblemTests
             };
 
         public InventoryItem Equipment(long uid, InventorySlot position, int itemId, byte sockets = 0,
-            int emblem1 = 0, int emblem2 = 0, int expiry = 0, bool locked = false) =>
+            int emblem1 = 0, int emblem2 = 0, int expiry = 0, bool locked = false, bool rental = false) =>
             new(uid, position, new(itemId, ItemKind.Equipment, 123456)
             {
                 Attr = 7,
@@ -194,6 +222,7 @@ internal static class EquipmentEmblemTests
                 Emblem1 = emblem1,
                 Emblem2 = emblem2,
                 ExpireTime = expiry,
+                IsRental = rental,
                 EquipmentLockId = locked ? (byte)1 : (byte)0
             });
 
@@ -201,11 +230,14 @@ internal static class EquipmentEmblemTests
             int expiry = 0) =>
             new(uid, position, new(itemId, kind, count) { ExpireTime = expiry });
 
-        static ItemTemplate Template(int id, ItemKind kind, byte slot = 0, ushort mask = 0) =>
+        static ItemTemplate Template(int id, ItemKind kind, byte slot = 0, ushort mask = 0,
+            bool socketOpener = false, bool pvpFree = false) =>
             new(id, kind, slot, 1, 0, kind == ItemKind.Equipment ? 1 : 999, 0, 0, 0,
                 "[trade]", ushort.MaxValue, 0, id.ToString(System.Globalization.CultureInfo.InvariantCulture))
             {
-                EmblemTargetSockets = mask
+                EmblemTargetSockets = mask,
+                IsEquipmentSocketOpener = socketOpener,
+                PvpFreeEquipment = pvpFree
             };
     }
 }

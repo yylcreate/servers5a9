@@ -202,5 +202,25 @@ internal static class GuildHallWaitTests
         using var replacement = f.Owners.Acquire(f.Owner.Account, static () => { });
         f.Time.Advance(300);
         That(Tick() is null && f.Points == 12, "owner被接管后旧会话计时不能写库");
+
+        using var liveOwner = f.Owners.Acquire("wait-live", static () => { });
+        var liveMember = f.Repository.Create(liveOwner, new("WaitLive", f.Hall, f.Outside));
+        f.Sql($"INSERT INTO guild_members(guild_id,character_id,grade,joined_at_unix) VALUES(1,{liveMember.Id},4,1000)");
+        var live = new GameSession(f.Repository, f.Towns, liveOwner, timeProvider: f.Time);
+        live.Select(liveMember.Slot, resumeTown: true);
+        live.MarkReady();
+        var enterNotice = live.SyncGuildHallWaitDeadline(f.Repository, f.Rules, f.Time);
+        uint expectedFirst = checked((uint)(f.Time.GetUtcNow().ToUnixTimeSeconds() + f.Rules.IntervalSeconds));
+        That(enterNotice is { CharacterId: var cid, DeadlineUnix: var dl } && cid == liveMember.Id && dl == expectedFirst &&
+            live.SyncGuildHallWaitDeadline(f.Repository, f.Rules, f.Time) is null,
+            "进入大厅立即推送下一周期Unix时间戳(NOTI 1775)，重复同步不重复发包");
+        f.Time.Advance(f.Rules.IntervalSeconds);
+        var tickCommit = live.TickGuildHallWait(f.Repository, f.Rules, f.Time, out var tickNotice);
+        uint expectedSecond = checked((uint)(f.Time.GetUtcNow().ToUnixTimeSeconds() + f.Rules.IntervalSeconds));
+        That(tickCommit is { Points: 3 } && tickNotice is { DeadlineUnix: var dl2 } && dl2 == expectedSecond,
+            "周期到账后推送下一轮300秒截止时间戳");
+        That(live.Travel(new(1, 0, 100, 100, 0, 70, 0, 0)) &&
+            live.SyncGuildHallWaitDeadline(f.Repository, f.Rules, f.Time) is { DeadlineUnix: 0 },
+            "离开公会大厅立即下发0清除0xC44祝福倒计时");
     }
 }

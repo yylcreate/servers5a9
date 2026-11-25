@@ -1,4 +1,6 @@
 using System.Buffers.Binary;
+using DfoServer.Game.Inventory.Models;
+using DfoServer.Network.Builders.Inventory;
 
 namespace DfoServer.Network.Builders;
 
@@ -32,7 +34,18 @@ internal static class TradePackets
     public static byte[] StateAck() => [1];
     public static byte[] RegisterFinished() => [];
 
-    public static byte[] ChangedItem(ushort tradeSlot, uint templateId, uint marker, ushort durability)
+    public static byte[] ChangedItem(ushort tradeSlot, ItemCore core, int count)
+    {
+        if (!core.IsStackable)
+            return ChangedRow(tradeSlot, checked((uint)core.ItemId), TradeOfferMarker, core.Durability);
+        // ARAD NOTI15把堆叠行的+6读作当前报价数量，+120仍是实例交易状态。
+        using var stream = new MemoryStream(ItemListProtocolWriter.EntrySize);
+        using var writer = new BinaryWriter(stream);
+        ItemListProtocolWriter.Write(writer, checked((short)tradeSlot), core with { Value = count });
+        return stream.ToArray();
+    }
+
+    static byte[] ChangedRow(ushort tradeSlot, uint templateId, uint marker, ushort durability)
     {
         var body = new byte[123];
         BinaryPrimitives.WriteUInt16LittleEndian(body, tradeSlot);
@@ -42,8 +55,8 @@ internal static class TradePackets
         return body;
     }
 
-    public static byte[] ChangedGold(uint gold) => ChangedItem(0, 0, gold, 0);
-    public static byte[] ClearedRow(ushort tradeSlot) => ChangedItem(tradeSlot, uint.MaxValue, 0, 0);
+    public static byte[] ChangedGold(uint gold) => ChangedRow(0, 0, gold, 0);
+    public static byte[] ClearedRow(ushort tradeSlot) => ChangedRow(tradeSlot, uint.MaxValue, 0, 0);
 
     public static byte[] MoveAck(byte source, ushort sourceSlot, uint value, byte destination, ushort destinationSlot)
     {

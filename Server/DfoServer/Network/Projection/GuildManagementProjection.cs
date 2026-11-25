@@ -10,6 +10,7 @@ internal sealed class GuildManagementProjection(GuildManagementService service, 
 {
     public Action<GameConnectionContext>? AccountRefresh { get; set; }
     public GuildDungeonProjection? Dungeons { get; set; }
+    public GuildHallWaitService? GuildHallWait { get; set; }
     public void Post(GameConnectionContext context, GuildManagementNotice notice)
     {
         if (notice.Kind == GuildManagementNoticeKind.AccountRefresh)
@@ -48,7 +49,10 @@ internal sealed class GuildManagementProjection(GuildManagementService service, 
                 scope: context.Session.CaptureRaidTownScope(character)); return true; });
         }
         if (receipt.State is null)
+        {
             context.Sender.Post(0, (ushort)NotiPacketType.GUILD_SECEDE_TO_USER, [], "guild_membership_cleared", Current);
+            GuildHallWait?.Sync(context.Session);
+        }
         else if (receipt.Joined)
             context.Sender.Post(0, (ushort)NotiPacketType.GUILD_ENTER,
                 GuildPackets.Entered(receipt.State.Guild.Id, character.Id, receipt.State.Guild.Name, character.Name), "guild_joined", Current);
@@ -59,6 +63,10 @@ internal sealed class GuildManagementProjection(GuildManagementService service, 
                 TownPackets.Actor(character, context.Session.ReadPvpGrade(character), context.Channel, adventureName: context.Session.ReadAdventureName(),
                     premiumPcRoom: context.Session.PremiumPcRoom, returningAdventurerType: context.Session.ReturningAdventurerType, marriage: context.MarriageAppearance), "guild_member_actor",
                 () => Current() && context.Session.Phase == SessionPhase.Town);
+            if (receipt.AuraChanged)
+                context.Sender.Post(0, (ushort)NotiPacketType.USERINFO,
+                    TownPackets.GuildAura(character), "guild_member_aura",
+                    () => Current() && context.Session.Phase == SessionPhase.Town);
             context.Owner.Execute(() =>
             {
                 if (Current()) presence?.Refresh(context.Owner, context.Sender, character, pvpGrade: context.Session.ReadPvpGrade(character));

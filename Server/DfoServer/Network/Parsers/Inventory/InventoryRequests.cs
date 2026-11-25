@@ -102,10 +102,10 @@ internal static class InventoryRequests
             if (number is < 1 or > 4 || fields.Count >= 356)
                 throw new InvalidDataException("Client物品protobuf tag");
             if ((tag & 7) == 0)
-                fields.Add(new(number, checked((int)Varint(ref message))));
+                fields.Add(new(number, SignedVarint(ref message)));
             else if ((tag & 7) == 2)
             {
-                int length = checked((int)Varint(ref message));
+                int length = SignedVarint(ref message);
                 if (length > message.Length)
                     throw new InvalidDataException("Client物品protobuf子消息长度");
                 fields.Add(new(number, 0, message[..length].ToArray()));
@@ -115,6 +115,11 @@ internal static class InventoryRequests
                 throw new InvalidDataException("Client物品protobuf wire type");
         }
         return fields;
+    }
+    static int SignedVarint(ref ReadOnlySpan<byte> input)
+    {
+        uint value = Varint(ref input);
+        return value <= int.MaxValue ? (int)value : throw new InvalidDataException("Client物品protobuf整数越界");
     }
     static int Scalar(List<Field> fields, int number, int fallback = 0)
     {

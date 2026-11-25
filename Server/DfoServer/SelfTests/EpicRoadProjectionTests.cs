@@ -113,6 +113,7 @@ internal static class EpicRoadProjectionTests
                 events.Schedule(ServerEventService.EpicRoadId, now.AddSeconds(1), now.AddSeconds(3));
                 await Expect(false, false);
                 events.Schedule(ServerEventService.MileageShopId, now.AddSeconds(2), now.AddSeconds(4));
+                await Expect(false, false);
                 await clock.WaitForOneShotTimerAsync(now.AddSeconds(1));
                 clock.Advance(TimeSpan.FromSeconds(1));
                 await Expect(true, false);

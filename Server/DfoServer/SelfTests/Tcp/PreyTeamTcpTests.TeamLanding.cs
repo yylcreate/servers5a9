@@ -12,6 +12,8 @@ internal static partial class PreyTeamTcpTests
         RaidResources resources, LukeRaidClockTests.Clock clock, Dictionary<int, int> symbols, uint key)
     {
         TcpPeer[] peers = [captain, member];
+        // 首站301会在单人走到左侧时直接进入圣地。双人回归先离开该站，再在不接左侧的停靠上组队。
+        symbols = SailUntilSidesIdle(fixture, peers, resources, clock, symbols, 4);
         That(Cross(fixture, captain, towns, 4).All(row => row is not { Kind: 0, Opcode: 9 }),
             "普通攻坚成员先到左侧时单独等待，不提前创建普通队伍");
         ushort party = BoardingParty(Cross(fixture, member, towns, 4), 0, (0, captain.Id), (1, member.Id));

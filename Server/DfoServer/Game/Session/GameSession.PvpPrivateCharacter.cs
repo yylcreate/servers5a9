@@ -33,12 +33,18 @@ internal sealed partial class GameSession
         return new CharacterCreationReceipt(created,CaptureRoster());
     });
 
-    public Character? ConvertSelectedPvpPrivateToNormal() => owner.Execute(() =>
+    public (Character? Converted, DfoServer.Game.Inventory.Models.InventoryResult? StripResult) ConvertSelectedPvpPrivateToNormal(
+        DfoServer.GameWorld.Items.ItemCatalog? items = null) => owner.Execute(() =>
     {
-        if (Selected is not { IsPvpPrivate: true } current)
-            return null;
-        var converted = repository.ConvertPvpPrivateToNormal(owner, current);
+        if (!Ready || Phase != SessionPhase.Town || HasPendingInventoryCommit || Selected is not { IsPvpPrivate: true } current)
+            return default;
+        var stripPlan = items is null ? null : DfoServer.Game.Pvp.PvpPrivateCharacterService.StripPvpFreeEquipmentPlan(current, items);
+        var converted = repository.ConvertPvpPrivateToNormal(owner, current, stripPlan,
+            (timeProvider ?? TimeProvider.System).GetUtcNow().ToUnixTimeSeconds());
         Selected = converted;
-        return converted;
+        DfoServer.Game.Inventory.Models.InventoryResult? stripResult = stripPlan is { Changed: true }
+            ? new(true, 0, stripPlan) { Receipt = InventoryReceipt(current) }
+            : null;
+        return (converted, stripResult);
     });
 }

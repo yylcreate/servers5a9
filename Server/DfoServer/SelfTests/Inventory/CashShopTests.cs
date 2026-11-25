@@ -80,13 +80,16 @@ internal static partial class CashShopTests
                 { Expiration = absolute with { Days = 7 } };
             var core = InventoryRewardGrantService.Create(template, utcNow: now, shopExpiration: true);
             var item = InventoryRewardGrantService.CreateItem(template, new(InventoryListType.Main, 65), core);
-            That((item.Avatar?.ExpireTime ?? item.Creature?.ExpireTime ?? item.Core.ExpireTime) == now.AddDays(7).ToUnixTimeSeconds(),
+            long expected7Days = ItemCore.IsStackableKind(kind)
+                ? new DateTimeOffset(2026, 10, 19, 6, 0, 0, TimeSpan.FromHours(8)).ToUnixTimeSeconds()
+                : now.AddDays(7).ToUnixTimeSeconds();
+            That((item.Avatar?.ExpireTime ?? item.Creature?.ExpireTime ?? item.Core.ExpireTime) == expected7Days,
                 "只忽略绝对日期时，核心或独立详情保留七天期限 " + kind);
             var ignored = InventoryRewardGrantService.Create(template, utcNow: now, shopExpiration: true, ignoreUsablePeriod: true);
             var ignoredItem = InventoryRewardGrantService.CreateItem(template, new(InventoryListType.Main, 65), ignored);
             That((ignoredItem.Avatar?.ExpireTime ?? ignoredItem.Creature?.ExpireTime ?? ignoredItem.Core.ExpireTime) == ItemExpiration.MaximumUnixTime,
                 "两个声明均忽略时，核心或独立详情使用协议上限 " + kind);
-            That(InventoryRewardGrantService.Create(template, utcNow: now).ExpireTime == now.ToUnixTimeSeconds() + 7 * 86400,
+            That(InventoryRewardGrantService.Create(template, utcNow: now).ExpireTime == expected7Days,
                 "其他创建入口保留原相对期限 " + kind);
             var futureTemplate = template with { Expiration = distant };
             var futureCore = InventoryRewardGrantService.Create(futureTemplate, utcNow: now);

@@ -2,10 +2,12 @@ using static DfoServer.Testing.TestCheck;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Dungeons;
 using DfoServer.Game.Inventory.Models;
+using DfoServer.Game.Inventory.Services;
 using DfoServer.Game.Quests;
 using DfoServer.Game.Session;
 using DfoServer.GameWorld.Characters;
 using DfoServer.GameWorld.Dungeons;
+using DfoServer.GameWorld.Items;
 using DfoServer.GameWorld.Towns;
 using DfoServer.Testing;
 using Microsoft.Data.Sqlite;
@@ -15,7 +17,7 @@ namespace DfoServer;
 
 internal static class LostLandSessionTests
 {
-    public static void Run(TownCatalog towns, PvfArchive pvf, CharacterCatalog characters)
+    public static void Run(TownCatalog towns, PvfArchive pvf, CharacterCatalog characters, ItemCatalog items)
     {
         int checks = Count;
         var time = new LostLandTestClock();
@@ -23,6 +25,8 @@ internal static class LostLandSessionTests
         var rooms = SelfTestCatalogs.Rooms(pvf);
         VerifyWhirlwindSources(pvf,rooms);
         VerifyRescueSources(pvf,rooms);
+        VerifyCrevasseSources(pvf,rooms);
+        VerifyLabGateSources(pvf,rooms);
         var incounts = DungeonIncountCatalog.Load(pvf);
         using var f = new QuestSceneTests.Fixture(towns, characters, SelfTestCatalogs.SkillLearning(pvf),
             SelfTestCatalogs.Growth(pvf), SelfTestCatalogs.Quests(pvf), false, level: 95, job: 4,
@@ -114,6 +118,44 @@ internal static class LostLandSessionTests
         That(session.CompleteFormalDungeonLoading() is { LostLandStarted: false } &&
             session.TickLostLandTimer(timer) is { Expired: false, Remaining.TotalSeconds: LostLandAdmission.InitialSeconds - 100 },
             "救援返程不重启1800秒时钟");
+        That(session.MoveFormalDungeon(7,5) is null, "起点不能直接进入雪山隐藏格");
+        foreach (var (x,y) in new (byte,byte)[]
+        {
+            (8,6),(8,7),(7,7),(6,7),(6,6),(5,6),(5,5),(6,5),(6,4),(7,4),(8,4),(8,3),(8,2),(7,2),(6,2)
+        })
+        {
+            That(session.MoveFormalDungeon(x,y) is not null, "雪山来路沿已证双向普通门推进原实例");
+            That(session.CompleteFormalDungeonLoading() is { LostLandStarted: false }, "雪山来路加载不重启1800秒");
+        }
+        var snow = session.DungeonSnapshot!;
+        var snowWarp = snow.CurrentMap.Id == 38006
+            ? rooms.WithLostLandWarps(rooms.Get(snow.CurrentMap)).LostLandWarps.SingleOrDefault(warp => warp.ObjectId == 52915)
+            : null;
+        That(snow.CurrentMap.Id == 38006 && snowWarp is { Destination: { X: 7, Y: 5 }, PlayerX: 927, PlayerY: 442, MoveParameter: 0 },
+            "来路终点是源房MAP38006，并冻结52915到(7,5)的裂缝资格");
+        That(session.MoveFormalDungeon(6,2) is null && session.MoveFormalDungeon(0,0) is null && State() == beforeMove,
+            "源房同格和未声明目标拒绝，且不改入场账本");
+        var crevasse = session.MoveFormalDungeon(7,5);
+        That(crevasse is { Snapshot.CurrentMap.Id: 38020, Snapshot.MapPayload: DungeonMapPayload.Build } && State() == beforeMove,
+            "裂缝进入MAP38020，不重扣次数或改写资产");
+        That(session.CompleteFormalDungeonLoading() is { LostLandStarted: false } &&
+            session.TickLostLandTimer(timer) is { Expired: false, Remaining.TotalSeconds: LostLandAdmission.InitialSeconds - 100 },
+            "裂缝加载不重启1800秒");
+        var crevasseKeys = crevasse!.Snapshot.LivingMonsters.ToArray();
+        foreach (var (x,y) in new (byte,byte)[] { (8,5),(9,1),(8,1),(8,2),(7,2) })
+        {
+            That(session.MoveFormalDungeon(x,y) is not null, "裂缝回源沿已证普通门和既有无条件ACT");
+            session.CompleteFormalDungeonLoading();
+        }
+        var snowHome = session.MoveFormalDungeon(6,2);
+        That(snowHome is { Snapshot.CurrentMap.Id: 38006, Snapshot.MapPayload: DungeonMapPayload.Cached } && State() == beforeMove,
+            "回源复用MAP38006缓存，不重扣次数");
+        session.CompleteFormalDungeonLoading();
+        var crevasseAgain = session.MoveFormalDungeon(7,5);
+        That(crevasseAgain is { Snapshot.CurrentMap.Id: 38020, Snapshot.MapPayload: DungeonMapPayload.Cached } &&
+            crevasseAgain.Snapshot.LivingMonsters.SequenceEqual(crevasseKeys) && State() == beforeMove,
+            "再次进入隐藏房沿原缓存保留怪物key");
+        That(session.CompleteFormalDungeonLoading() is { LostLandStarted: false }, "隐藏房回访不重启时钟");
         time.Advance(TimeSpan.FromSeconds(LostLandAdmission.InitialSeconds - 100));
         var expired = session.TickLostLandTimer(timer)!;
         That(expired.Expired && session.DungeonSnapshot!.Phase == SinglePlayerDungeonPhase.TimedOut &&
@@ -141,6 +183,7 @@ internal static class LostLandSessionTests
         session.ReturnToRoster();
         That(session.TickLostLandTimer(thirdTimer) is null && !session.CanPublishLostLandTimer(thirdTimer), "换角使旧计时失效");
         VerifyAcceptedQuestEntry(towns, pvf, characters, incounts, dungeons, rooms);
+        VerifyLabGateAndCapsuleSession(towns, pvf, characters, incounts, dungeons, rooms, items);
         Console.WriteLine($"PASS {Count - checks} 遗忘之地正式Session次数事务、1800秒和退出生命周期断言（非客户端验收）");
 
         FormalDungeonReceipt? Enter() => session.EnterFormalDungeon(4000, 0, 0, dungeons, rooms);
@@ -237,6 +280,58 @@ internal static class LostLandSessionTests
             "基本动作切换到不存在的自定义索引时不能取得救援返程资格");
     }
 
+    static void VerifyCrevasseSources(PvfArchive pvf, DungeonRoomCatalog rooms)
+    {
+        var objects = DungeonRoomCatalog.ParsePassiveDirectory(pvf.ReadTokens("passiveobject/passiveobject.lst"),pvf.ResolveString);
+        var room = rooms.Get(new("map",new(6,2),38006,"map/lost_land/snowflower_mountain/38006(1,1)normal.map"));
+        int ordinal = room.PassiveObjects.ToList().FindIndex(source => source.ObjectId == 52915);
+        var source = room.PassiveObjects[ordinal];
+        var warp = DungeonLostLandCrevasse.Read(ordinal,source,objects,pvf.ReadTokens,pvf.ResolveString);
+        string[] chain =
+        [
+            objects[52915],
+            DungeonLostLandWarpRules.Action(objects[52915],"Action/Crevasse_Basic.act")!,
+            objects[52914],
+            objects[52886],
+            DungeonLostLandWarpRules.Action(objects[52886],"Action/Crevasse_Basic.act")!,
+            DungeonLostLandWarpRules.Action(objects[52886],"Action/Etc_Crevasse_1.act")!,
+            DungeonLostLandWarpRules.Action(objects[52886],"Action/Etc_Crevasse_3.act")!,
+            DungeonLostLandWarpRules.Action(objects[52886],"Action/Etc_Crevasse_0.act")!,
+            DungeonLostLandWarpRules.Action(objects[52886],"Action/Etc_Crevasse_2.act")!
+        ];
+        var frozen = rooms.WithLostLandWarps(room).LostLandWarps.Single(candidate => candidate.ObjectId == 52915);
+        That(warp is not null && warp.ObjectId == 52915 && warp.Destination == new DungeonPoint(7,5) &&
+            warp.PlayerX == 927 && warp.PlayerY == 442 && warp.MoveParameter == 0 &&
+            warp.SourceChain.SequenceEqual(chain) && frozen.Destination == warp.Destination &&
+            frozen.PlayerX == warp.PlayerX && frozen.PlayerY == warp.PlayerY &&
+            frozen.MoveParameter == warp.MoveParameter && frozen.ActionPath == warp.ActionPath &&
+            frozen.SourceChain.SequenceEqual(warp.SourceChain),
+            "真实雪山源房连接52915生成器、冰原、裂缝及昼夜MOVE，并由原房间目录冻结同一资格");
+        var files = warp!.SourceChain.ToDictionary(file => file,file => (IReadOnlyList<PvfToken>)pvf.ReadTokens(file));
+        foreach (string file in warp.SourceChain)
+            That(DungeonLostLandCrevasse.Read(ordinal,source,objects,
+                candidate => candidate == file ? [] : files[candidate],pvf.ResolveString) is null,
+                "裂缝链中任一实际OBJ或ACT缺失都不能授予导航");
+        foreach (string file in warp.SourceChain.Where(file => file.EndsWith(".act",StringComparison.Ordinal)))
+            That(DungeonLostLandCrevasse.Read(ordinal,source,objects,
+                candidate => candidate == file ? files[candidate].Append(new PvfToken(0,1)).ToArray() : files[candidate],pvf.ResolveString) is null,
+                "裂缝ACT附加未知条件或行为不能借用导航");
+        That(DungeonLostLandCrevasse.Read(ordinal,source with { ObjectId = 52914 },objects,pvf.ReadTokens,pvf.ResolveString) is null,
+            "错误物件编号不能取得裂缝资格");
+        var mapped = objects.ToDictionary(pair => pair.Key,pair => pair.Value);
+        mapped[52915] = objects[52886];
+        That(DungeonLostLandCrevasse.Read(ordinal,source,mapped,pvf.ReadTokens,pvf.ResolveString) is null,
+            "目录索引与地图实际引用不符不能取得裂缝资格");
+        string basic = chain[4];
+        var wrongCustom = files[basic].ToArray();
+        int custom = Array.FindIndex(wrongCustom,token => token.Type == 3 &&
+            pvf.ResolveString(token.Value).Equals("[custom]",StringComparison.OrdinalIgnoreCase));
+        wrongCustom[custom + 1] = new(0,4);
+        That(DungeonLostLandCrevasse.Read(ordinal,source,objects,
+            candidate => candidate == basic ? wrongCustom : files[candidate],pvf.ResolveString) is null,
+            "基本动作的自定义索引不符时不能取得裂缝资格");
+    }
+
     static void VerifyWhirlwindSources(PvfArchive pvf,DungeonRoomCatalog rooms)
     {
         var objects = DungeonRoomCatalog.ParsePassiveDirectory(pvf.ReadTokens("passiveobject/passiveobject.lst"),pvf.ResolveString);
@@ -267,5 +362,196 @@ internal static class LostLandSessionTests
             That(DungeonLostLandWhirlwind.Read(ordinal,source with { Path = objects[37073] },objects,pvf.ReadTokens,pvf.ResolveString) is null,
                 "只报NPC编号而实际物件引用不符不能借用旋风链");
         }
+    }
+
+    static void VerifyLabGateSources(PvfArchive pvf, DungeonRoomCatalog rooms)
+    {
+        var objects = DungeonRoomCatalog.ParsePassiveDirectory(pvf.ReadTokens("passiveobject/passiveobject.lst"), pvf.ResolveString);
+        var room38056 = rooms.Get(new("map", new(3, 4), 38056, "map/lost_land/disappeared_town/38056(2,1)hidden_normal.map"));
+        int gateOrd = room38056.PassiveObjects.ToList().FindIndex(source => source.ObjectId == 37066);
+        var gateWarp = DungeonLostLandLabGate.Read(gateOrd, room38056, objects, pvf.ReadTokens, pvf.ResolveString);
+        string[] gateChain =
+        [
+            objects[37066],
+            DungeonLostLandWarpRules.Action(objects[37066], "action/basic22.act")!,
+            objects[37208],
+            objects[37209],
+            objects[37210],
+            objects[37207],
+            DungeonLostLandWarpRules.Action(objects[37207], "Action/CityHallGate.act")!,
+            DungeonLostLandWarpRules.Action(objects[37207], "Action/CityHallGateOpen.act")!,
+            DungeonLostLandWarpRules.Action(objects[37207], "Action/CityHallGateClose.act")!,
+            DungeonLostLandWarpRules.Action(objects[37207], "Action/CityHallGateOpened.act")!
+        ];
+        var frozenGate = rooms.WithLostLandWarps(room38056).LostLandWarps.Single(candidate => candidate.ObjectId == 37066);
+        That(gateWarp is not null && gateWarp.ObjectId == 37066 && gateWarp.Destination == new DungeonPoint(1, 2) &&
+            gateWarp.PlayerX == 1276 && gateWarp.PlayerY == 243 && gateWarp.MoveParameter == 0 &&
+            gateWarp.RequiredDeadMonsterId is null && gateWarp.SourceChain.SequenceEqual(gateChain) &&
+            frozenGate.Destination == gateWarp.Destination && frozenGate.SourceChain.SequenceEqual(gateWarp.SourceChain),
+            "消失的村庄MAP38056完整冻结37066与密码大门37207及转轮37208-37210");
+        var gateFiles = gateWarp!.SourceChain.ToDictionary(file => file, file => (IReadOnlyList<PvfToken>)pvf.ReadTokens(file));
+        foreach (string file in gateWarp.SourceChain)
+            That(DungeonLostLandLabGate.Read(gateOrd, room38056, objects,
+                candidate => candidate == file ? [] : gateFiles[candidate], pvf.ResolveString) is null,
+                "密码门链中任一OBJ或ACT缺失都不能授予导航");
+        foreach (string file in gateWarp.SourceChain.Where(file => file.EndsWith(".act", StringComparison.Ordinal)))
+            That(DungeonLostLandLabGate.Read(gateOrd, room38056, objects,
+                candidate => candidate == file ? gateFiles[candidate].Append(new PvfToken(0, 1)).ToArray() : gateFiles[candidate], pvf.ResolveString) is null,
+                "密码门ACT附加未知条件不能授予导航");
+        foreach (int requiredObj in new[] { 37207, 37208, 37209, 37210 })
+        {
+            var missing = room38056 with
+            {
+                PassiveObjects = Array.AsReadOnly(room38056.PassiveObjects.Where(row => row.ObjectId != requiredObj).ToArray())
+            };
+            int missingOrd = missing.PassiveObjects.ToList().FindIndex(row => row.ObjectId == 37066);
+            That(DungeonLostLandLabGate.Read(missingOrd, missing, objects, pvf.ReadTokens, pvf.ResolveString) is null,
+                $"缺失开关转轮或门主体 {requiredObj} 时拒绝开放37066");
+            var dup = room38056.PassiveObjects.First(row => row.ObjectId == requiredObj);
+            var duplicated = room38056 with { PassiveObjects = Array.AsReadOnly(room38056.PassiveObjects.Append(dup).ToArray()) };
+            That(DungeonLostLandLabGate.Read(gateOrd, duplicated, objects, pvf.ReadTokens, pvf.ResolveString) is null,
+                $"重复摆放开关或门主体 {requiredObj} 时拒绝开放37066");
+        }
+        var wrongMap = objects.ToDictionary(pair => pair.Key, pair => pair.Value);
+        wrongMap[37066] = objects[37070];
+        That(DungeonLostLandLabGate.Read(gateOrd, room38056, wrongMap, pvf.ReadTokens, pvf.ResolveString) is null,
+            "目录索引与37066实际路径不符不能授予导航");
+
+        var room38062 = rooms.Get(new("boss", new(1, 2), 38062, "map/lost_land/disappeared_town/38062(0,0)hidden.map"));
+        int secretOrd = room38062.PassiveObjects.ToList().FindIndex(source => source.ObjectId == 37250);
+        var secretWarp = DungeonLostLandLabGate.Read(secretOrd, room38062, objects, pvf.ReadTokens, pvf.ResolveString);
+        var frozenSecret = rooms.WithLostLandWarps(room38062).LostLandWarps.Single(candidate => candidate.ObjectId == 37250);
+        That(secretWarp is not null && secretWarp.ObjectId == 37250 && secretWarp.Destination == new DungeonPoint(0, 2) &&
+            secretWarp.PlayerX == 416 && secretWarp.PlayerY == 276 && secretWarp.MoveParameter == 0 &&
+            secretWarp.RequiredDeadMonsterId == 69660 && frozenSecret.RequiredDeadMonsterId == 69660 &&
+            frozenSecret.SourceChain.SequenceEqual(secretWarp.SourceChain),
+            "Boss房MAP38062冻结37250密室门到(0,2)并绑定怪物69660死亡条件");
+        var secretFiles = secretWarp!.SourceChain.ToDictionary(file => file, file => (IReadOnlyList<PvfToken>)pvf.ReadTokens(file));
+        foreach (string file in secretWarp.SourceChain)
+            That(DungeonLostLandLabGate.Read(secretOrd, room38062, objects,
+                candidate => candidate == file ? [] : secretFiles[candidate], pvf.ResolveString) is null,
+                "密室门链任一文件缺失都不能授予导航");
+        foreach (string file in secretWarp.SourceChain.Where(file => file.EndsWith(".act", StringComparison.Ordinal)))
+            That(DungeonLostLandLabGate.Read(secretOrd, room38062, objects,
+                candidate => candidate == file ? secretFiles[candidate].Append(new PvfToken(0, 1)).ToArray() : secretFiles[candidate], pvf.ResolveString) is null,
+                "密室门ACT附加未知token不能授予导航");
+        var noBossRoom = room38062 with
+        {
+            Monsters = Array.AsReadOnly(room38062.Monsters.Where(row => row.MonsterId != 69660).ToArray())
+        };
+        That(DungeonLostLandLabGate.Read(secretOrd, noBossRoom, objects, pvf.ReadTokens, pvf.ResolveString) is null,
+            "房间不含69660怪物时不开放37250密室门");
+    }
+
+    static void VerifyLabGateAndCapsuleSession(TownCatalog towns, PvfArchive pvf, CharacterCatalog characters,
+        DungeonIncountCatalog incounts, DungeonCatalog dungeons, DungeonRoomCatalog rooms, ItemCatalog items)
+    {
+        var skills = SelfTestCatalogs.SkillLearning(pvf);
+        var growth = SelfTestCatalogs.Growth(pvf, skills);
+        var kills = SelfTestCatalogs.KillExperience(pvf);
+        var clock = new LostLandTestClock();
+        foreach (var (itemId, expected) in new (int Id, int[] Args)[]
+        {
+            (10093342, [9, 6, 300, 270, 0]),
+            (10093343, [6, 7, 720, 230, 0]),
+            (10093344, [5, 5, 200, 250, 0]),
+            (10093345, [4, 5, 900, 260, 0]),
+            (10093346, [4, 2, 830, 360, 0])
+        })
+        {
+            var def = items.ActionConsumable(itemId);
+            That(def is { Label: "[move map]", CoolTime: 60000, CoolGroup: 3, AllowedDungeons: { } allowed } &&
+                def.Parameters.SequenceEqual(expected) && allowed.SetEquals(new uint[] { 4000 }) && def.AllowsDungeon(4000),
+                $"真实PVF瞬移胶囊 {itemId} 按[move map] 5参数、60秒分组冷却3与副本4000装配");
+        }
+
+        var slot65 = new InventorySlot(InventoryListType.Main, 65);
+        var slot66 = new InventorySlot(InventoryListType.Main, 66);
+        using var f = new QuestSceneTests.Fixture(towns, characters, skills, growth, SelfTestCatalogs.Quests(pvf), false,
+            level: 95, job: 4, completed: [3156], position: new(40, 0, 845, 155), timeProvider: clock, incounts: incounts,
+            itemCatalog: items,
+            inventorySetup: character => new(character.Inventory, character.Inventory with
+            {
+                Items = character.Inventory.Items
+                    .Add(new(0, slot65, InventoryRewardGrantService.Create(items.Get(10093345), 2, utcNow: clock.GetUtcNow(), shopExpiration: true) with { ExpireTime = 0 }))
+                    .Add(new(0, slot66, InventoryRewardGrantService.Create(items.Get(10093342), 2, utcNow: clock.GetUtcNow(), shopExpiration: true) with { ExpireTime = 0 }))
+            }, "test_seed_lostland_capsules"));
+        var session = f.Session;
+        That(session.UseLostLandMoveMapConsumable(slot65, 9, 6, items, clock) is { Inventory.Accepted: false, Move: null } &&
+            f.Read().Inventory.Find(slot65)?.Core.Count == 2,
+            "城镇阶段禁止使用遗忘之地瞬移胶囊且不扣件");
+
+        session.BeginDungeonSelection();
+        var entered = session.EnterFormalDungeon(4000, 0, 0, dungeons, rooms)!;
+        var loaded = session.CompleteFormalDungeonLoading()!;
+        var timer = session.StartedLostLandTimer(loaded)!;
+        var startKeys = loaded.Snapshot.LivingMonsters.ToArray();
+
+        That(session.UseLostLandMoveMapConsumable(slot65, 4, 5, items, clock) is { Inventory.Accepted: false, Move: null } &&
+            session.UseLostLandMoveMapConsumable(slot66, 9, 6, items, clock) is { Inventory.Accepted: false, Move: null } &&
+            f.Read().Inventory.Find(slot65)?.Core.Count == 2 && f.Read().Inventory.Find(slot66)?.Core.Count == 2,
+            "来源格不匹配或目标即当前房时拒绝瞬移胶囊并保留原数量");
+
+        f.Sql("CREATE TRIGGER cap_abort BEFORE INSERT ON inventory_audit_log WHEN NEW.action_name='action_consumable_source' BEGIN SELECT RAISE(ABORT,'cap rollback'); END");
+        TestCheck.Reject<SqliteException>(() => session.UseLostLandMoveMapConsumable(slot65, 9, 6, items, clock),
+            "瞬移胶囊审计SQL失败抛出异常");
+        That(f.Read().Inventory.Find(slot65)?.Core.Count == 2 &&
+            session.DungeonSnapshot?.CurrentMap is { Position: { X: 9, Y: 6 }, Id: 11200 } &&
+            session.Phase == SessionPhase.Dungeon,
+            "SQL失败完整回滚胶囊库存、冷却与当前房间");
+        f.Sql("DROP TRIGGER cap_abort");
+
+        var teleported = session.UseLostLandMoveMapConsumable(slot65, 9, 6, items, clock);
+        That(teleported.Inventory.Accepted && teleported.Inventory.Receipt is { } capReceipt &&
+            session.CanPublishInventory(capReceipt) &&
+            teleported.Move is { Snapshot.CurrentMap: { Position: { X: 4, Y: 5 }, Id: 38061 }, Snapshot.MapPayload: DungeonMapPayload.Build } move45 &&
+            session.CanPublishFormalDungeon(move45) &&
+            f.Read().Inventory.Find(slot65)?.Core.Count == 1 &&
+            f.Read().Inventory.ConsumableStates.Any(state => state.Kind == ConsumableStateKind.Cooldown && state.CoolGroup == 3),
+            "起始房使用10093345扣1件、写入组3冷却并将Receipt相位同步为Loading后发布38061");
+        That(session.CompleteFormalDungeonLoading() is { LostLandStarted: false } &&
+            Convert.ToInt64(f.Query("SELECT daily_used FROM character_dungeon_incount WHERE dungeon=4000")) == 1,
+            "胶囊传送加载不重置1800秒计时或不重扣入场次数");
+        That(session.UseLostLandMoveMapConsumable(slot66, 4, 5, items, clock) is { Inventory.Accepted: false, Move: null },
+            "60秒分组冷却期内禁止再用其他瞬移胶囊");
+
+        foreach (var (x, y, mapId) in new (byte, byte, int)[] { (4, 4, 38057), (3, 4, 38056) })
+        {
+            var step = session.MoveFormalDungeon(x, y);
+            That(step is { Snapshot.CurrentMap.Id: var id } && id == mapId, $"沿普通门走到消失的村庄 ({x},{y}) -> {mapId}");
+            session.CompleteFormalDungeonLoading();
+        }
+        var bossRoom = session.MoveFormalDungeon(1, 2);
+        That(bossRoom is { Snapshot.CurrentMap: { Position: { X: 1, Y: 2 }, Id: 38062 }, Snapshot.MapPayload: DungeonMapPayload.Build },
+            "消失的村庄37066经密码门整条链进入Boss房MAP38062");
+        var loadedBoss = session.CompleteFormalDungeonLoading()!;
+        That(session.MoveFormalDungeon(0, 2) is null, "69660莫罗博士存活时禁止CMD45进入密室(0,2)");
+
+        var moreau = loadedBoss.Monsters.Monsters.Single(monster => monster.MonsterId == 69660 && monster.CanReportDeath);
+        var killed = session.ObserveFormalDungeonDeath(FormalDungeonSessionTests.Observation(loadedBoss, moreau), kills, growth);
+        That(killed.Outcome == DungeonRunOutcome.Accepted && killed.ClearFact is null && session.Phase == SessionPhase.Dungeon,
+            "遗忘之地击杀69660仅确认怪物死亡，不触发普通结算");
+        var secretRoom = session.MoveFormalDungeon(0, 2);
+        That(secretRoom is { Snapshot.CurrentMap: { Position: { X: 0, Y: 2 }, Id: 11250 }, Snapshot.MapPayload: DungeonMapPayload.Build },
+            "69660死亡确认后通过37250进入Boss密室MAP11250");
+        session.CompleteFormalDungeonLoading();
+        That(session.MoveFormalDungeon(1, 2) is { Snapshot.CurrentMap.Id: 38062, Snapshot.MapPayload: DungeonMapPayload.Cached },
+            "密室37251返回Boss房MAP38062缓存");
+        session.CompleteFormalDungeonLoading();
+        That(session.MoveFormalDungeon(3, 4) is { Snapshot.CurrentMap.Id: 38056, Snapshot.MapPayload: DungeonMapPayload.Cached },
+            "Boss房37070返回消失的村庄MAP38056缓存");
+        session.CompleteFormalDungeonLoading();
+
+        clock.Advance(TimeSpan.FromSeconds(60));
+        clock.Now = clock.Now.AddSeconds(60);
+        var backHome = session.UseLostLandMoveMapConsumable(slot66, 3, 4, items, clock);
+        That(backHome.Inventory.Accepted &&
+            backHome.Move is { Snapshot.CurrentMap: { Position: { X: 9, Y: 6 }, Id: 11200 }, Snapshot.MapPayload: DungeonMapPayload.Cached } home &&
+            home.Snapshot.LivingMonsters.SequenceEqual(startKeys) &&
+            f.Read().Inventory.Find(slot66)?.Core.Count == 1,
+            "60秒冷却结束后使用10093342返回起始房缓存，保留原港口活怪与1800秒时限");
+        session.CompleteFormalDungeonLoading();
+        That(session.TickLostLandTimer(timer) is { Expired: false, Remaining.TotalSeconds: LostLandAdmission.InitialSeconds - 60 },
+            "往返胶囊传送与Lab路线均保留同一1800秒倒计时");
     }
 }

@@ -145,6 +145,29 @@ internal static class CharacterProgressResetTests
             That(restored.Learning.Initialized && restored.Learning.BonusSp == 0 && restored.Learning.BonusTp == 0 &&
                 restored.Learning.Trees.All(tree => tree.Sp == skills.TotalSp(60) && tree.Tp == skills.TotalTp(60)), "明确GM重置旧角色建立当前等级基线，不迁移历史布局");
             Reject(() => repository.ResetProgress(other, reset.Prepare(installed, new(CharacterProgressField.Level, other.Account, installed.Name, 60, 0))), "其他账号不能重置目标");
+
+            // ResetProgress 对当前角色提交后须保留临时变身（Disguise）。
+            var disguiseDef = new RecoveryConsumableDefinition(490013028, 1, 0, 0)
+            {
+                Unlimited = true, Places = ["[town]"], Disguise = new(2, 56673, 300)
+            };
+            var disguiseCatalog = new RecoveryConsumableCatalog([disguiseDef]);
+            var disguiseClock = new ConsumableUseSessionTests.FakeClock();
+            var disguisedRole = repository.Create(other, new NewCharacter("DisguiseReset", towns.Room, towns.InitialReturn)
+            {
+                Job = 0, Level = 10, Skills = characters.Get(0).Skills,
+                Inventory = new([new(0, new(InventoryListType.Main, 66), new(490013028, ItemKind.Consumable, 1))])
+            });
+            var resetSession = new GameSession(repository, towns, other, timeProvider: disguiseClock, consumables: disguiseCatalog);
+            resetSession.Select(disguisedRole.Slot);
+            resetSession.MarkReady();
+            That(resetSession.ApplyUnlimitedDisguise(2, 56673, 490013028, new(disguiseCatalog, disguiseClock)) is not null &&
+                resetSession.Selected!.Disguise is not null, "重置回归激活临时变身");
+            var activeDisguise = resetSession.Selected!.Disguise!;
+            var levelReset = resetSession.ResetProgress(new(CharacterProgressField.Level, other.Account, disguisedRole.Name, 5, 0), reset);
+            That(levelReset.Level == 5 && ReferenceEquals(resetSession.Selected.Disguise, activeDisguise),
+                "ResetProgress 提交当前角色后保留在线临时变身");
+            resetSession.End();
         }
         finally { TestFiles.DeleteDirectory(root, true); }
         Console.WriteLine($"PASS {Count - start} GM等级、职业选项、双树重置和原子回滚断言");

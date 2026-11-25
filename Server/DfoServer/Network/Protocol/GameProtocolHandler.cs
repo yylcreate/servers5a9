@@ -62,10 +62,7 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
     DfoServer.Game.MonsterMockBattle.MonsterMockBattleService? monsterMockBattle = null,
     DfoServer.GameWorld.Items.EpicPieceBonusDropCatalog? epicPieceBonuses = null,
     DfoServer.Game.Dungeons.DungeonDropControlSettings? dropControl = null,
-    DfoServer.GameWorld.Characters.SkillLearningCatalog? accountSupportSkills = null,
-    DfoServer.GameWorld.Items.CollectBoxCatalog? accountSupportBoxes = null,
-    DfoServer.Game.Guild.GuildEconomyService? accountSupportGuildEconomy = null,
-    DfoServer.Game.Guild.GuildNpcService? accountSupportGuildNpcs = null) : IConnectionProtocol
+    CollectBoxProjection? collectBoxes = null) : IConnectionProtocol
 {
     DfoServer.Game.Dungeons.HostedDungeonEligibilityCoordinator? hostedDungeonEligibility;
 
@@ -195,12 +192,6 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
         if (weeklyAttendance is not null) context.WeeklyAttendance = new(context, weeklyAttendance, projection, log);
         if (monsterMockBattle is not null && inventory is not null)
             context.MonsterMockBattle = new(context, monsterMockBattle, inventory, projection, log);
-        session.ReturnToSelectionRequested = async () =>
-        {
-            await context.CommandGate.WaitAsync(connection.Stop);
-            try { await projection.ReturnToSelectionAsync(context); }
-            finally { context.CommandGate.Release(); }
-        };
         if (mailbox is not null)
             session.MailboxArrived = receipt => mailbox.Alarm(context, receipt);
         if (guild is not null)
@@ -225,6 +216,8 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
         });
         // 聊天投递入口绑定本条连接：服务端从在线会话目录按快照选中本会话后，由这里把 0x0C/0x76 入本连接队列。
         session.ChatNoticeArrived = notice => ChatProjection.Notice(context, notice);
+        if (collectBoxes is not null)
+            context.RefreshEpicCollection = () => collectBoxes.RefreshEpicAsync(context);
         session.EmoticonArrived = notice => context.Sender.Post(0, (ushort)NotiPacketType.EMOTICON,
             DfoServer.Network.Builders.Inventory.SkinStoragePackets.Emoticon(notice.MemberId, notice.SkinId),
             "instant_emoticon", notice.Guard);
@@ -260,6 +253,7 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
         session.AutomaticRaidRewardArrived = async receipt =>
         {
             if (inventory is not null) await inventory.RefreshAsync(context, receipt.Inventory);
+            if (collectBoxes is not null) await collectBoxes.RefreshEpicAsync(context);
             if (!receipt.Commit.MailIds.IsEmpty) session.NotifyMailbox(receipt.Prepared.Character);
             if (receipt.Prepared is { RaidType: DfoServer.Game.Raids.RaidKind.Prey, Source: DfoServer.Game.Raids.PreyGuideRewards.TeamSource })
             {
@@ -289,6 +283,7 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
         session.AutomaticLukeRecoveryArrived = async result =>
         {
             if (inventory is not null) await inventory.RefreshAsync(context, result);
+            if (collectBoxes is not null) await collectBoxes.RefreshEpicAsync(context);
             // 任务为账号共享；原回调已安装当前选角快照，不把旧角色资产发给其它角色。
             if (result.Receipt is { } receipt && session.CanPublishInventory(receipt))
                 await BattlePassMissionProjection.RefreshAsync(context, (time ?? TimeProvider.System).GetUtcNow());
@@ -311,7 +306,11 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
             if (inventory is null) return;
             using var publication = sender.QueuePublication(() => session.CanPublishRaidReward(receipt));
             // QueuePublication使Refresh只排入原有有界队列，此处没有网络等待或后台Task。
-            try { inventory.RefreshAsync(context, receipt.Inventory).GetAwaiter().GetResult(); }
+            try
+            {
+                inventory.RefreshAsync(context, receipt.Inventory).GetAwaiter().GetResult();
+                collectBoxes?.RefreshEpicAsync(context).GetAwaiter().GetResult();
+            }
             catch (IOException) { context.Disconnect(); return; }
             if (!receipt.Commit.MailIds.IsEmpty) session.NotifyMailbox(receipt.Prepared.Character);
             // 由已提交资产显式选择普通可见16B展示，自动确认不会重抽或伪造660请求。
@@ -343,6 +342,10 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
         session.HasMultiplePartyMembers = () => parties?.HasMultipleMembers(session) == true;
         session.CurrentParty = () => parties?.Current(session);
         session.SkillVariantChanged = (source, guard) => SkillProjection.VariantChanged(context, source, guard);
+        session.GuildHallWaitDeadlineArrived = notice => sender.Post(0, (ushort)NotiPacketType.GUILD_AGIT_WAIT_CONTRIB_INFO,
+            GuildPackets.HallWaitDeadline(notice.DeadlineUnix), "guild_hall_wait_deadline",
+            () => context.Owner.IsCurrent && session.Ready && session.Selected?.Id == notice.CharacterId &&
+                session.SelectionEpoch == notice.Epoch);
         session.EvildomWarCleanupFailed = error => log.Write("evildom_war_cleanup_failed", new
             { Connection = connection.Id, Error = error.GetType().Name, error.Message });
         prepareDungeon?.Invoke(context);
@@ -362,6 +365,38 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
         long directoryEpoch = sender.Epoch;
         var directoryPhase = session.Phase;
         NativeChannel.Registration? nativeRegistration = null;
+        async Task<bool> RunReturnToSelectionAsync(Func<bool>? guard = null)
+        {
+            DfoServer.Game.Trade.TradeParticipant? departedTrade = null;
+            DfoServer.Game.Trade.TradeView? departedTradeView = null;
+            ushort departedSocial = 0;
+            bool returned;
+            using (var gates = await DispatchGateScope.EnterAsync(context, connection.Stop))
+            {
+                context.DispatchGates = gates;
+                if (guard is not null && !context.Owner.Execute(guard)) return false;
+                departedTrade = session.CapturePlayerTrade(requireEligible: false)?.Participant ?? tradeParticipant;
+                departedTradeView = departedTrade is { } existingTrade ? trade?.Find(existingTrade) : null;
+                departedSocial = context.Owner.Execute(() => session.Ready ? session.Selected?.Id ?? (ushort)0 : (ushort)0);
+                await projection.ReturnToSelectionAsync(context, guard);
+                returned = context.Owner.Execute(() => session.Selected is null && session.Phase == SessionPhase.Unselected);
+            }
+            if (!returned) return false;
+            if (departedTrade is { } tradeTarget && departedTradeView is { } tradeView)
+                trade?.Release(tradeTarget, tradeView);
+            if (strongwayMatching?.MatchFor(session) is { } previousStrongway && strongwayProjection is not null)
+                await strongwayProjection.TerminalAsync(previousStrongway);
+            strongwayMatching?.Detach(session, session.Ready ? session.SelectionEpoch : null);
+            await PartyDungeonProjection.DetachAsync(context);
+            parties?.Detach(session, session.Ready ? session.SelectionEpoch : null);
+            if (arena is not null) arena.Publish(await arena.DetachAsync(session));
+            if (departedSocial != 0) social?.PresenceChanged(departedSocial, login.Owner.Account, departed: true);
+            parties?.PresenceChanged();
+            arenaDirectory?.Request();
+            return true;
+        }
+        session.ReturnToSelectionRequested = () => RunReturnToSelectionAsync();
+        session.ReturnToSelectionGuardedRequested = guard => RunReturnToSelectionAsync(guard);
         try
         {
             online.Register(login.Owner, session);
@@ -538,6 +573,7 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
                         if (context.Creatures is { } creatureClock) await creatureClock.RefreshAsync();
                         if (skins is not null) await skins.RefreshAsync(context);
                         if (context.ChatEmoticons is { } chatEmoticons) await chatEmoticons.RefreshAsync();
+                        if (collectBoxes is not null) await collectBoxes.RefreshEpicAsync(context);
                     }
                     finally { context.CommandGate.Release(); }
                     return true;
@@ -545,8 +581,18 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
                 if (!refreshed)
                     continue;
                 if (result == CommandResult.Unhandled)
-                    log.Write("unimplemented", new { Connection = connection.Id, Phase = session.Phase.ToString(), request.Kind,
-                        request.Opcode, Name = name, Length = request.Body.Length, Body = body });
+                {
+                    // 已知客户端统计上报仍记录一次并沿用原包体脱敏，不产生业务回包。
+                    var telemetry = request.Kind == 1 && (CmdPacketType)request.Opcode is
+                        CmdPacketType.CLIENT_SPEC_STATISTIC or CmdPacketType.COMPATIBILITY_INDEX or
+                        CmdPacketType.LOG_DOMAIN_CONNECT or CmdPacketType.LOG_CONNECT_PROCESS or
+                        CmdPacketType.SOUND_MEMORY_USAGE or CmdPacketType.FRAME_LAG_STATISTICS or
+                        CmdPacketType.TEXTURE_MEMORY_STATISTICS or CmdPacketType.DUNGEON_TEXTURE_MEMORY_STATISTICS or
+                        CmdPacketType.LODING_TIME_REPORT or CmdPacketType.LAG_STATISTICS;
+                    log.Write(telemetry ? "client_telemetry" : "unimplemented",
+                        new { Connection = connection.Id, Phase = session.Phase.ToString(), request.Kind,
+                            request.Opcode, Name = name, Length = request.Body.Length, Body = body });
+                }
                 // 1278的ACK只证明回包；此处才是本请求分派与自动刷新均完成、门禁已释放的尾界。
                 // 不表示独立后台任务永久空闲，不新增客户端协议，也不记录账号或请求正文。
                 if (request.Opcode == (ushort)CmdPacketType.CHECK_USER_CONNECTION)
@@ -556,59 +602,69 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
         }
         finally
         {
-            if (tradeParticipant is { } departing) trade?.Release(departing);
-            nativeRegistration?.Dispose();
-            if (context.PcRoomTimePoint is { } onlineRewards) await onlineRewards.DisposeAsync();
-            await dailyFatigue.DisposeAsync();
-            await revival.DisposeAsync();
-            await disguise.DisposeAsync();
-            await tagRevival.DisposeAsync();
-            if (tagDeadline is not null) await tagDeadline.DisposeAsync();
-            if (context.BoosterUses is { } boosterUses) await boosterUses.DisposeAsync();
-            await context.Dazzlement.DisposeAsync();
-            if (context.Creatures is { } creatureClock) await creatureClock.DisposeAsync();
-            if (cubeConsumption is not null) await cubeConsumption.DisposeAsync();
-            await death.DisposeAsync();
-            if (context.Cards is not null) await context.Cards.DisposeAsync();
-            await elevator.DisposeAsync();
-            await altar.DisposeAsync();
-            await lostLand.DisposeAsync();
-            if (context.PreyBoarding is { } preyBoarding) await preyBoarding.DisposeAsync();
-            if (context.LukePhaseExit is { } lukeExit) await lukeExit.DisposeAsync();
-            // 此处不持本人owner；在普通队伍/团名册/Session移除前冻结原身份。
-            if (lukeRejoin is not null)
+            async Task RunCleanupAsync(string stage, Func<Task> step)
             {
-                try
+                try { await step(); }
+                catch (Exception error) when (error is not OutOfMemoryException)
                 {
-                    lukeDisconnect = lukeRejoin.TryCaptureForDisconnect(session, out string reason);
-                    if (reason == "owner-busy-or-stale")
-                        LogLukeDisconnect("raid_rejoin_candidate", new { Connection = connection.Id, RaidType = "Luke",
-                            Recorded = false, Reason = reason, Recovery = "wire-withheld" });
-                }
-                catch (Exception error)
-                {
-                    LogLukeDisconnect("raid_rejoin_candidate_failed", new { Connection = connection.Id, Stage = "capture", Reason = error.GetType().Name });
+                    log.Write("disconnect_cleanup_failed", new { Connection = connection.Id, Stage = stage, Reason = error.GetType().Name, error.Message });
                 }
             }
-            online.RemoveConnection(connection.Id, session);
-            if (strongwayProjection is not null) await strongwayProjection.BeforeDepartureAsync(context);
-            strongwayMatching?.Detach(session);
-            await PartyDungeonProjection.DetachAsync(context);
-            parties?.Detach(session);
-            if (arena is not null) arena.Publish(await arena.DetachAsync(session));
-            online.Remove(login.Owner.Account, session);
-            if (socialCharacter != 0) social?.PresenceChanged(socialCharacter, login.Owner.Account, departed: true);
-            projection.Remove(context);
-            context.Activity?.Reset();
+            void RunCleanup(string stage, Action step)
+            {
+                try { step(); }
+                catch (Exception error) when (error is not OutOfMemoryException)
+                {
+                    log.Write("disconnect_cleanup_failed", new { Connection = connection.Id, Stage = stage, Reason = error.GetType().Name, error.Message });
+                }
+            }
             try
             {
-                await SqliteBusyRetry.ExecuteAsync(() =>
+                if (tradeParticipant is { } departing) RunCleanup("trade_release", () => trade?.Release(departing));
+                RunCleanup("native_dispose", () => nativeRegistration?.Dispose());
+                IAsyncDisposable?[] disposables = [context.PreyGuideWaiting, context.PcRoomTimePoint, dailyFatigue, revival, disguise, tagRevival, tagDeadline,
+                    context.BoosterUses, context.Dazzlement, context.Creatures, cubeConsumption, death, context.Cards,
+                    elevator, altar, lostLand, context.PreyBoarding, context.FiendwarResidentEntry, context.LukePhaseExit];
+                foreach (var item in disposables)
+                    if (item is not null) await RunCleanupAsync(item.GetType().Name, () => item.DisposeAsync().AsTask());
+                // 此处不持本人owner；在普通队伍/团名册/Session移除前冻结原身份。
+                if (lukeRejoin is not null)
                 {
-                    session.FlushPcRoomTimePoint();
-                    return Task.FromResult(true);
-                }, CancellationToken.None);
+                    try
+                    {
+                        lukeDisconnect = lukeRejoin.TryCaptureForDisconnect(session, out string reason);
+                        if (reason == "owner-busy-or-stale")
+                            LogLukeDisconnect("raid_rejoin_candidate", new { Connection = connection.Id, RaidType = "Luke",
+                                Recorded = false, Reason = reason, Recovery = "wire-withheld" });
+                    }
+                    catch (Exception error)
+                    {
+                        LogLukeDisconnect("raid_rejoin_candidate_failed", new { Connection = connection.Id, Stage = "capture", Reason = error.GetType().Name });
+                    }
+                }
+                RunCleanup("online_remove_connection", () => online.RemoveConnection(connection.Id, session));
+                if (strongwayProjection is not null) await RunCleanupAsync("strongway_departure", () => strongwayProjection.BeforeDepartureAsync(context));
+                RunCleanup("strongway_detach", () => strongwayMatching?.Detach(session));
+                await RunCleanupAsync("party_dungeon_detach", () => PartyDungeonProjection.DetachAsync(context));
+                RunCleanup("party_detach", () => parties?.Detach(session));
+                if (arena is not null) await RunCleanupAsync("arena_detach", async () => arena.Publish(await arena.DetachAsync(session)));
+                RunCleanup("online_remove", () => online.Remove(login.Owner.Account, session));
+                if (socialCharacter != 0) RunCleanup("social_presence", () => social?.PresenceChanged(socialCharacter, login.Owner.Account, departed: true));
+                RunCleanup("projection_remove", () => projection.Remove(context));
+                RunCleanup("activity_reset", () => context.Activity?.Reset());
+                await RunCleanupAsync("flush_pcroom", async () =>
+                {
+                    try
+                    {
+                        await SqliteBusyRetry.ExecuteAsync(() =>
+                        {
+                            session.FlushPcRoomTimePoint();
+                            return Task.FromResult(true);
+                        }, CancellationToken.None);
+                    }
+                    catch (InvalidOperationException error) when (error.Message == "Stale account generation") { }
+                });
             }
-            catch (InvalidOperationException error) when (error.Message == "Stale account generation") { }
             finally { session.End(); }
             // 随后的 await using 先停止发送泵，再由 login 释放精确 owner。
         }

@@ -21,6 +21,7 @@ internal static partial class LukeRaidRunTcpTests
     internal static async Task ProductionAsync(ServerOptions source, string root, TcpTestResources resources)
     {
         await ProductionCoreAsync(source, root, resources, false);
+        await ProductionCoreAsync(source, Path.Combine(root, "solo-second-squad"), resources, false, soloSecondSquad: true);
         await ProductionCoreAsync(source, Path.Combine(root, "ineligible"), resources, false, ineligible: true);
     }
     internal static async Task RecoveryAsync(ServerOptions source, string root, TcpTestResources resources)
@@ -28,7 +29,7 @@ internal static partial class LukeRaidRunTcpTests
         foreach (int mode in new[] { 0, 1, 2 })
             await ProductionCoreAsync(source, Path.Combine(root, "recovery-mode-" + mode), resources, true, mode);
     }
-    static async Task ProductionCoreAsync(ServerOptions source, string root, TcpTestResources resources, bool recovery, int recoveryMode = 0, bool battlePassDeath = false, bool ineligible = false)
+    static async Task ProductionCoreAsync(ServerOptions source, string root, TcpTestResources resources, bool recovery, int recoveryMode = 0, bool battlePassDeath = false, bool ineligible = false, bool soloSecondSquad = false)
     {
         static WirePacket Until(TcpPeer peer, byte kind, ushort opcode, List<WirePacket>? observed = null)
         {
@@ -61,7 +62,7 @@ internal static partial class LukeRaidRunTcpTests
         var endpoints = ChannelTcpTests.Endpoints(fixture);
         var port = endpoints[20];
         byte ordinaryChannel = endpoints.Keys.Min();
-        foreach (int count in recovery || battlePassDeath || ineligible ? new[] { 1 } : new[] { 1, 4, 8 })
+        foreach (int count in recovery || battlePassDeath || ineligible || soloSecondSquad ? new[] { 1 } : new[] { 1, 4, 8 })
         {
             var peers = new List<TcpPeer>();
             try
@@ -96,6 +97,7 @@ internal static partial class LukeRaidRunTcpTests
                     Bytes(peer.LukeChannelCardsInfo, peers[0].LukeChannelCardsInfo, "同频道同一日成员进入时使用完全相同塔罗布局与真实怪物表");
                 }
                 var leader = peers[0];
+                ushort activeSquad = soloSecondSquad ? (ushort)2 : (ushort)1;
                 leader.Send(664, Build(writer => { writer.Write((byte)1); writer.Write(Name("LukeFull")); writer.Write(new byte[] { 0, 0, 0, 5 }); }));
                 uint raidKey = U32(Until(leader, 1, 664).Body, 1);
                 for (int index = 1; index < count; index++)
@@ -106,7 +108,7 @@ internal static partial class LukeRaidRunTcpTests
                 }
                 for (int index = 0; index < count; index++)
                 {
-                    leader.Send(669, Build(writer => { writer.Write(0u); writer.Write((uint)peers[index].Id); writer.Write(index < 4 ? 1u : 2u); }));
+                    leader.Send(669, Build(writer => { writer.Write(0u); writer.Write((uint)peers[index].Id); writer.Write(index < 4 ? (uint)activeSquad : 2u); }));
                     Bytes(Until(leader, 1, 669).Body, [1], "完整生产流程分队");
                     foreach (var peer in peers) Drain(peer);
                 }
@@ -318,7 +320,7 @@ internal static partial class LukeRaidRunTcpTests
                             foreach (uint value in initialValues) writer.Write(value);}));
                         byte[] expected=Build(writer=>
                         {
-                            writer.Write((byte)1);writer.Write((ushort)1);writer.Write((byte)members.Length);
+                            writer.Write((byte)1);writer.Write(activeSquad);writer.Write((byte)members.Length);
                             foreach(var member in members)writer.Write(member.Id);
                             writer.Write(0u);writer.Write(0x12345678u);writer.Write((byte)initialValues.Length);
                             foreach (uint value in initialValues) writer.Write(value);
@@ -331,7 +333,7 @@ internal static partial class LukeRaidRunTcpTests
                         }
                     }
                     if (phase == 1 && dungeon == 5066)
-                        ProductionLiveHp(peers.ToArray(), members, leader, monitors);
+                        ProductionLiveHp(peers.ToArray(), members, leader, activeSquad, monitors);
                     bool Timer(WirePacket packet, byte kind, uint seconds) => packet is { Kind: 0, Opcode: 596, Body.Length: 13 } &&
                         packet.Body[0] == kind && U32(packet.Body, 1) == 5066 && U32(packet.Body, 9) == seconds;
                     if (dungeon == 5061)
@@ -398,7 +400,7 @@ internal static partial class LukeRaidRunTcpTests
                                     requirePassiveDefinitions: false, allowUnresolvedSpecialMetadata: true).Monsters)
                                     if (monitors.Any(target => !target.Passive && target.Template == monster.MonsterId))
                                         killedMonitors.Add(monster.MonsterId);
-                                ProductionMonitorRoomHp(peers.ToArray(), members, leader, monitors, killedMonitors);
+                                ProductionMonitorRoomHp(peers.ToArray(), members, leader, activeSquad, monitors, killedMonitors);
                             }
                         },
                         waypoints: phase == 0 ? ProductionFacilityStops(catalog, definition.Resources.LukeObjects!,
@@ -622,6 +624,11 @@ internal static partial class LukeRaidRunTcpTests
                     }
                 }
                 leader.Send(666); Bytes(Until(leader, 1, 666).Body, [1], "团长真实提前启动P2，不重复扣票");
+                if (soloSecondSquad)
+                {
+                    leader.Send(15, new byte[4]);
+                    Bytes(Until(leader, 1, 15).Body, [0, 1, 0], "二阶段准备中原入口拒绝，保留本版错误应答");
+                }
                 AwaitPhaseTwo(clock, peers.ToArray(), leader);
                 foreach (int dungeon in new[] { 5311, 5313, 5057, 5058, 5059, 5060, 5064, 5065, 5061, 5066, 5062 }) Run(dungeon, 1);
                 That(fixture.Query("SELECT count(*) FROM character_raid_runs WHERE instance_id=$p0 AND state=2", instance)
@@ -726,10 +733,19 @@ internal static partial class LukeRaidRunTcpTests
                 leader.Dispose();
                 leader=Open(fixture,$"lkprod{count}_0",gamePort:port,channelNumber:20); peers[0]=leader; leader.Select();
                 That(RaidPanelTests.ReadWeeklyClears(leader.RaidWeeklyClearInfo)[1]==(1u,1u),"完整通关后重登仍从账本恢复一次日周次数");
-                Console.WriteLine($"PASS Luke production natural phases members={count}");
+                Console.WriteLine($"PASS Luke production natural phases members={count} first-squad={activeSquad}");
             }
             finally { foreach (var peer in peers) peer.Dispose(); }
         }
+        if (soloSecondSquad)
+        {
+            // 停止夹具后再读取日志，确保异步写入已经收尾。
+            await fixture.StopAsync();
+            That(fixture.Events().Any(row => row.GetProperty("Kind").GetString() == "dungeon_entry" &&
+                row.GetProperty("Detail").TryGetProperty("RejectReason", out var rejection) &&
+                rejection.GetString() == "luke-phase-not-open"), "二阶段准备中写出具体拒绝原因");
+        }
+
         static async Task WaitAsync(Func<bool> condition, string message)
         {
             var wait = System.Diagnostics.Stopwatch.StartNew();

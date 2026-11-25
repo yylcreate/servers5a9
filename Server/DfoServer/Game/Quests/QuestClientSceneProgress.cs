@@ -24,13 +24,13 @@ internal static class QuestClientSceneProgress
         var npcGuide = definition.Values("go guide");
         // Full03 04199C42保留城镇/区域/NPC引导；该入口不要求额外声明auto accept。
         if (npcGuide is [{ Type: 0, Value: >= 0 and <= 255 }, { Type: 0, Value: >= 0 and <= 255 },
-            { Type: 0, Value: > 0 }, { Type: 0, Value: -1 }, { Type: 6, Text: not null }])
+            { Type: 0, Value: > 0 }, { Type: 0, Value: -1 }, { Type: 6 or 8, Text: not null }])
         {
             town = (byte)npcGuide[0].Value; area = (byte)npcGuide[1].Value; return true;
         }
         if (accept is not [{ Type: 6, Text: "enter town" }, { Type: 0, Value: >= 0 and <= 255 }] ||
             guide is not [{ Type: 0 }, { Type: 0, Value: >= 0 and <= 255 }, { Type: 0, Value: >= 0 },
-                { Type: 0, Value: >= 0 }, { Type: 6, Text: not null }] || guide[0].Value != accept[1].Value) return false;
+                { Type: 0, Value: >= 0 }, { Type: 6 or 8, Text: not null }] || guide[0].Value != accept[1].Value) return false;
         town = (byte)accept[1].Value; area = (byte)guide[1].Value; return true;
     }
 

@@ -370,6 +370,16 @@ internal static class AvatarPresetTests
             new(InventoryListType.Equipment, 0), 1001, 1, new(InventoryListType.Avatar, 4), 0, 0, 0, 0, 0), items, 0);
         That(unequip.Accepted, "卸下装扮的移动规划成功");
         var synced = AvatarPresetService.SyncActive(unequip);
+        var returned = activeCharacter with { Inventory = unequip.Plan!.After };
+        var carried = returned.Inventory.Find(new(InventoryListType.Avatar, 4))!;
+        var shifted = InventoryMoveService.Plan(returned, new InventoryMoveRequest(
+            carried.Position, carried.Core.ItemId, 1, new(InventoryListType.Avatar, 30), 0, 0, 0, 0, 0), items, 0);
+        That(shifted.Accepted && AvatarPresetService.SyncActive(shifted).Plan!.After.AvatarPresets
+            .Same(activeCharacter.Inventory.AvatarPresets), "实际穿戴和预设不一致时，挪动背包装扮不覆盖已存预设");
+        var townChange = InventoryMoveService.Plan(returned, new InventoryMoveRequest(
+            new(InventoryListType.Equipment, 1), 1002, 1, new(InventoryListType.Avatar, 5), 0, 0, 0, 0, 0), items, 0);
+        That(townChange.Accepted && AvatarPresetService.SyncActive(townChange).Plan!.After.AvatarPresets
+            .Find(0) is { Parts.Length: 0 }, "回城后真实穿戴变化仍保存整套当前搭配");
         That(synced.Plan!.After.AvatarPresets.Find(0) is { Parts.Length: 1 } syncedPreset &&
             syncedPreset.Parts[0].ItemUid == 11 && synced.Plan.After.AvatarPresets.ActiveSlot == 0,
             "已选橱窗后卸下装扮实时回写该槽部位");

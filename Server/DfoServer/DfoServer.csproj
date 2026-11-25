@@ -23,6 +23,7 @@
     <EmbeddedResource Include="GmWeb/client/*" LogicalName="DfoServer.GmWeb.client.%(Filename)%(Extension)" />
     <EmbeddedResource Include="SelfTests/Fixtures/luke-scene-contract-vectors.json" LogicalName="DfoServer.SelfTests.LukeSceneContractVectors" />
     <EmbeddedResource Include="SelfTests/Fixtures/promotion-page-contract-vectors.json" LogicalName="DfoServer.SelfTests.PromotionPageContractVectors" />
+    <EmbeddedResource Include="Resources/epic-collection.txt" LogicalName="DfoServer.Resources.epic-collection.txt" />
     <EmbeddedResource Include="Resources/channel.txt" LogicalName="DfoServer.Resources.channel.txt" />
     <EmbeddedResource Include="Resources/independent-attribute-pairs.json" LogicalName="DfoServer.Resources.independent-attribute-pairs.json" />
     <EmbeddedResource Include="Resources/cash-shop-promotions.json" LogicalName="DfoServer.Resources.cash-shop-promotions.json" />

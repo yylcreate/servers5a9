@@ -55,6 +55,8 @@ internal static class NpcTravelSpawnTests
         {
         });
         repo.Create(owner, preparation.ToCharacter("Spawn95", towns));
+        // 首次选角还会落一次当日修炼场计数日（practice_day）；先完成这次日界初始化，循环只核对出生点重置本身的单次保存。
+        Select();
         foreach (var (position, remembered, expected) in new (Location, Location?, Location)[]
         {
             (new(38, 0, 1051, 239, 3), null, towns.InitialReturn),

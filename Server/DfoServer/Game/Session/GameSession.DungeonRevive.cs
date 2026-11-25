@@ -55,7 +55,8 @@ internal sealed partial class GameSession
     });
 
     public DungeonDeathReturnReceipt? CurrentDungeonDeathReturn() => owner.Execute(() =>
-        Ready && Selected is { } character && formalDungeon is { CharacterDead: true } dungeon && dungeon.Run.TagEvildomLife is null
+        Ready && Selected is { } character && formalDungeon is { CharacterDead: true } dungeon &&
+            dungeon.Run.TagEvildomLife is null && dungeon.Run.RevisedBeastTerminal is null
             ? new DungeonDeathReturnReceipt(character.Id, owner.Generation, SelectionEpoch,
                 dungeon.Run.Snapshot.Identity.InstanceId, dungeon.DeathSerial) : null);
 

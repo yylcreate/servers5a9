@@ -7,7 +7,8 @@ namespace DfoServer.Game.Inventory.Services;
 // 休亚原生史诗交换：一次业务内扣金币、扣材料、消耗源装备并发放目标装备。
 // 来源资格看实例位 bit0（只有休亚兑换来的装备带这一位），交换次数取源实例位 bits1..5。
 // 目标规则取自客户端说明「选择的装备不限部位，可以交换所有同稀有度的装备」：只要求目标是与源同稀有度的装备，
-// etc 的三组 [reward epic item] 并集属于 190307_preyraid 的史诗交换窗，与本命令无关。
+// etc 的三组 [reward epic item] 并集属于 190307_preyraid 奖励窗，由 ExchangeReward（CMD1572）使用；
+// Exchange（CMD1569）不拿奖励并集判目标。
 // 确认窗构包首字段是源实例的主背包槽位（实机抓包 18/19/9 与库里槽位一致），优先按它定位，槽位不可用时退回最小槽位。
 internal sealed class EpicExchangeService(EpicExchangeCatalog catalog, ItemCatalog items, EpicPieceCatalog pieces,
     GoldLimitCatalog goldLimits, BoosterCatalog? boosters = null)
@@ -32,11 +33,18 @@ internal sealed class EpicExchangeService(EpicExchangeCatalog catalog, ItemCatal
         if (source is null)
             return InventoryResult.Reject(4);
 
+        // 01488060：选中编号等于 this+220h 已发放源时目标写 0，模式是第二参>0。
+        // 01493150 的目标恒为 0，只有待选编号命中交换列表时模式才为 1。
+        // 因此 mode0 且目标 0 是保留这一件，成功且无计划；Commit 对空计划不写库、不记审计、不推进 revision。
+        if (mode == 0 && targetItemId == 0)
+            return new(true, 0);
+
         var deleted = InventoryDeleteService.Plan(before, source.Position, source.Core.Value, 1);
         if (!deleted.Accepted)
             return InventoryResult.Reject(4);
         var after = deleted.Plan!.After;
 
+        // mode1，或显式写成该组交换材料编号，仍兑换材料。mode0 且目标 0 已在上面返回。
         if (mode == 1 || targetItemId == 0 || targetItemId == group.ExchangeItem.ItemId)
         {
             var materialGrant = InventoryRewardGrantService.TryGrantBatch(character with { Inventory = after },
@@ -113,7 +121,9 @@ internal sealed class EpicExchangeService(EpicExchangeCatalog catalog, ItemCatal
             return InventoryResult.Reject(4);
         }
         // 同编号也放行：客户端把它当作同稀有度装备的一种，换回同名即重掷品级。
-        if (target.Kind != ItemKind.Equipment || target.Rarity != sourceRarity)
+        if (target.Kind != ItemKind.Equipment || target.Rarity != sourceRarity ||
+            target.IsGrantForbidden || target.PvpFreeEquipment || target.UseForbidden ||
+            target.EquipmentSlot is 13 or 30 or 31)
             return InventoryResult.Reject(4);
 
         var now = utcNow ?? DateTimeOffset.UtcNow;
@@ -176,7 +186,7 @@ internal sealed class EpicExchangeService(EpicExchangeCatalog catalog, ItemCatal
             if (item.Position.List != InventoryListType.Main || item.Core.ItemId != itemId ||
                 item.Core.Kind != ItemKind.Equipment || (item.Core.Extension119 & 0x01) == 0 ||
                 (item.Core.Extension119 >> 1 & 0x1F) >= EpicExchangeCatalog.CountLimit ||
-                item.Core.EquipmentLockId != 0 || item.IsExpired(utcSeconds))
+                item.Core.EquipmentLockId != 0 || item.Core.IsRental || item.IsExpired(utcSeconds))
                 continue;
             if (item.Position.Index == slot)
                 return item;

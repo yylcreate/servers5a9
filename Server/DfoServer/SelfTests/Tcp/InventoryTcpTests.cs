@@ -161,6 +161,25 @@ internal static partial class InventoryTcpTests
             var consumed = SortPage(peer, 2, 65, stack.Id, 20, "消耗品");
             FullStack(consumed, 8, otherStack.Id, 3, 1234);
             That(!PageSlot(consumed, 67), "消耗品整理把67紧凑到页首，不碰快捷栏");
+            // 消耗品拆出多份后执行 SORT_ITEM，应自动合并兼容堆并保留首堆 UID。
+            peer.Send(19, MoveItem(0, 65, stack.Id, 7, 0, 66, 0));
+            peer.Expect(1, 19, MoveAck(0, 65, 7, 0, 66));
+            peer.Expect(0, 13);
+            peer.Send(19, MoveItem(0, 65, stack.Id, 5, 0, 68, 0));
+            peer.Expect(1, 19, MoveAck(0, 65, 5, 0, 68));
+            peer.Expect(0, 13);
+            byte[] sortConsumable = [6, 0, 0, 0, 0x10, 0, 0x18, 2, 0x20, 0];
+            peer.Send(20, sortConsumable);
+            peer.Expect(1, 20, [1, 4, 0, 0, 0, 8, 0, 0x10, 0]);
+            var coalescedMain = peer.Expect(0, 13).Body;
+            FullStack(coalescedMain, 65, stack.Id, 20, 1234);
+            That(!PageSlot(coalescedMain, 66) && !PageSlot(coalescedMain, 68) &&
+                Equals(fixture.Query("SELECT item_uid FROM character_inventory_slots WHERE list_type=0 AND slot_index=65")[0][0], stackUid),
+                "Main消耗品整理自动合并分散兼容堆并保留首堆UID");
+            peer.Barrier(packet => That(packet.Opcode is not (14 or 1681), "整理合并堆叠只发NOTI13，不发14/1681新物品标记"));
+            peer.Send(20, sortConsumable);
+            peer.Expect(1, 20, [1, 4, 0, 0, 0, 8, 0, 0x10, 0]);
+            peer.Barrier(packet => That(packet.Opcode is not (13 or 14 or 1681), "整理合并后重复整理零变化"));
             SortPage(peer, 3, 121, material.Id, 1, "材料", 140);
             SortPage(peer, 4, 177, quest.Id, 1, "任务道具", 190);
             SortPage(peer, 10, 233, profession.Id, 1, "副职业", 250);

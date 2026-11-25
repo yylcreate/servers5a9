@@ -688,7 +688,8 @@ internal static class BoosterSelectionTests
                 {
                     Attr = choice.Upgrade, GenuineUpgrade = choice.Refinement, Durability = template.Durability,
                     SealFlag = template.AttachType.Contains("[sealing]", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0,
-                    ExpireTime = template.Expiration.Resolve(now, ignoreAbsoluteExpiration: true)
+                    ExpireTime = template.Expiration.Resolve(now, ignoreAbsoluteExpiration: true,
+                        stackable: ItemCore.IsStackableKind(template.Kind))
                 };
                 var range = ItemSlotBoundService.Range(template.Kind, role.Inventory);
                 var list = ItemSlotBoundService.List(template.Kind);
@@ -807,18 +808,18 @@ internal static class BoosterSelectionTests
             "真实宠物模板仍按原生选择来源生成宠物实体");
         const int auraId = 101590027;
         Open(auraId, "[creature]\n" + auraId + " 1\n[/creature]");
+        InventoryBoosterService Guarded(string? avatarText) => new(catalog, isolated, resources.GoldLimits, resources.EpicPieces,
+            debugSettings: new() { IgnoreCashShopAbsoluteExpiration = true }, avatars: new AvatarPackageCatalog(_ => avatarText ?? "",
+                avatarText is null ? new Dictionary<int, string>() : new() { [auraId] = "aura.equ" }, new Dictionary<int, string>()));
         foreach (string? avatarText in new string?[] { null, "[import script]\n`equipment/base.equ`",
+            "[avatar type select]\n7 0 0 700 0 0 0\n[/avatar type select]",
             "[avatar type select]\n0 0 0 6000 0 0 0\n[/avatar type select]",
             "[avatar select ability]\n0 `[HP MAX]` `+` 100\n[/avatar select ability]",
             "[avatar select ability]\n1 `[HP MAX]` `+` 100\n[/avatar select ability]" })
         {
-            var avatarCatalog = new AvatarPackageCatalog(_ => avatarText ?? "",
-                avatarText is null ? new Dictionary<int, string>() : new() { [auraId] = "aura.equ" }, new Dictionary<int, string>());
-            var guarded = new InventoryBoosterService(catalog, isolated, resources.GoldLimits, resources.EpicPieces,
-                debugSettings: new() { IgnoreCashShopAbsoluteExpiration = true }, avatars: avatarCatalog);
-            var rejected = guarded.Open(role, Select(70, [auraId]), out var receipt, now);
+            var rejected = Guarded(avatarText).Open(role, Select(70, [auraId]), out var receipt, now);
             That(!rejected.Accepted && rejected.Plan is null && receipt is null && role.Inventory.Items.Single() == source,
-                "缺失、挂起、期限类型表及显式能力选择（含0）不能猜默认光环实例");
+                "缺失、挂起、期限表无与模板期限及孔位一致的显式行、显式能力选择（含0）均不能猜默认光环实例；真实PVF永久档放行由RunRealTemplateSelection覆盖");
         }
         var aura = catalog.Get(auraId);
         var range = ItemSlotBoundService.Range(ItemKind.Avatar, role.Inventory);

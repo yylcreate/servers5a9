@@ -15,7 +15,7 @@ internal sealed class GmAccountManagement(AuthenticationRepository repository, A
     {
         account = (account ?? "").Trim().ToLowerInvariant();
         if (!LoginCredentials.IsAccount(account)) throw new ArgumentException("账号应为1至30位字母、数字、下划线或短横线");
-        if (operation is not ("register" or "password" or "status")) throw new ArgumentException("未知账号操作");
+        if (operation is not ("register" or "password" or "status" or "delete")) throw new ArgumentException("未知账号操作");
         if (operation != "register" && expectedRevision < 0) throw new ArgumentException("账号版本无效，请重新读取");
         if (operation == "status" && disabled is null) throw new ArgumentException("请明确账号启用状态");
         PasswordCredential? credential = null;
@@ -31,6 +31,12 @@ internal sealed class GmAccountManagement(AuthenticationRepository repository, A
         {
             return lease!.Execute(() =>
             {
+                if (operation == "delete")
+                {
+                    if (!repository.TryRetire(account, expectedRevision))
+                        throw new InvalidOperationException("账号仍有角色、已注销或版本已变化，请重新读取");
+                    return (object)new { account, deleted = true, message = "账号已删除" };
+                }
                 bool changed = operation == "register" ? repository.TryCreate(account, credential!)
                     : repository.TryUpdate(account, expectedRevision, credential, operation == "status" ? disabled : null);
                 if (!changed) throw new InvalidOperationException(operation == "register"

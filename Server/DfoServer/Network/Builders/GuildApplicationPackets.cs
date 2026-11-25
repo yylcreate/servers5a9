@@ -126,12 +126,13 @@ internal static class GuildApplicationPackets
         writer.Write(guild.Id);
         Text(writer, guild.Name);
         writer.Write(guild.Members);
-        Text(writer, guild.MasterName);
+        // ACK 745 (02368040): 023680ED读取第二个DSTR写入+0x64并传给02DACE90(宣传介绍)，0236819B读取第三个DSTR写入+0x44并传给00A27D70(会长名)。
+        Text(writer, guild.Promotion);
         writer.Write(guild.AttendanceCount);
         byte[] tags = Enumerable.Range(0, 7).Where(tag => (guild.Tags & (1u << tag)) != 0).Select(tag => (byte)tag).ToArray();
         writer.Write(checked((byte)tags.Length));
         writer.Write(tags);
-        Text(writer, guild.Promotion);
+        Text(writer, guild.MasterName);
         writer.Write(guild.JoinMode);
         // 023681B5起继续消费22B；详情页需要标签、排名、创建时间、人数上限及真实成长字段。
         writer.Write(guild.Tags);

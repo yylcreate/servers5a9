@@ -722,9 +722,25 @@ internal static partial class HellPartyEntryTests
             plazaPool.Entries.Select(row => row.Template.MinimumLevel).Distinct().Order().SequenceEqual(new byte[] { 85, 90 }),
             "时间广场真实PVF深渊史诗候选为85/90级，排除截图80级grade86辅助装备");
 
+        // 稀有度阈值按当前PVF原文独立切分后核对：截到百万分母、前缀单调，末档必为分母；不写死某一版资源的具体档位。
+        int[] RawRarityRow(int row)
+        {
+            string text = pvf.ReadText(DungeonHellDropRules.Path);
+            int start = text.IndexOf("[basis of rarity dicision]", StringComparison.OrdinalIgnoreCase);
+            int end = start < 0 ? -1 : text.IndexOf('[', start + 1);
+            if (start < 0 || end < 0) return [];
+            int[] tokens = text[(start + "[basis of rarity dicision]".Length)..end]
+                .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Select(int.Parse).ToArray();
+            if (tokens.Length < 1 + (row + 1) * 7) return [];
+            int[] expected = tokens[(1 + row * 7)..(1 + (row + 1) * 7)];
+            for (int i = 0; i < expected.Length; i++)
+                expected[i] = Math.Max(Math.Min(expected[i], DungeonRarityThresholds.Denominator), i == 0 ? 0 : expected[i - 1]);
+            return expected;
+        }
         That(hellRules is not null && hellRules.Rate(91, 1) == 875 && hellRules.Rate(50, 4) == 1000 && hellRules.Rate(10, 1) == 0 &&
-            hellRules.Rarity(1) is { } rarityA && rarityA[1] == 599000 && rarityA[6] == 1000000 &&
-            hellRules.Rarity(2) is { } rarityB && rarityB.Zip(rarityB.Skip(1)).All(pair => pair.Second >= pair.First) && rarityB[6] == 1000000 &&
+            hellRules.Rarity(1) is { Length: 7 } rarityA && rarityA.SequenceEqual(RawRarityRow(0)) && rarityA[6] == DungeonRarityThresholds.Denominator &&
+            hellRules.Rarity(2) is { Length: 7 } rarityB && rarityB.SequenceEqual(RawRarityRow(1)) &&
+            rarityB.Zip(rarityB.Skip(1)).All(pair => pair.Second >= pair.First) && rarityB[6] == DungeonRarityThresholds.Denominator &&
             hellRules.GradeRange(90) == (84, 92),
             "etc/itemdropinfo_monster_hell.etc：概率875/1000/0、稀有度归一到百万抽样且保持有效分布、90级装备区间[84,92]");        Console.WriteLine("HellPartyEntryTests: " + (Count - checks) + " checks");
     }

@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
+using DfoServer.Game.Dungeons;
 using DfoServer.Game.Skills;
 using DfoServer.Persistence;
 using static DfoServer.Testing.TestCheck;
@@ -12,7 +13,7 @@ internal static partial class FormalDungeonTcpTests
 {
     public static async Task RunDazzlementAsync(ServerOptions source, string root, TcpTestResources resources)
     {
-        var clock = new Inventory.DailyBoosterTestClock(DateTimeOffset.Parse("2026-10-26T12:00:00+08:00"));
+        var clock = new Inventory.DailyBoosterTestClock(DateTimeOffset.Parse("2026-10-22T12:00:00+08:00"));
         await using var fixture = new TcpTestFixture(source, Path.Combine(root, "dungeon-dazzlement"), resources: resources, clock: clock);
         await fixture.StartAsync();
         var area = resources.Towns.Areas.Values.First(row => row.DungeonWorldMap is { } world &&
@@ -33,110 +34,174 @@ internal static partial class FormalDungeonTcpTests
                     { Experience = resources.Growth.GetLevelStartExperience(95) }, resources.Learning)
             });
         }
+
+        var dazzlementCatalog = resources.Dungeons.DazzlementTower;
+        var enteredDungeons = new List<int>();
         using (var peer = Open(fixture))
         {
             peer.Select(created.Slot, prepared: true, resumeTown: true, room: false);
-            That(peer.DazzlementState[6] == 0, "首次选角1608→1605恢复1/1，无旧角色状态");
+            That(U32(peer.DazzlementState, 1) == 0 && peer.DazzlementState[6] == 0,
+                "首次选角1608→1605恢复 B1(cleared=0) 与1/1，无旧角色状态");
             SelectTowerMap(peer);
             That(peer.DazzlementBindings is [0], "首次选图1608明确清空旧角色遗留名单");
-            byte[] map = Enter(peer);
-            That(Attempts() == 1 && Bindings() == 1, "首次入场与绑定/日资格一次提交");
-            for (int room = 0; room < 2; room++)
-            {
-                Load(peer);
-                That(U32(map, 14) == (room == 0 ? 450001u : 450002u), "眩惑仍使用7601真实两房");
-                // 末房Boss位于中间行；先清同房普通演员，避免清图后的残留39被当作新死亡。
-                foreach (int actor in Enumerable.Range(0, map[18]).OrderBy(index => map[19 + index * 22 + 13] == 3))
-                {
-                    int at = 19 + actor * 22;
-                    if (map[at + 21] != 0) continue;
-                    peer.Send(39, Death(U16(map, at + 6), peer.Id, map[at + 12]));
-                    var packets = Drain(peer);
-                    That(packets.Any(p => p.Opcode == 38), "眩惑真实房间演员的合成击杀得到确认");
-                }
-                if (room == 0)
-                {
-                    byte[] move = new byte[100]; move[0] = 1;
-                    peer.Send(45, move); peer.Expect(1, 45, [1]);
-                    map = peer.Expect(0, 29).Body; Drain(peer);
-                }
-            }
-            peer.Send(46, DungeonSettlementProtocolTests.Report(peer.Id, 90));
-            peer.Expect(0, 34);
-            ExpectAdventureProgress(fixture, resources, peer);
-            peer.ReadCardMembershipState(); peer.Expect(0, 35);
-            peer.ExpectDazzlementBindings();
-            That(peer.DazzlementState[6] == 1, "通关35之后完整1605保持日已用1，界面剩余0/1");
-            Drain(peer);
-            That(fixture.Query("SELECT count(*) FROM character_dungeon_settlement_receipts WHERE character_id=$p0 AND dungeon_id=7601", created.Id) is [[1L]],
-                "真实TCP清图及46结算仍完成，不以提前拒绝代替通关");
-            ReturnTown(peer);
-            SelectTowerMap(peer);
-            That(peer.DazzlementBindings[0] == 1, "通关回城后名单包含当前角色，供原生绑定确认判定使用");
-            Reject(peer);
+
+            // 禁止客户端直接指定非基础入口（如 7602..7703）入场。
             var alternate = Request(); BinaryPrimitives.WriteUInt32LittleEndian(alternate, 7602);
             peer.Send(16, alternate); peer.Expect(1, 16, [0, 9, 0, 0]); peer.Barrier();
             var practice = Request(); practice[8] = 1;
             peer.Send(16, practice); peer.Expect(1, 16, [0, 9, 0, 0]); peer.Barrier();
-            That(Attempts() == 1, "换报眩惑其它DGN或练习不能绕过当前角色当日资格");
+            That(Attempts() == 0, "直接指定7602或练习模式入场被拒绝且不留尝试号");
+
+            // 1) 第1层..第7层跨7个服务日完整通关（2026-10-22 .. 2026-10-28）。
+            for (int floor = 1; floor <= 7; floor++)
+            {
+                var (enteredId, map) = Enter(peer);
+                enteredDungeons.Add(enteredId);
+                var def = resources.Dungeons.Get(enteredId);
+                That(def.IsDazzlementTower && dazzlementCatalog.DungeonsById.ContainsKey(enteredId),
+                    $"第{floor}层入场选中有效眩惑副本 {enteredId}");
+                That(Attempts() == floor && Bindings() == 1, $"第{floor}层入场提交并沿用唯一周绑定");
+
+                That(DfoServer.Game.Dungeons.DungeonEntryPlan.TryCreate(resources.Dungeons, created, checked((uint)enteredId), 0, 0, out var expectedPlan, out _),
+                    $"第{floor}层副本 {enteredId} 入口计划解析成功");
+                bool singleRoom = expectedPlan!.StartMap.Position == expectedPlan.BossMap.Position;
+
+                for (int room = 0; room < (singleRoom ? 1 : 2); room++)
+                {
+                    Load(peer);
+                    int actualMapId = checked((int)U32(map, 14));
+                    var expectedRoom = room == 0 ? expectedPlan.StartMap : expectedPlan.BossMap;
+                    That(actualMapId == expectedRoom.Id || expectedRoom.CandidateIds.Contains(actualMapId),
+                        $"第{floor}层副本 {enteredId} 第{room + 1}房 {actualMapId} 匹配资源迷宫布局");
+                    foreach (int actor in Enumerable.Range(0, map[18]).OrderBy(index => map[19 + index * 22 + 13] == 3))
+                    {
+                        int at = 19 + actor * 22;
+                        if (map[at + 21] != 0) continue;
+                        peer.Send(39, Death(U16(map, at + 6), peer.Id, map[at + 12]));
+                        var packets = Drain(peer);
+                        That(packets.Any(p => p.Opcode == 38), "眩惑真实房间演员的合成击杀得到确认");
+                    }
+                    if (room == 0 && !singleRoom)
+                    {
+                        byte[] move = new byte[100]; move[0] = 1;
+                        peer.Send(45, move); peer.Expect(1, 45, [1]);
+                        map = peer.Expect(0, 29).Body; Drain(peer);
+                    }
+                }
+
+                peer.Send(46, DungeonSettlementProtocolTests.Report(peer.Id, 90));
+                ExpectAdventureProgress(fixture, resources, peer);
+                var clearNotice = peer.Expect(0, 1607).Body;
+                That(U32(clearNotice, 4) == floor, $"NOTI 1607 返回当前通过第 {floor} 层");
+                byte dropCount = clearNotice[8];
+                var drops = Enumerable.Range(0, dropCount)
+                    .Select(i => ((int)U32(clearNotice, 9 + i * 8), (int)U32(clearNotice, 13 + i * 8)))
+                    .ToArray();
+                That(drops[0].Item1 == dazzlementCatalog.BasicRewardItemId && drops[0].Item2 is >= 4 and <= 6,
+                    $"第{floor}层包含基础眩惑邪念体 4..6 个");
+                bool expectsKey = floor is 3 or 5 or 7;
+                That(drops.Any(d => d.Item1 == dazzlementCatalog.OpenSlotKeyItemId) == expectsKey,
+                    $"第{floor}层钥匙解锁道具 10307466 仅在 3/5/7 层出现");
+
+                peer.ExpectDazzlementBindings();
+                That(U32(peer.DazzlementState, 1) == floor && peer.DazzlementState[5] == (floor == 7 ? 1 : 0) &&
+                    peer.DazzlementState[6] == 1 && peer.DazzlementState[10] == 0,
+                    $"第{floor}层通关后完整1605反映 clearedFloors={floor}, usedToday=1");
+                Drain(peer);
+                That(fixture.Query("SELECT count(*) FROM character_dazzlement_tower_clears WHERE character_id=$p0 AND floor=$p1", created.Id, floor) is [[1L]],
+                    $"第{floor}层通关写入独立幂等回执");
+                ReturnTown(peer);
+                SelectTowerMap(peer);
+                That(peer.DazzlementBindings[0] == 1, "通关回城后名单包含当前角色，供原生绑定确认判定使用");
+                Reject(peer);
+
+                if (floor < 7)
+                {
+                    var nextDay = DateTimeOffset.Parse("2026-10-22T06:00:00+08:00").AddDays(floor);
+                    await ResetAt(peer, nextDay, expectedCleared: floor, expectedWeeklyGate: 0);
+                    SelectTowerMap(peer);
+                }
+            }
+
+            // 第7层已经落在本周最后一个服务日（2026-10-28 06:00 起）。下一次 06:00 就是周四跨周，
+            // 同周内没有另一个日切可以让 usedToday 归零，所以这里不再空等日切包。
+
+            // 3) 周四 06:00 跨周（2026-10-29 06:00）：奖励未领取 -> hasUnclaimedWeeklySettlement = 1 (+0x78) 且阻断入场。
+            await ResetAt(peer, DateTimeOffset.Parse("2026-10-29T06:00:00+08:00"), expectedCleared: 7, expectedWeeklyGate: 1);
+            SelectTowerMap(peer);
+            That(peer.DazzlementBindings is [0], "周四边界的选图不回放旧周名单");
+            Reject(peer);
+
+            // 4) 验证 CMD 1592 畸形包拒绝与合法领奖闭环。
+            peer.Send(1592, [4, 0, 0, 0]);
+            peer.Expect(1, 1592, [0, 19, 0]);
+            peer.Barrier();
+
+            // 从 1605 解析储物箱前3个物品并连同 0 号位邪念体一并领取。
+            var (_, stashEntries) = ParseStateFull(peer.DazzlementState);
+            That(stashEntries.Count >= 3, "第7层后储物箱至少积累7+件奖励可供选取");
+            byte[] claimReq = new byte[33];
+            claimReq[0] = 4;
+            BinaryPrimitives.WriteInt32LittleEndian(claimReq.AsSpan(1, 4), -1);
+            BinaryPrimitives.WriteUInt32LittleEndian(claimReq.AsSpan(5, 4), (uint)dazzlementCatalog.BasicRewardItemId);
+            for (int slot = 1; slot <= 3; slot++)
+            {
+                BinaryPrimitives.WriteInt32LittleEndian(claimReq.AsSpan(1 + slot * 8, 4), slot - 1);
+                BinaryPrimitives.WriteUInt32LittleEndian(claimReq.AsSpan(5 + slot * 8, 4), (uint)stashEntries[slot - 1].ItemId);
+            }
+            peer.Send(1592, claimReq);
+            // 服务端刷新背包(14) + 1608 + 1605(新周重置为B1/0/0) + CMD 1592 ACK [1]。
+            WirePacket? claimReply = null;
+            bool sawInventoryUpdate = false;
+            bool sawStateReset = false;
+            for (int i = 0; i < 40; i++)
+            {
+                var p = peer.Read();
+                if (p is { Kind: 0, Opcode: 14 }) sawInventoryUpdate = true;
+                else if (p is { Kind: 0, Opcode: 1608 })
+                {
+                    peer.ExpectDazzlementBindings(p);
+                    sawStateReset = U32(peer.DazzlementState, 1) == 0 && peer.DazzlementState[10] == 0;
+                }
+                else if (p is { Kind: 1, Opcode: 1592 })
+                {
+                    Bytes(p.Body, [1], "CMD 1592 领奖成功返回 [1]");
+                    claimReply = p;
+                    break;
+                }
+            }
+            That(claimReply is not null && sawInventoryUpdate && sawStateReset,
+                "CMD 1592 领奖原子发包入包、刷新1605回到新周 B1 状态并清空未领阻断");
+            peer.Barrier();
+
+            // 5) 领完跨周奖励后立即允许进入新周 B1。
+            var (newWeekDungeon, _) = Enter(peer);
+            That(dazzlementCatalog.DungeonsById.ContainsKey(newWeekDungeon) && Attempts() == 8 && Bindings() == 1,
+                "领完上周期全部解锁奖励后可立即进入新周 B1 并绑定新周名单");
+            Load(peer); ReturnTown(peer);
         }
+
+        // 重登验证从数据库精确恢复第1层进度与日状态。
         using (var peer = Open(fixture))
         {
             peer.Select(created.Slot, prepared: true, resumeTown: true, room: false);
-            That(peer.DazzlementState[6] == 1, "重登初始化1605从日账本恢复0/1");
+            That(U32(peer.DazzlementState, 1) == 0 && peer.DazzlementState[6] == 1 && peer.DazzlementState[10] == 0,
+                "重登初始化 1605 从持久进度与日账本精确恢复");
             SelectTowerMap(peer); Reject(peer);
-            That(Attempts() == 1 && Bindings() == 1, "重连仍拒绝当天重入，未另开实例或重复绑定");
-            await ResetAt(DateTimeOffset.Parse("2026-10-27T06:00:00+08:00"));
-            SelectTowerMap(peer); Enter(peer); Load(peer); ReturnTown(peer);
-            That(Attempts() == 2 && Bindings() == 1, "次日06:00允许原绑定角色进入，未消耗新绑定名额");
-            SelectTowerMap(peer); Reject(peer);
-            await ResetAt(DateTimeOffset.Parse("2026-10-29T06:00:00+08:00"));
-            SelectTowerMap(peer);
-            That(peer.DazzlementBindings is [0], "周四边界的选图不回放旧周名单");
-            Enter(peer); Load(peer); ReturnTown(peer);
-            That(Attempts() == 3 && Bindings() == 1, "新周首次入场原子替换旧绑定周期");
-
-            async Task ResetAt(DateTimeOffset at)
-            {
-                // 跨多日仍先等待当前已注册的下一次东八区06:00，不依赖其他活动定时器总数。
-                var local = clock.GetUtcNow().ToOffset(TimeSpan.FromHours(8));
-                var nextReset = new DateTimeOffset(local.AddHours(-6).Date.AddDays(1).AddHours(6), local.Offset);
-                await clock.WaitForOneShotTimerAsync(nextReset);
-                clock.Advance(at - clock.GetUtcNow());
-                int chunks = 0;
-                bool tower = false;
-                while (!tower || chunks < peer.InitialDailyBoosterPackets.Length)
-                {
-                    var packet = peer.Read();
-                    if (packet is { Kind: 0, Opcode: 1608 } && !tower)
-                    {
-                        peer.ExpectDazzlementBindings(packet);
-                        That(peer.DazzlementState[6] == 0, "06:00自动刷新1605恢复1/1，不要求再次选图或保活");
-                        tower = true;
-                    }
-                    else if (packet is { Kind: 0, Opcode: 541 })
-                    {
-                        That(chunks < peer.InitialDailyBoosterPackets.Length, "礼盒日界分片不能重复");
-                        Bytes(packet.Body, peer.InitialDailyBoosterPackets[chunks++], "礼盒日界完整零名册保持原序");
-                    }
-                    else peer.ValidateServiceDayNotice(packet);
-                }
-                // 礼盒和服务日继续注册下一日；周四眩惑解绑后仍保留两者的正常日界。
-                await clock.WaitForOneShotTimerAsync(at.AddDays(1));
-                foreach (var packet in PartyDungeonTcpTests.Drain(peer)) peer.ValidateServiceDayNotice(packet);
-            }
+            That(Attempts() == 8 && Bindings() == 1, "重连仍拒绝当天重入，未另开实例或重复绑定");
         }
         await clock.WaitForOneShotTimersAsync(0);
 
         long Attempts() => (long)fixture.Query("SELECT last_attempt FROM character_dungeon_state WHERE character_id=$p0", created.Id).Single()[0];
         long Bindings() => (long)fixture.Query("SELECT count(*) FROM account_dazzlement_tower_bindings").Single()[0];
         byte[] Request() { byte[] body = new byte[25]; BinaryPrimitives.WriteUInt32LittleEndian(body, 7601); body[9] = 255; body[10] = 255; return body; }
-        byte[] Enter(TcpPeer peer)
+        (int DungeonId, byte[] Map) Enter(TcpPeer peer)
         {
             peer.Send(16, Request()); peer.ExpectDazzlementBindings();
             That(peer.DazzlementState[6] == 1, "入场成功在28之前1605投影已提交日消耗");
-            That(U32(peer.Expect(0, 28).Body, 0) == 7601, "绑定提交后1608→1605→28→29仍按原路线入场");
-            var map = peer.Expect(0, 29).Body; Drain(peer); return map;
+            int enteredId = checked((int)U32(peer.Expect(0, 28).Body, 0));
+            That(dazzlementCatalog.DungeonsById.ContainsKey(enteredId), "28实际图号属于 [dungeon list] 随机池");
+            var map = peer.Expect(0, 29).Body; Drain(peer); return (enteredId, map);
         }
         void Reject(TcpPeer peer) { peer.Send(16, Request()); peer.Expect(1, 16, [0, 9, 0, 0]); peer.Barrier(); }
         void ReturnTown(TcpPeer peer)
@@ -157,6 +222,61 @@ internal static partial class FormalDungeonTcpTests
             }
             throw new InvalidOperationException("眩惑响应超过预算");
         }
-    }
 
+        async Task ResetAt(TcpPeer peer, DateTimeOffset at, int expectedCleared, byte expectedWeeklyGate)
+        {
+            var local = clock.GetUtcNow().ToOffset(TimeSpan.FromHours(8));
+            var nextReset = new DateTimeOffset(local.AddHours(-6).Date.AddDays(1).AddHours(6), local.Offset);
+            await clock.WaitForOneShotTimerAsync(nextReset);
+            clock.Advance(at - clock.GetUtcNow());
+            int chunks = 0;
+            bool tower = false;
+            while (!tower || chunks < peer.InitialDailyBoosterPackets.Length)
+            {
+                var packet = peer.Read();
+                if (packet is { Kind: 0, Opcode: 1608 } && !tower)
+                {
+                    peer.ExpectDazzlementBindings(packet);
+                    That(U32(peer.DazzlementState, 1) == expectedCleared && peer.DazzlementState[6] == 0 &&
+                        peer.DazzlementState[10] == expectedWeeklyGate,
+                        $"06:00自动刷新1605恢复当日可用，且层数({expectedCleared})与跨周领奖标志({expectedWeeklyGate})一致");
+                    tower = true;
+                }
+                else if (packet is { Kind: 0, Opcode: 541 })
+                {
+                    That(chunks < peer.InitialDailyBoosterPackets.Length, "礼盒日界分片不能重复");
+                    Bytes(packet.Body, peer.InitialDailyBoosterPackets[chunks++], "礼盒日界完整零名册保持原序");
+                }
+                else peer.ValidateServiceDayNotice(packet);
+            }
+            await clock.WaitForOneShotTimerAsync(at.AddDays(1));
+            foreach (var packet in PartyDungeonTcpTests.Drain(peer)) peer.ValidateServiceDayNotice(packet);
+        }
+
+        static (List<DazzlementSelectSlotView> Slots, List<DazzlementStashEntry> Stash) ParseStateFull(byte[] payload)
+        {
+            That(payload[0] == 3, "完整状态通知 subType 须为 3");
+            int offset = 11;
+            byte slotCount = payload[offset++];
+            var slots = new List<DazzlementSelectSlotView>(slotCount);
+            for (int i = 0; i < slotCount; i++)
+            {
+                slots.Add(new(payload[offset] != 0, payload[offset + 1] != 0,
+                    checked((int)U32(payload, offset + 2)), checked((int)U32(payload, offset + 6))));
+                offset += 10;
+            }
+            ushort stashCount = U16(payload, offset);
+            offset += 2;
+            var stash = new List<DazzlementStashEntry>(stashCount);
+            for (int i = 0; i < stashCount; i++)
+            {
+                uint rawId = U32(payload, offset);
+                uint count = U32(payload, offset + 4);
+                stash.Add(rawId == uint.MaxValue ? DazzlementStashEntry.Empty : new(checked((int)rawId), checked((int)count)));
+                offset += 8;
+            }
+            That(offset == payload.Length, "1605 subType3 总长度精确消费完毕");
+            return (slots, stash);
+        }
+    }
 }

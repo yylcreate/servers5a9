@@ -64,7 +64,7 @@ internal static class Strongway2019AdmissionSessionTests
         var kills = DungeonKillExperienceCatalog.Load(pvf);
         foreach (int members in new[] { 1, 4 })
         {
-            using var f = new Strongway2019MatchingTests.Fixture(towns, new(pvf), growth);
+            using var f = new Strongway2019MatchingTests.Fixture(towns, new(pvf), growth, rewardItems: items.Items);
             var team = f.Team(count: members);
             var originalParty = f.Parties.Current(team[0])!;
             var service = new PartyDungeonService(f.Parties, f.Repository);
@@ -125,7 +125,7 @@ internal static class Strongway2019AdmissionSessionTests
         var kills = DungeonKillExperienceCatalog.Load(pvf);
         foreach (int members in new[] { 1, 4 })
         {
-            using var f = new Strongway2019MatchingTests.Fixture(towns, activity, growth);
+            using var f = new Strongway2019MatchingTests.Fixture(towns, activity, growth, rewardItems: items.Items);
             var first = f.Team(count: members); var second = f.Team(count: members);
             var matching = new Strongway2019MatchingService(f.Parties, activity, f.Clock);
             var ticket = matching.Queue(first[0], first.Select(session => session.PrepareStrongway2019Admission(5360, true)!).ToArray())!;
@@ -162,18 +162,21 @@ internal static class Strongway2019AdmissionSessionTests
                 var actor = first[0].CaptureSocialActor()!;
                 first[0].End();
                 using var owner = f.Takeover(actor.Owner);
-                var reopened = new CharacterRepository(f.DatabasePath);
+                var reopened = new CharacterRepository(f.DatabasePath, rewardItems: items.Items);
                 var restored = new GameSession(reopened, towns, owner, timeProvider: f.Clock);
                 restored.Select(actor.Character.Slot, resumeTown: true); restored.MarkReady();
                 var recovered = restored.RecoverStrongway2019Completion(reopened);
-                That(recovered is { Changed: true, MailIds.Length: 1 } && restored.CurrentStrongway2019Match is null &&
+                int Held737() => reopened.List(owner).Single(role => role.Id == actor.Character.Id)
+                    .Inventory.Items.Where(item => item.Core.ItemId == 490012737).Sum(item => (int)item.Core.Count);
+                That(recovered is { Changed: true, MailIds.IsEmpty: true } && restored.CurrentStrongway2019Match is null &&
                     restored.PartyDungeon is null && reopened.ReadStrongway2019Statistics(owner, actor.Character.Id).MatchingWins == 1 &&
-                    reopened.LoadMailbox(owner, actor.Character.Id, f.Clock.GetUtcNow().ToUnixTimeSeconds()).Entries.Length == 1,
-                    "重建仓储及新owner/Session后恢复1v1胜利，脱离原比赛引用仍仅一胜一封737邮件");
+                    reopened.LoadMailbox(owner, actor.Character.Id, f.Clock.GetUtcNow().ToUnixTimeSeconds()).Entries.Length == 0 && Held737() > 0,
+                    "重建仓储及新owner/Session后恢复1v1胜利，脱离原比赛引用仍仅一胜，737直接入包不发邮件");
+                int held737 = Held737();
                 That(restored.RecoverStrongway2019Completion(reopened) is { Changed: false, MailIds.IsEmpty: true } &&
                     reopened.ReadStrongway2019Statistics(owner, actor.Character.Id).MatchingWins == 1 &&
-                    reopened.LoadMailbox(owner, actor.Character.Id, f.Clock.GetUtcNow().ToUnixTimeSeconds()).Entries.Length == 1,
-                    "1v1重启恢复重复调用不增加成绩或邮件");
+                    reopened.LoadMailbox(owner, actor.Character.Id, f.Clock.GetUtcNow().ToUnixTimeSeconds()).Entries.Length == 0 && Held737() == held737,
+                    "1v1重启恢复重复调用不增加成绩或物品");
                 restored.End();
             }
             else foreach (var session in first)
@@ -279,7 +282,7 @@ internal static class Strongway2019AdmissionSessionTests
         try
         {
             var path = Path.Combine(directory, "game.db");
-            var repository = new CharacterRepository(path);
+            var repository = new CharacterRepository(path, rewardItems: items.Items);
             var owners = new AccountOwners();
             using var owner = owners.Acquire("sw-formal-session", () => { });
             var events = new ServerEventService(new ServerEventRepository(path));
@@ -359,15 +362,16 @@ internal static class Strongway2019AdmissionSessionTests
             That(session.CommitStrongway2019Statistics(pending with { }, repository) is null,
                 "复制准备不能冒Session原终点去写成绩");
             var receipt = session.CommitStrongway2019Reward(pending, items.Items, repository);
-            That(receipt is { Commit.Granted: true, Commit.MailId: > 0 } &&
+            That(receipt is { Commit.Granted: true, Commit.MailId: 0, Commit.Delivery.MailIds.IsEmpty: true } &&
                 ReferenceEquals(session.CommitStrongway2019Reward(pending, items.Items, repository), receipt),
-                "首期实际简单通关提交完整735邮件且同实例重放不重复发奖");
+                "首期实际简单通关背包有空位时735直接入包不发邮件，同实例重放不重复发奖");
             That(session.CommitStrongway2019Statistics(pending, repository) is { Recorded: true, Duplicate: true },
-                "邮件后重投原成绩保持幂等，与奖励是否新授予无关");
+                "领奖后重投原成绩保持幂等，与奖励是否新授予无关");
             using var connection = new SqliteConnection("Data Source=" + path + ";Pooling=False"); connection.Open();
             using var command = connection.CreateCommand();
-            command.CommandText = "SELECT count(*) FROM mailbox_attachments a JOIN character_inventory_items i ON i.item_uid=a.item_uid WHERE json_extract(i.item_core,'$.ItemId')=490012735";
-            That(Convert.ToInt32(command.ExecuteScalar()) == 1, "首期实际简单通关只保存一个735附件");
+            command.CommandText = "SELECT (SELECT count(*) FROM character_inventory_slots s JOIN character_inventory_items i ON i.item_uid=s.item_uid WHERE json_extract(i.item_core,'$.ItemId')=490012735)" +
+                "*100+(SELECT count(*) FROM mailbox_attachments a JOIN character_inventory_items i ON i.item_uid=a.item_uid WHERE json_extract(i.item_core,'$.ItemId')=490012735)";
+            That(Convert.ToInt32(command.ExecuteScalar()) == 100, "首期实际简单通关只把一个735放入背包，不另存邮件附件");
             session.ReturnToRoster();
             That(session.CommitStrongway2019Statistics(pending, repository) is null &&
                 session.ReadStrongway2019Statistics(repository) is null, "旧选角epoch不能读写首期成绩");

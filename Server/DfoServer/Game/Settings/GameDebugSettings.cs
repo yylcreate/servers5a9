@@ -26,11 +26,15 @@ internal sealed class GameDebugSettings
     readonly Action<SupportCompanionConfiguration>? persistSupport;
     readonly object fatigueGate = new();
     readonly Action<ImmutableHashSet<string>>? persistFatigue;
+    readonly Action<bool>? persistPcRoom;
+    readonly object pcRoomGate = new();
     ImmutableHashSet<string> fatigueAccounts;
+    volatile bool premiumPcRoom;
 
     public GameDebugSettings(SupportCompanionConfiguration? initialSupport = null,
         Action<SupportCompanionConfiguration>? persistSupport = null,
-        IEnumerable<string>? initialFatigueAccounts = null, Action<ImmutableHashSet<string>>? persistFatigue = null)
+        IEnumerable<string>? initialFatigueAccounts = null, Action<ImmutableHashSet<string>>? persistFatigue = null,
+        bool initialPremiumPcRoom = false, Action<bool>? persistPcRoom = null)
     {
         var initial = initialSupport ?? SupportCompanionConfiguration.Default;
         ValidateSupportConfiguration(initial);
@@ -38,6 +42,8 @@ internal sealed class GameDebugSettings
         this.persistSupport = persistSupport;
         fatigueAccounts = (initialFatigueAccounts ?? []).ToImmutableHashSet(StringComparer.Ordinal);
         this.persistFatigue = persistFatigue;
+        premiumPcRoom = initialPremiumPcRoom;
+        this.persistPcRoom = persistPcRoom;
     }
 
     internal static void ValidateSupportConfiguration(SupportCompanionConfiguration value)
@@ -74,9 +80,21 @@ internal sealed class GameDebugSettings
             Volatile.Write(ref fatigueAccounts, next);
         }
     }
-    // 网吧身份独立于账号黑钻；默认关闭，ServerRuntime 启动时仅在数据目录 pc-room.json 显式配置 {"enabled":true} 才开启，
-    // GM 的 on/off 只改当前进程，重启不沿用上次的临时调试资格。
-    public volatile bool PremiumPcRoom;
+    // 网吧身份独立于账号黑钻；缺省开启，GM on/off 先落盘 pc-room.json 再发布，重启沿上次选择。
+    public bool PremiumPcRoom
+    {
+        get => premiumPcRoom;
+        set
+        {
+            // 串行化落盘与发布，避免并发开关导致文件与内存取最后一次不一致。
+            lock (pcRoomGate)
+            {
+                if (value == premiumPcRoom) return;
+                persistPcRoom?.Invoke(value);
+                premiumPcRoom = value;
+            }
+        }
+    }
     // 进图伴侣默认关闭；线上实例先持久化完整配置再发布，重启保留选择。塔与祭坛等类型仍由资源标记排除。
     // 辅助最多一名；光兵与念皇同属战斗支援组，最多两名，旧单选接口替换全部选择。
     private SupportCompanionConfiguration supportCompanion = SupportCompanionConfiguration.Default;

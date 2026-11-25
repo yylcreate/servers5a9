@@ -8,6 +8,10 @@ internal sealed partial class GameSession
 {
     public DungeonInventoryDiscardResult DiscardFormalDungeonItem(InventoryDiscardRequest request, InventoryService inventory)
     {
+        if (request.List == (byte)InventoryListType.Equipment && request.Slot <= short.MaxValue &&
+            IsTalismanEquipment(new(InventoryListType.Equipment, (short)request.Slot)))
+            return new(19);
+
         var capture = owner.Execute(() =>
         {
             var dungeon = formalDungeon;

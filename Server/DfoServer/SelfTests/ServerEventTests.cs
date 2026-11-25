@@ -27,7 +27,8 @@ internal static class ServerEventTests
             VerifyRegisteredDefaults(root, clock);
             VerifyStrongwayDefault(root);
             VerifyBattlePassDefault(root);
-            foreach (ushort id in new ushort[] { 2037, 2378, 2395, 2514, 2257, 228, 2370, 2208, 2522 })
+            VerifyScheduleCasAndLockSerialization(root);
+            foreach (ushort id in new ushort[] { 2037, 2378, 2395, 2514, 2257, 228, 2370, 2208 })
             {
                 var defaultState = events.Read(id);
                 That(defaultState.Active, "新增独立开关沿用原默认开启状态");
@@ -365,42 +366,74 @@ internal static class ServerEventTests
         }
     }
 
-    static void VerifyEpicRoad(string path)
+    static void VerifyScheduleCasAndLockSerialization(string root)
     {
-        const ushort epicRoad = 10005;
         var clock = new ConsumableUseSessionTests.FakeClock();
         var now = clock.GetUtcNow();
+        var backing = new StaleReadEventStore();
+        backing.Set(ServerEventService.BattlePassId, new(ServerEventService.BattlePassId, 2, OverrideActive: false));
+        backing.Set(EndlessAdventurePolicy.EventId, new(EndlessAdventurePolicy.EventId, 2, OverrideActive: false));
+        var events = new ServerEventService(backing, clock);
+        events.ConfigureBattlePass(now.AddDays(-1), now.AddDays(1), true);
+        That(!events.IsBattlePassActive(now) && !events.IsEndlessAdventureActive(now), "初始化读取版本2关闭快照");
+
+        backing.Set(ServerEventService.BattlePassId, new(ServerEventService.BattlePassId, 1, OverrideActive: true));
+        backing.Set(EndlessAdventurePolicy.EventId, new(EndlessAdventurePolicy.EventId, 1, OverrideActive: true));
+        var staleBp = events.Read(ServerEventService.BattlePassId);
+        var staleEndless = events.Read(EndlessAdventurePolicy.EventId);
+        That(staleBp.Active && !events.IsBattlePassActive(now),
+            "战令 State(schedule) 按当前实读 schedule 评估且单调CAS不让旧版本1倒退内存快照");
+        That(staleEndless.Active && !events.IsEndlessAdventureActive(now),
+            "无尽冒险 Read 旧版本1不倒退内存最新版本2");
+
+        var lockRepo = new ServerEventRepository(Path.Combine(root, "default-init-lock.db"));
+        var lockedService = new ServerEventService(new SlowSaveEventStore(lockRepo), clock);
+        var observedOrder = new List<bool>();
+        lockedService.Changed += change => observedOrder.Add(change.State.Active);
+        var initStarted = ((SlowSaveEventStore)SlowSaveEventStore.Current!).Entered;
+        var t1 = Task.Run(() => lockedService.InitializeStrongwayDefault());
+        initStarted.Wait();
+        var t2 = Task.Run(() => lockedService.Override(ServerEventService.Strongway2019Id, false));
+        ((SlowSaveEventStore)SlowSaveEventStore.Current!).Release();
+        Task.WaitAll(t1, t2);
+        That(!lockedService.Read(ServerEventService.Strongway2019Id).Active && observedOrder.SequenceEqual([true, false]),
+            "InitializeDefault 与 Update 串行持锁，不会先改后发覆盖最新关闭事件");
+    }
+
+    sealed class StaleReadEventStore : IServerEventStore
+    {
+        readonly Dictionary<ushort, ServerEventSchedule> map = new();
+        public void Set(ushort id, ServerEventSchedule schedule) => map[id] = schedule;
+        public ServerEventSchedule Read(ushort eventId) => map.TryGetValue(eventId, out var row) ? row : new(eventId);
+        public ServerEventSchedule Save(ServerEventSchedule expected, ServerEventSchedule desired) => throw new NotSupportedException();
+    }
+
+    sealed class SlowSaveEventStore : IServerEventStore
+    {
+        public static SlowSaveEventStore? Current;
+        readonly IServerEventStore inner;
+        public readonly ManualResetEventSlim Entered = new(false);
+        readonly ManualResetEventSlim gate = new(false);
+        public SlowSaveEventStore(IServerEventStore inner) { this.inner = inner; Current = this; }
+        public void Release() => gate.Set();
+        public ServerEventSchedule Read(ushort eventId) => inner.Read(eventId);
+        public ServerEventSchedule Save(ServerEventSchedule expected, ServerEventSchedule desired)
+        {
+            if (expected.Revision == 0) { Entered.Set(); gate.Wait(); }
+            return inner.Save(expected, desired);
+        }
+    }
+
+    static void VerifyEpicRoad(string path)
+    {
         var store = new ServerEventRepository(path);
-        var events = new ServerEventService(store, clock);
-        var unrelated = new ushort[] { 64, 266, 2532 }.Select(events.Read).ToArray();
-        var initial = DevelopmentRequest.Parse("event status 10005", "10000").Event!.Execute(events);
-        That(initial is { Active: true, Schedule: { Revision: 0, StartsAt: null, EndsAt: null, OverrideActive: null } },
-            "星河裂缝10005未配置默认开启，独立配置及版本保持不变");
-        That(DevelopmentRequest.Parse("event auto 10005", "10000").Event!.Execute(events) == initial,
-            "星河裂缝无时间表auto保持默认开启且不创建无变化版本");
-        var enabled = DevelopmentRequest.Parse("event on 10005", "10000").Event!.Execute(events);
-        That(enabled is { Active: true, Schedule.Revision: 1 } && events.Override(epicRoad, true) == enabled &&
-            new ServerEventService(new ServerEventRepository(path), clock).Read(epicRoad) == enabled,
-            "星河裂缝GM覆盖沿已有持久化恢复，同值开启不增加版本");
-        var disabled = DevelopmentRequest.Parse("event off 10005", "10000").Event!.Execute(events);
-        That(disabled is { Active: false, Schedule.Revision: 2 } &&
-            new ServerEventService(new ServerEventRepository(path), clock).Read(epicRoad) == disabled,
-            "星河裂缝显式关闭在仓储和服务重建后保持");
-        Reject<InvalidOperationException>(() => store.Save(enabled.Schedule, enabled.Schedule with { OverrideActive = false }),
-            "星河裂缝旧revision不能覆盖较新的关闭配置");
-        That(events.Override(epicRoad, null) is { Active: true, Schedule: { Revision: 3, OverrideActive: null } },
-            "星河裂缝无时间表auto恢复默认开启");
-        var request = DevelopmentRequest.Parse(
-            $"event schedule 10005 {now.AddSeconds(1):yyyy-MM-ddTHH:mm:sszzz} {now.AddSeconds(3):yyyy-MM-ddTHH:mm:sszzz}", "10000");
-        That(request.Event!.Execute(events) is { Active: false, Schedule.Revision: 4 },
-            "星河裂缝GM时间表复用显式时区解析及已有配置事务，开始前保持关闭");
-        clock.Advance(TimeSpan.FromSeconds(1));
-        That(events.Read(epicRoad).Active, "星河裂缝时间表包含开始端点");
-        clock.Advance(TimeSpan.FromSeconds(2));
-        That(!events.Read(epicRoad).Active && events.Override(epicRoad, true).Active &&
-            !DevelopmentRequest.Parse("event auto 10005", "10000").Event!.Execute(events).Active,
-            "星河裂缝时间表排除结束端点，显式on覆盖时段，auto不复活已结束活动");
-        That(unrelated.SequenceEqual(new ushort[] { 64, 266, 2532 }.Select(events.Read)),
-            "星河裂缝开关和时间表不改变黄金牌、积分商城或诺兰的状态与版本");
+        var events = new ServerEventService(store);
+        foreach (ushort id in new[] { ServerEventService.EpicRoadId, ServerEventService.PumpkinballAmplifierId })
+        {
+            var legacy = new ServerEventSchedule(id, OverrideActive: true);
+            That(!legacy.IsActive(DateTimeOffset.UtcNow) && !events.Read(id).Active && !ServerEventService.IsRegistered(id),
+                "退休活动对旧开启记录、业务读取和管理列表均关闭");
+            Reject<InvalidDataException>(() => events.Override(id, true), "退休活动拒绝开启");
+        }
     }
 }

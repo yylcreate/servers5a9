@@ -15,7 +15,7 @@ internal sealed partial class GameSession
             ? position : throw new InvalidDataException("漩涡系统退场缺少有效城镇落点");
 
     internal bool NeedsFiendwarFinalReturn() => owner.Execute(() =>
-        Ready && raidCombat is { Actor.IsCurrent: true, Battle.Kind: RaidKind.Fiendwar } raid &&
+        Ready && raidCombat is { Actor.IsCurrent: true, Battle.Kind: RaidKind.Fiendwar, FiendwarFinalExitCommitted: false } raid &&
         raid.Battle.View.Fiendwar is { Cleared: true } && Selected is { Position.Town: 57 } character &&
         (character.Position.Area != raid.Battle.FiendwarBaseArea ||
             raid.Battle.FiendwarPosition(character.Id) != raid.Battle.FiendwarBaseArea));

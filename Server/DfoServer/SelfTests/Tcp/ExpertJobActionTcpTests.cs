@@ -29,7 +29,7 @@ internal static partial class ExpertJobActionTcpTests
                 definition.Targets.Contains((targetTemplate.Kind, targetTemplate.EquipmentSlot)))!;
         int startingExperience = Enumerable.Range(0, 2000).First(xp => scripts.Level(1, xp) == 7) - 1;
         short cardSlot = ItemSlotBoundService.Range(items.Get(recipe.CardId).Kind, InventorySnapshot.Empty).Start;
-        ushort machineId, enchanterId;
+        ushort machineId, enchanterId, helperId;
         uint fragmentCount = 0;
         int machineExperience = 51;
         using (var owner = new AccountOwners().Acquire(fixture.Options.DevelopmentAccount, () => { }))
@@ -55,6 +55,14 @@ internal static partial class ExpertJobActionTcpTests
                 recipe.Materials.Where(row => row.ItemId > 0).Select(row => new InventoryReward(row.ItemId, row.Count)).ToArray(),
                 items, resources.ItemResources.GoldLimits, resources.ItemResources.EpicPieces);
             repository.CommitInventory(owner, enchanter, grant.Plan!);
+            var equipment = InventoryRewardGrantService.Create(machineTemplate);
+            helperId = repository.Create(owner, new("HelperTcp", resources.Towns.Room, resources.Towns.InitialReturn)
+            {
+                Level = 50, AcceptedStoryLevel = 1, Skills = resources.Characters.Get(0).Skills,
+                Inventory = new([new(0, Bag(9), equipment with { SortLockFlag = 1 }),
+                    new(0, Bag(10), equipment), new(0, Bag(11), equipment with { DisjointForbidden = true }),
+                    new(0, Bag(12), equipment with { AmplifyType = 129, AmplifyValue = 3 })], Gold: 999)
+            }).Id;
         }
         fixture.Sql($"INSERT INTO character_expert_job(character_id,account,job_type,expertness) SELECT id,account,3,51 FROM characters WHERE id={machineId}");
         fixture.Sql($"INSERT INTO character_expert_job(character_id,account,job_type,expertness,learned_recipes) SELECT id,account,1,{startingExperience},'[]' FROM characters WHERE id={enchanterId}");
@@ -150,6 +158,66 @@ internal static partial class ExpertJobActionTcpTests
             That(restored.Inventory.Find(Bag(cardSlot)) is null && restored.Inventory.Find(Bag(3))!.Core.EnchantCardId == recipe.CardId &&
                 restored.ExpertMachineEndurance == 299, "卡片附魔重连保留真实效果、扣卡与耐久");
         }
+        using (var peer = Open(fixture))
+        {
+            peer.Select(2, inventoryNotices: [(1, 713)]); peer.Barrier();
+            UseMachine(peer, 9, helperId, helper: true);
+            peer.Expect(1, 235, [0, 19, 0]); peer.Barrier();
+            byte[] text = System.Text.Encoding.ASCII.GetBytes($"#95-helper/1 {new string('a', 32)} {helperId} safe 4");
+            peer.Send(17, Build(writer =>
+            {
+                writer.Write((byte)3); writer.Write(new byte[6]); writer.Write(text.Length); writer.Write(text);
+            }));
+            peer.Expect(0, 13);
+            peer.Expect(1, 713, [1, 0, 9, 0]);
+            peer.Expect(0, 13);
+            var safety = peer.Expect(0, 1709).Body;
+            That(System.Text.Encoding.UTF8.GetString(safety, 4, checked((int)U32(safety))) == "95_HELPER_SAFE/3",
+                "配套请求取得独立出售、玩家分解资格");
+            text = System.Text.Encoding.ASCII.GetBytes($"#95-helper/1 {new string('b', 32)} {helperId} safe 5");
+            peer.Send(17, Build(writer =>
+            {
+                writer.Write((byte)3); writer.Write(new byte[6]); writer.Write(text.Length); writer.Write(text);
+            }));
+            var machineOnly = peer.Expect(0, 1709).Body;
+            int titleLength = checked((int)U32(machineOnly));
+            That(System.Text.Encoding.UTF8.GetString(machineOnly, 4, titleLength) == "95_HELPER_SAFE/4",
+                "原生一键分解直接返回装备资格");
+            string candidates = System.Text.Encoding.UTF8.GetString(machineOnly, 8 + titleLength, machineOnly.Length - 9 - titleLength)
+                .Split('|')[6];
+            That(candidates.StartsWith("10:", StringComparison.Ordinal) && candidates.Contains(",12:", StringComparison.Ordinal) &&
+                !candidates.Contains(",11:", StringComparison.Ordinal) && !candidates.StartsWith("9:", StringComparison.Ordinal) &&
+                candidates.Split(',').All(row => row.Split(':')[2] == "8"), "只返回可分解装备，默认保护黄锁及禁分实例");
+            peer.Send(713, [0, 10, 0]); peer.Expect(1, 713, [1, 0, 10, 0]);
+            foreach (ushort protectedSlot in new ushort[] { 9, 10, 11 })
+            {
+                UseMachine(peer, protectedSlot, helperId, helper: true);
+                peer.Expect(1, 235, [0, 19, 0]);
+            }
+            UseMachine(peer, 12, helperId, helper: true);
+            byte[] ack = peer.Expect(1, 235).Body;
+            That(ack[0] == 1 && U16(ack, 1) == 12 && U16(ack, 4) == 0 && ack[6] > 0 && U32(ack, ack.Length - 4) == 0,
+                "助手越过明确拒绝的物品，按玩家分解机正常处理红字装备");
+            That(peer.Expect(0, 14).Body.Length > 3, "助手机器回执后有实际库存差量供下一件复核");
+            UseMachine(peer, 12, helperId, helper: true);
+            peer.Expect(1, 235, [0, 19, 0]); peer.Barrier();
+            using var owner = new AccountOwners().Acquire(fixture.Options.DevelopmentAccount, () => { });
+            var restored = repository.LoadCharacter(owner, 2);
+            That(restored.ExpertJobType == 0 && restored.ExpertJobExperience == 0 &&
+                restored.Inventory.Find(Bag(9))?.Core.SortLockFlag == 1 &&
+                restored.Inventory.Find(Bag(10))?.Core.SortLockFlag == 1 &&
+                restored.Inventory.Find(Bag(11))?.Core.DisjointForbidden == true && restored.Inventory.Find(Bag(12)) is null,
+                "原黄锁、排队后黄锁和禁分实例均保留，破坏性操作未改职业和熟练度");
+            peer.Send(22, Build(writer =>
+            {
+                writer.Write((byte)0); writer.Write((short)11); writer.Write(1);
+                writer.Write(1); writer.Write(2); writer.Write(25);
+            }));
+            var sale = peer.Expect(1, 22).Body;
+            That(sale[0] == 1 && U16(sale, 6) == 11, "仅禁止分解的实例仍能沿原生商店出售");
+            peer.Expect(0, 14);
+            peer.Barrier();
+        }
         That(Daily(machineId)==machineDaily && Daily(enchanterId)==enchanterDaily,
             "分解和附魔操作只推进各自教程，并存每日身份和计数不受影响");
         await fixture.StopAsync();
@@ -211,8 +279,8 @@ internal static partial class ExpertJobActionTcpTests
         return body;
     }
     static InventorySlot Bag(int slot) => new(InventoryListType.Main, (short)slot);
-    static void UseMachine(TcpPeer peer, ushort slot, ushort actor) => peer.Send(235, Build(writer =>
-    { writer.Write(actor); writer.Write(slot); writer.Write((byte)0); }));
+    static void UseMachine(TcpPeer peer, ushort slot, ushort actor, bool helper = false) => peer.Send(235, Build(writer =>
+    { writer.Write(helper ? (ushort)0 : actor); writer.Write(slot); writer.Write((byte)0); }));
     static byte[] MachineInfo(uint endurance) => Build(writer =>
     { writer.Write((byte)0); writer.Write((byte)3); writer.Write(1u); writer.Write(endurance); });
 }

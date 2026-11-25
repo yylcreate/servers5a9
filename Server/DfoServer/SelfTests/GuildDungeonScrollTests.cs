@@ -132,6 +132,10 @@ internal static class GuildDungeonScrollTests
             That(Commit(Prepare(Definition(999)), 3).Error == 19 &&
                 repository.LoadCharacter(owner, character.Slot).Inventory.Find(slot)?.Core.Count == 2,
                 "未知副本编号拒绝且不吞卷");
+            That(Commit(Prepare(Definition(102)), 7).Error == 7 &&
+                Number("SELECT count(*) FROM guild_dungeon_progress WHERE dungeon_id=102") == 0 &&
+                repository.LoadCharacter(owner, character.Slot).Inventory.Find(slot)?.Core.Count == 2,
+                "前置净化不足的未开放公会副本返回错误7且不吞卷");
             Sql($"DELETE FROM guild_members WHERE character_id={character.Id}");
             That(repository.ReadGuildDungeonScrollMembership(actor) is null && Commit(second, 6).Error == 34 &&
                 repository.LoadCharacter(owner, character.Slot).Inventory.Find(slot)?.Core.Count == 2,
@@ -154,9 +158,9 @@ internal static class GuildDungeonScrollTests
                 UPDATE guild_dungeon_progress SET clear_count=67;
                 UPDATE guild_dungeon_effective_progress SET effective_clear_units=67,decay_anchor_unix=1700000000;
                 """);
-            That(Commit(Prepare(), 5).Error == 22 && Number("SELECT clear_count FROM guild_dungeon_progress WHERE dungeon_id=101") == 67 &&
+            That(Commit(Prepare(), 5).Error == 95 && Number("SELECT clear_count FROM guild_dungeon_progress WHERE dungeon_id=101") == 67 &&
                 repository.LoadCharacter(owner, character.Slot).Inventory.Find(slot)?.Core.Count == 1,
-                "已达100%净化时拒绝，不截断也不吞卷");
+                "已达100%净化时返回原生错误95拒绝，不截断也不吞卷");
             session.End();
         }
         finally { SqliteConnection.ClearAllPools(); TestFiles.DeleteDirectory(directory, true); }

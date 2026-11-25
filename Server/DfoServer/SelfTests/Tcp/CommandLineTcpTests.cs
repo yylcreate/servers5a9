@@ -12,7 +12,8 @@ internal static class CommandLineTcpTests
         string[][] invalid =
         [
             // 完整参数矩阵归 CommandLineTests；进程层验证分派、选项校验和非零退出。
-            ["--unknown"], ["--server-ip"], ["--game-port", "0"], ["--selftest-tcp", "booster,booster"]
+            ["--unknown"], ["--server-ip"], ["--game-port", "0"], ["--selftest-tcp", "booster,booster"],
+            ["--selftest-pvf-localization"], ["--selftest-pvf-localization", ""]
         ];
         foreach (var args in invalid)
             await fixture.CliAsync(null, 2, args);
@@ -32,6 +33,9 @@ internal static class CommandLineTcpTests
             TestCheck.That(parsed.RootElement.GetProperty("Execution").GetString() == "not-run" &&
                 parsed.RootElement.GetProperty("DefaultGroups").GetArrayLength() > 0,
                 "真实CLI在无PVF目录输出纯JSON注册表，不假称执行");
+            TestCheck.That(parsed.RootElement.GetProperty("Groups").EnumerateArray().All(group =>
+                group.GetProperty("Name").GetString() != "pvf-localization"),
+                "真实PVF字符串验收不进入任何TCP组，CI枚举全部组也不依赖STR样例");
         }
         TestCheck.That(!Directory.Exists(fixture.Options.DataDirectory) && !File.Exists(Path.Combine(fixture.Options.LogDirectory, "ready.json")),
             "注册表命令不创建数据库或发布监听就绪");

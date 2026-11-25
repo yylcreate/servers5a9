@@ -7,6 +7,7 @@ namespace DfoServer.Network;
 internal sealed record RemoteTownActor(ushort Id, long Membership, ReadOnlyMemory<byte> Actor, ReadOnlyMemory<byte> State, ReadOnlyMemory<byte> Position, Func<bool> Visible)
 {
     public ReadOnlyMemory<byte> Area { get; init; }
+    public ReadOnlyMemory<byte> GuildAura { get; init; }
     public IReadOnlyList<byte[]> EchonSets { get; init; } = [];
 }
 internal enum SceneActorClear { Delete, Preserve, Hide }
@@ -15,10 +16,15 @@ internal sealed class GameConnectionSender : IAsyncDisposable
 {
     // 按包体及帧头计费，包含活动消息；共享包体在每个接收连接独立计费。
     internal const long MaxPendingBytes = 2 * 1024 * 1024;
+    // CMD870：7个内容帧、1094个实体槽排序锁、1个锁列表及末尾ACK。
+    internal const int MaxBatchFrames = 1103;
+    internal readonly record struct BatchFrame(byte Kind, ushort Opcode, ReadOnlyMemory<byte> Body, string Action, bool Protected = false);
+    sealed record Batch(BatchFrame[] Frames, Func<bool> Current, TaskCompletionSource<bool>? Done);
     sealed record Output(byte Kind, ushort Opcode, byte[] Body, string Action, TaskCompletionSource? Done = null, Func<bool>? CanSend = null, bool Protected = false, Action? Written = null, Func<byte[]?>? Prepare = null, Action? AfterWritten = null, bool AllowShorter = false);
     sealed record Message(long Epoch, Output? Own = null, RemoteTownActor? Enter = null, (ushort, long)? Move = null,
         (ushort Id, long Membership, byte[]? Effect, Func<bool>? Current, byte[]? Prepare, byte[]? DestinationArea, bool HideActor)? Leave = null,
-        TaskCompletionSource? Barrier = null, RemoteTownActor? Refresh = null, SceneActorClear Actors = SceneActorClear.Delete, long Bytes = 0, bool IsClear = false);
+        TaskCompletionSource? Barrier = null, RemoteTownActor? Refresh = null, SceneActorClear Actors = SceneActorClear.Delete, long Bytes = 0, bool IsClear = false,
+        Batch? Batch = null);
     readonly AccountOwners.Lease owner;
     readonly Stream stream;
     readonly CancellationTokenSource connection;
@@ -144,12 +150,68 @@ internal sealed class GameConnectionSender : IAsyncDisposable
 
     Task QueuePublished(byte kind, ushort opcode, byte[] body, string action, Func<bool>? canSend, Func<bool> current, bool protectedFrame = false)
     {
-        if (!owner.Execute(() => current() && (canSend?.Invoke() ?? true))) return Task.CompletedTask;
         // 本人已提交消息必须在FIFO中的后续清场前写出；不能因同一命令推进场景就丢掉传送效果或奖励。
-        return Enqueue(new(Epoch, new(kind, opcode, body, action,
-            CanSend: current, Protected: protectedFrame)))
-            ? Task.CompletedTask : Task.FromException(new IOException("Game send queue unavailable"));
+        var message = new Message(Epoch, new(kind, opcode, body, action, CanSend: current, Protected: protectedFrame));
+        var admission = Admit(message, body.Length + 16L, () => current() && (canSend?.Invoke() ?? true));
+        if (admission != Admission.Unavailable) return Task.CompletedTask;
+        RejectQueue(message);
+        return Task.FromException(new IOException("Game send queue unavailable"));
     }
+
+    // 共享分派只承诺准入；普通调用等待全批实际写完，保持原Send的等待边界。
+    internal Task SendBatch(IReadOnlyList<BatchFrame> frames, Func<bool> canAdmit, Func<bool> current)
+    {
+        var done = QueueBatch(frames, canAdmit, current, confirm: !IsPublicationQueued);
+        return done is null ? Task.CompletedTask : done;
+    }
+
+    // true仅代表全批写完；开始前scope失效返回false，部分写出或队列失败均异常。
+    internal Task<bool> SendBatchConfirmedAsync(IReadOnlyList<BatchFrame> frames, Func<bool> canAdmit, Func<bool> current) =>
+        QueueBatch(frames, canAdmit, current, confirm: true) ?? Task.FromResult(false);
+
+    Task<bool>? QueueBatch(IReadOnlyList<BatchFrame> frames, Func<bool> canAdmit, Func<bool> current, bool confirm)
+    {
+        ArgumentNullException.ThrowIfNull(frames);
+        ArgumentNullException.ThrowIfNull(canAdmit);
+        ArgumentNullException.ThrowIfNull(current);
+        int count = frames.Count;
+        if (count is < 1 or > MaxBatchFrames) throw new InvalidDataException("Game batch frame bounds");
+        long bytes = 0;
+        // 大集合构造与复制均在账号锁和queueGate之外，入队后不借用调用者的可写数组。
+        var frozen = new BatchFrame[count];
+        for (int i = 0; i < frozen.Length; i++)
+        {
+            var frame = frames[i];
+            if (frame.Kind > 1 || frame.Body.Length > 65520) throw new InvalidDataException("Frame bounds");
+            bytes = checked(bytes + frame.Body.Length + 16L);
+            if (bytes > MaxPendingBytes)
+            {
+                RejectQueue(new(Epoch));
+                throw new IOException("Game send batch byte budget exceeded");
+            }
+            frozen[i] = frame with { Body = frame.Body.ToArray() };
+        }
+        var outer = queuedPublication.Value?.Invoke();
+        bool Current() => !connection.IsCancellationRequested && (outer?.Invoke() ?? true) && current();
+        var done = confirm ? new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously) : null;
+        var message = new Message(Epoch, Batch: new(frozen, Current, done));
+        var admission = Admit(message, bytes, () => Current() && canAdmit(), rejectCanceled: true);
+        if (admission == Admission.Stale) return Task.FromResult(false);
+        if (admission == Admission.Accepted) return done?.Task;
+        RejectQueue(message);
+        throw new IOException("Game send queue unavailable");
+    }
+
+    enum Admission { Stale, Accepted, Unavailable }
+
+    // 本人owner→发送锁；receipt复验与准入之间不得插入另一次资产提交。
+    Admission Admit(Message message, long bytes, Func<bool> current, bool rejectCanceled = false) => owner.Execute(() =>
+    {
+        // 批次取消是发送失败；不能与仍存活连接的过时scope零帧跳过混淆。
+        if (!current()) return rejectCanceled && connection.IsCancellationRequested ? Admission.Unavailable : Admission.Stale;
+        lock (queueGate)
+            return TryEnqueue(message with { Bytes = bytes }, bytes) ? Admission.Accepted : Admission.Unavailable;
+    });
 
     public Task ClearScene(SceneActorClear actors = SceneActorClear.Delete)
     {
@@ -222,12 +284,14 @@ internal sealed class GameConnectionSender : IAsyncDisposable
         lock (queueGate)
             accepted = TryEnqueue(message with { Bytes = bytes }, bytes);
         // 标记取消并异步执行回调，不能从源账号/成员锁内重入另一账号。
-        if (!accepted)
-        {
-            ReportFailure("queue", new IOException($"Game send queue rejected action={message.Own?.Action ?? "scene"} pending={queue.Reader.Count} bytes={PendingBytes}"));
-            Cancel();
-        }
+        if (!accepted) RejectQueue(message);
         return accepted;
+    }
+
+    void RejectQueue(Message message)
+    {
+        ReportFailure("queue", new IOException($"Game send queue rejected action={message.Own?.Action ?? (message.Batch is null ? "scene" : "batch")} pending={queue.Reader.Count} bytes={PendingBytes}"));
+        Cancel();
     }
 
     bool TryEnqueue(Message message, long bytes)
@@ -242,7 +306,9 @@ internal sealed class GameConnectionSender : IAsyncDisposable
     }
 
     static long ActorBytes(RemoteTownActor actor) => (long)actor.Actor.Length + actor.State.Length + actor.Position.Length + 3 * 16 +
-        (actor.Area.IsEmpty ? 0 : actor.Area.Length + 16L) + actor.EchonSets.Sum(body => body.Length + 16L);
+        (actor.Area.IsEmpty ? 0 : actor.Area.Length + 16L) +
+        (actor.GuildAura.IsEmpty ? 0 : actor.GuildAura.Length + 16L) +
+        actor.EchonSets.Sum(body => body.Length + 16L);
 
     void ReportFailure(string stage, Exception? error = null)
     {
@@ -300,6 +366,8 @@ internal sealed class GameConnectionSender : IAsyncDisposable
         if (!Visible(actor, expected))
             return false;
         await Write(0, (ushort)NotiPacketType.USERINFO, actor.Actor, "town_peer_actor");
+        if (!actor.GuildAura.IsEmpty && Visible(actor, expected))
+            await Write(0, (ushort)NotiPacketType.USERINFO, actor.GuildAura, "town_peer_guild_aura");
         await WriteEchonSets(actor, expected);
         known[actor.Id] = actor.Membership;
         return true;
@@ -323,6 +391,7 @@ internal sealed class GameConnectionSender : IAsyncDisposable
                 active = message;
                 RemoteTownActor? latest = null;
                 long activeBytes = message.Bytes;
+                bool batchWritten = false;
                 lock (queueGate)
                     if (message.Move is { } move && moves.Remove(move, out latest))
                         activeBytes = ActorBytes(latest);
@@ -339,6 +408,23 @@ internal sealed class GameConnectionSender : IAsyncDisposable
                             await Write(own.Kind, own.Opcode, body, own.Action, own.Protected);
                             if (own.Written is { } written) owner.Execute(() => { written(); return true; });
                             own.AfterWritten?.Invoke();
+                        }
+                    }
+                    else if (message.Batch is { } batch)
+                    {
+                        bool current = owner.Execute(batch.Current);
+                        connection.Token.ThrowIfCancellationRequested();
+                        if (current)
+                        {
+                            foreach (var frame in batch.Frames)
+                            {
+                                // revision变化保留已准入整批；身份失效后不再发起剩余帧。
+                                if (!owner.Execute(batch.Current)) throw new InvalidOperationException("Game send batch scope expired");
+                                await Write(frame.Kind, frame.Opcode, frame.Body, frame.Action, frame.Protected);
+                                // 流可能忽略取消或同步完成；在途帧不可回滚，但不得继续下一帧或确认全批。
+                                if (!owner.Execute(batch.Current)) throw new InvalidOperationException("Game send batch scope expired");
+                            }
+                            batchWritten = true;
                         }
                     }
                     else if (message.IsClear)
@@ -372,6 +458,8 @@ internal sealed class GameConnectionSender : IAsyncDisposable
                         if (await EnsureActor(refreshed, message.Epoch) && alreadyKnown && Visible(refreshed, message.Epoch))
                         {
                             await Write(0, (ushort)NotiPacketType.USERINFO, refreshed.Actor, "town_peer_equipment");
+                            if (!refreshed.GuildAura.IsEmpty && Visible(refreshed, message.Epoch))
+                                await Write(0, (ushort)NotiPacketType.USERINFO, refreshed.GuildAura, "town_peer_guild_aura");
                             await WriteEchonSets(refreshed, message.Epoch);
                         }
                     }
@@ -406,6 +494,7 @@ internal sealed class GameConnectionSender : IAsyncDisposable
                 }
 
                 message.Own?.Done?.TrySetResult();
+                message.Batch?.Done?.TrySetResult(batchWritten);
                 message.Barrier?.TrySetResult();
                 active = null;
             }
@@ -421,6 +510,7 @@ internal sealed class GameConnectionSender : IAsyncDisposable
         {
             failure ??= new IOException("Game sender closed");
             active?.Own?.Done?.TrySetException(failure);
+            active?.Batch?.Done?.TrySetException(failure);
             active?.Barrier?.TrySetException(failure);
             lock (queueGate)
             {
@@ -430,6 +520,7 @@ internal sealed class GameConnectionSender : IAsyncDisposable
             while (queue.Reader.TryRead(out var message))
             {
                 message.Own?.Done?.TrySetException(failure);
+                message.Batch?.Done?.TrySetException(failure);
                 message.Barrier?.TrySetException(failure);
             }
 

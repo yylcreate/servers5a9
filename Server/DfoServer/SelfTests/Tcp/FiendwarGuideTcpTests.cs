@@ -3,6 +3,7 @@ using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Events;
 using DfoServer.Game.Inventory.Services;
+using DfoServer.Game.Session;
 using DfoServer.Game.Skills;
 using DfoServer.GameWorld.Raids;
 using DfoServer.GameWorld.Towns;
@@ -124,6 +125,7 @@ internal static class FiendwarGuideTcpTests
             That(started.Any(row => row is { Kind: 1, Opcode: 666, Body: [1] }) &&
                 fixture.Query("SELECT town,area FROM characters WHERE id=$p0", peer.Id) is [[57L, 33L]],
                 "官方引导在57/33正式开战，不落团队基地");
+            Move(33, 1, accepted: false);
             clock.Advance(3);
             That(symbols.GetValueOrDefault(129u) == route, "引导按同一type2周通关次数选择两条原路线");
             peer.Send(15, BitConverter.GetBytes(modes.Fiendwar!.Areas[15].DungeonId));
@@ -204,6 +206,7 @@ internal static class FiendwarGuideTcpTests
             That(adventure[0] == 1 && U32(adventure, 19 + 32) == (uint)route + 1,
                 "引导两条原路线从同一真实终局账本投影冒险团累计，不随日周期清零");
             That(resultShown && victoryShown, "引导真实24返城后接收601及1523成功电影，不套587");
+            Move(33, 1, accepted: false);
             string beforeSkip = fixture.Snapshot("SELECT * FROM character_raid_reward_receipts WHERE character_id=$p0 ORDER BY kind", peer.Id);
             peer.Send(659, [0]);
             var skipped = Read();
@@ -258,7 +261,9 @@ internal static class FiendwarGuideTcpTests
                     fixture.Snapshot("SELECT * FROM character_inventory_items WHERE character_id=$p0 ORDER BY item_uid", peer.Id) +
                         fixture.Snapshot("SELECT * FROM account_material_balances ORDER BY account,item_id"),
                     "引导重复660只重放原卡位，不重复资产或收据");
+                if (kind == 1) Move(33, 1, accepted: false);
             }
+            VerifyWaitingExit();
             peer.Send(665, BitConverter.GetBytes(peer.Id)); Read();
             if (route == 0)
             {
@@ -295,6 +300,48 @@ internal static class FiendwarGuideTcpTests
         }
 
         FiendwarFailureTcpTests.Run(fixture, resources, clock);
+
+        void VerifyWaitingExit()
+        {
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            var host = typeof(TcpTestFixture).GetField("runtimeHost", flags)!.GetValue(fixture)!;
+            var protocol = host.GetType().GetFields(flags).Select(field => field.GetValue(host))
+                .OfType<DfoServer.Network.Protocol.GameProtocolHandler>().Single();
+            var directory = typeof(DfoServer.Network.Protocol.GameProtocolHandler).GetFields(flags).Select(field => field.GetValue(protocol))
+                .OfType<OnlineSessionDirectory>().Single();
+            var session = directory.Find("fwguide")!;
+            var actor = session.ReadLukeDisconnectActorHint()!;
+            var battle = session.CurrentRaidBattle(actor)!;
+            var finalView = battle.View;
+            That(battle.CanExitFiendwarWaiting(actor), "引导两种原奖励确认后获得本人候战出口资格");
+            Move(33, 1);
+            That(peer.SavedTownPosition() is { Town: 57, Area: 1 }, "引导合法出口实际保存招募区而非先退团");
+            session.CommandGate.Wait();
+            try
+            {
+                That(!session.NeedsFiendwarFinalReturn() && session.ReturnFromFiendwarBattlefield() is null &&
+                    ReferenceEquals(session.CurrentRaidBattle(actor), battle),
+                    "引导出口保留原奖励绑定，迟到原返场执行复验停止");
+            }
+            finally { session.CommandGate.Release(); }
+            battle.Publish(finalView);
+            That(!Read().Any(row => row is { Kind: 0, Opcode: 24, Body: [57, 33, ..] }) && peer.SavedTownPosition().Area == 1,
+                "引导旧终局Publish不能把已离开本人拉回候战房");
+            Move(1, 33, accepted: false);
+            Move(1, 2, accepted: false);
+            string receipts = fixture.Snapshot("SELECT * FROM character_raid_reward_receipts WHERE character_id=$p0 ORDER BY kind", peer.Id);
+            string assets = fixture.Snapshot("SELECT * FROM character_inventory_items WHERE character_id=$p0 ORDER BY item_uid", peer.Id) +
+                fixture.Snapshot("SELECT * FROM account_material_balances ORDER BY account,item_id");
+            foreach (byte kind in new byte[] { 1, 0 })
+            {
+                peer.Send(660, [kind, 3]);
+                That(Read().Any(row => row is { Kind: 1, Opcode: 660, Body: [1] }), "引导合法出图后重放本人原660成功收据");
+            }
+            That(receipts == fixture.Snapshot("SELECT * FROM character_raid_reward_receipts WHERE character_id=$p0 ORDER BY kind", peer.Id) &&
+                assets == fixture.Snapshot("SELECT * FROM character_inventory_items WHERE character_id=$p0 ORDER BY item_uid", peer.Id) +
+                    fixture.Snapshot("SELECT * FROM account_material_balances ORDER BY account,item_id"),
+                "引导出图及旧660重放不增加完整资产和两类回执");
+        }
 
         void Create(bool single)
         {

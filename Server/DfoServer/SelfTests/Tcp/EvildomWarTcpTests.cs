@@ -311,6 +311,14 @@ internal static class EvildomWarTcpTests
                                 lastDeath = FormalDungeonTcpTests.Death(U16(map, offset + 6), leader.Id, map[offset + 12]);
                                 leader.Send(39, lastDeath);
                                 var killed = All();
+                                foreach (var rows in killed)
+                                {
+                                    var announcements = rows.Where(packet => packet is { Kind: 0, Opcode: 502 }).ToArray();
+                                    That(announcements.Length == (rows.Any(packet => packet is { Kind: 0, Opcode: 1673 }) ? 1 : 0),
+                                        "魔界战役仅终局持久发奖时向原成员公告一次，小图不公告");
+                                    foreach (var announcement in announcements)
+                                        RaidClearAnnouncementTests.CheckChat(announcement.Body, "魔界大战");
+                                }
                                 if (killed.Any(rows => rows.Any(packet => packet.Opcode == 1673)))
                                 {
                                     rewardNotices++;
@@ -457,7 +465,7 @@ internal static class EvildomWarTcpTests
                             string clearedRewards = fixture.Snapshot("SELECT reward_json,mail_ids,delivered FROM character_evildom_war_rewards ORDER BY character_id");
                             string clearedMails = fixture.Snapshot("SELECT * FROM mailbox_messages ORDER BY mail_id");
                             leader.Send(39, lastDeath);
-                            That(All().All(rows => !rows.Any(packet => packet.Opcode == 1673) &&
+                            That(All().All(rows => !rows.Any(packet => packet.Opcode is 1673 or 502) &&
                                 (stage == 4 ? rows.Single(packet => packet is { Kind: 0, Opcode: 1671 }).Body.SequenceEqual(completed!) :
                                     actualDungeon != stageDungeon || !rows.Any(packet => packet.Opcode == 1671))) && fixture.Snapshot() == clearedAssets &&
                                 fixture.Snapshot("SELECT reward_json,mail_ids,delivered FROM character_evildom_war_rewards ORDER BY character_id") == clearedRewards &&

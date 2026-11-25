@@ -61,7 +61,7 @@
 
 ## 任务和分支
 
-采用 **Issue 登记 → 确认范围与认领 → 任务分支 → WIP PR → 验证与评审 → 合入关闭** 的流程。Issue 保存目标、负责人、依赖和进展，PR 保存实现与评审，模块文档保存最终行为。Codeberg 的负责人、标签和依赖功能见[Issue 使用说明](https://docs.codeberg.org/getting-started/issue-tracking-basics/)。
+采用 **Issue 登记 → 确认范围与认领 → 任务分支 → WIP PR → 验证与评审 → 合入关闭** 的流程。Issue 保存目标、负责人、依赖和进展，PR 保存实现与评审，模块文档保存最终行为。当前服务端开发目标为 [lilicocon/95JP](https://github.com/lilicocon/95JP)，GitHub 的任务功能见 [Issue 使用说明](https://docs.github.com/issues)。旧服务端 Issue/MR 只作来源，不再评论或更新；已有旧问题的修复可直接在本仓库 PR 中说明范围、负责人和验证，不要求回写旧平台。
 
 ### 登记与范围
 
@@ -89,7 +89,7 @@
 
 ### 分支与并行开发
 
-先检查 `git status --short --branch`、当前基线及他人修改；认领后从最新 `master` 建立任务分支，例如 `feat/123-mail-storage`、`fix/124-login`。外部贡献者可在 Fork 中开发并向本仓库提交 PR。同一需求的后续修复沿用原分支和 PR，首批有意义的提交后尽早创建标题带 `WIP:` 的 PR，并与 Issue 双向关联。未完成验收前保留 WIP 标记，不能为了开 PR 提交无关占位代码。
+先检查 `git status --short --branch`、当前基线及他人修改；认领后从最新 `main` 建立任务分支，例如 `feat/123-mail-storage`、`fix/124-login`。外部贡献者可在 Fork 中开发并向本仓库提交 PR。同一需求的后续修复沿用原分支和 PR，首批有意义的提交后尽早创建标题带 `WIP:` 的 PR，并与 Issue 双向关联。未完成验收前保留 WIP 标记，不能为了开 PR 提交无关占位代码。
 
 大功能使用总 Issue 跟踪可独立验收的子任务，不让多人各自实现整套系统。依赖未合并 PR 时写明基线、依赖关系及合入顺序；优先先合入公共能力，再开发调用方。明确采用依赖分支时，依赖更新或合入后须同步目标基线并重新检查最终差异，不能把依赖代码重复作为本次改动提交。
 
@@ -104,21 +104,19 @@ PR 使用[合入模板](.forgejo/PULL_REQUEST_TEMPLATE.md)，关联 Issue，说�
 
 由作者之外的开发者或维护者审查；公共状态、数据库、协议和分层规则改动须由维护者复核，并按影响重跑关键检查。作者的测试结果和 agent 自评是评审材料，不能代替独立评审。所需检查按[验证](#验证)执行；缺资源或尚未实机验证时如实标注，由维护者确认是否满足该 Issue 的验收条件，不自动当作通过。
 
-维护者确认范围、依赖、审查意见和验收条件全部闭合后合入，保持 `master` 可构建。一个独立任务通常使用 squash 合入，提交标题和正文用中文，保留 Issue 引用、最终行为与必要验证。只有完整解决目标时使用 `Closes #编号`；分阶段 PR 只关联对应子任务，不能提前关闭总 Issue。若需调整原验收范围，由维护者在 Issue 明确确认并拆出剩余任务。合入不自动等于部署、客户端验收或版本发布。
+维护者确认范围、依赖、审查意见和验收条件全部闭合后合入，保持 `main` 可构建。一个独立任务通常使用 squash 合入，提交标题和正文用中文，保留 Issue 引用、最终行为与必要验证。只有完整解决目标时使用 `Closes #编号`；分阶段 PR 只关联对应子任务，不能提前关闭总 Issue。若需调整原验收范围，由维护者在 Issue 明确确认并拆出剩余任务。合入不自动等于部署、客户端验收或版本发布。
 
-提交、推送、创建及更新 Issue/PR、合入均按任务授权执行。没有远端或工具时说明尚未登记的事项，不虚构认领、提交、Issue/PR 编号或 URL；可以先本地准备分析和草稿。交付通过 PR 合并，不直接向 `master` 提交或推送。不得夹带个人运行资产、凭据或无关格式化。
+提交、推送、创建及更新 Issue/PR、合入均按任务授权执行。没有远端或工具时说明尚未登记的事项，不虚构认领、提交、Issue/PR 编号或 URL；可以先本地准备分析和草稿。交付通过 PR 合并，不直接向 `main` 提交或推送。不得夹带个人运行资产、凭据或无关格式化。
 
 ### 平台配置与模板
 
-仓库管理员在 Codeberg 中配置五个状态标签，以及 `master` 的[分支保护](https://forgejo.org/docs/latest/user/repository/protection/)：限制直接推送和强推，仅维护者合入 PR，并要求独立评审。模块标签按实际任务需要增加，不预先建立无人维护的大量分类。平台权限、标签和保护规则须在平台单独设置，文档或模板存在不代表这些设置已经生效。
+当前仓库使用 GitHub，默认分支为 `main`。仓库管理员按需要配置状态标签、[分支保护](https://docs.github.com/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)和独立评审；文档及模板存在不代表平台设置已经生效。用户已授权的修复在必要检查通过且无阻塞后，通过本仓库 PR 合并，不向旧平台回写。
 
-PR 创建、追加提交和重新打开时，由[无 PVF 检查工作流](.forgejo/workflows/tests.yml)使用 `codeberg-medium` 运行自动检查。工作流使用官方 .NET 10 Linux SDK 镜像，按 Debug、Release 分为两个独立配置 job，使用 `codeberg-medium`、每个 job 限时 8 分钟；该 runner 的公开规格上限为 10 分钟，避免完整构建、自测和收尾挤入 `codeberg-small` 的 5 分钟上限。两个配置可以并行调度，任一配置失败不跳过另一个，实际开始时间仍取决于公共 runner 队列。检出本次事件对应的 PR 源提交后，使用单个 MSBuild 节点构建，再分步骤从同一 `build/check/bin/<项目>/<配置小写>/` 产物直接运行分层正反例、PvfLib 合成测试、服务端 `--selftest-core` 和 `--selftest-tcp commands`，任一步失败均使该配置失败。CI 直接调用上述入口，不执行 `Tools/Check-Development.ps1` 的仓库链接/路径步骤；本地基础检查仍须按上述统一命令执行。检查只使用源码、合成输入和临时 SQLite，Fork PR 无需额外 secrets。该工作流不包含真实 PVF 的业务自测、完整业务 TCP、资源普查或客户端验收；本地验证仍按[检查范围](#检查范围)补齐。
+GitHub 的模板位于 `.github/ISSUE_TEMPLATE/` 和 `.github/PULL_REQUEST_TEMPLATE.md`，合入默认分支后由平台读取。Issue 模板不预设负责人或尚未建立的标签，也不自动完成认领。
 
-完整 `--selftest` 与完整 TCP 需要真实 PVF，PVF 不入库，也不能放入公共 runner 或 secrets，因此不在 CI 中运行（仓库没有带 PVF 的自托管 runner），改由有 PVF 的本机手动执行：`pwsh -NoProfile -File Tools/Check-Development.ps1 -PvfPath <PVF>` 运行完整 `--selftest`，`pwsh -NoProfile -File Tools/Select-AffectedTests.ps1 -Run -Full -PvfPath <PVF>` 运行全量 TCP；具体命令见上方清单。合并前的验证结果写入 PR「验证」一节。
+`.forgejo/` 保留源仓库的旧平台模板及工作流，GitHub 不会执行这些工作流。目前尚未配置或验证 GitHub Actions，不能把旧 Codeberg 检查视为新仓库 CI 通过。PR 按实际影响记录本地构建、规则检查和必要 TCP 的命令、被测提交、结果及未覆盖项，检查范围以 [AGENTS](AGENTS.md) 为准。
 
-两个配置结束后，`no-pvf` 汇总 job 复用原有检查名称，使用 `codeberg-tiny`、轻量 Alpine 镜像和 `sh`，只在两个配置全部成功时通过；失败、取消、跳过或缺失结果均拒绝，不重复构建和自测。管理员须在仓库设置的 `Units > Overview` 中启用 Actions；工作流文件不会自动修改平台设置或分支保护。必需检查以实际配置为准，未启用或尚未验证可运行的 CI 状态不得作为必需检查阻塞所有 PR。
-
-模板位于 `.forgejo/ISSUE_TEMPLATE/` 和 `.forgejo/PULL_REQUEST_TEMPLATE.md`，格式依据 [Forgejo 模板说明](https://forgejo.org/docs/latest/user/repository/issue-pull-request-templates/)；合入默认分支后供平台读取。Issue 模板不预设负责人或尚未建立的标签，也不自动完成认领。
+PVF、客户端和玩家数据不上传仓库、公共 runner 或 secrets。资源相关回归在具备匹配输入的本机执行；CI、编译、TCP 和游戏实机验收分别报告，不能相互替代。
 
 ## 实现与审查
 
@@ -189,7 +187,7 @@ macOS/Linux 的仓库检查改用 `pwsh -NoProfile -File Tools/Check-Repository.
 
 进程树预算需分别考虑共享资源驱动和真实子进程。`DFO_TCP_CHILD_GC_HEAP_HARD_LIMIT` 可为 fixture 创建的服务与 CLI 子进程覆盖 `DOTNET_GCHeapHardLimit`，使用正数十六进制字节数（可带 `0x`）。未设置或空值沿用原环境，非法值在启动前失败。驱动的 GC 设置仍由本轮启动配置决定；按相同输入和覆盖实际校准，并记录父子预算与进程树峰值。
 
-**测试分层。** 开发内循环 = 增量 Debug 构建 + `--selftest-core` + 受影响 TCP 组：`pwsh Tools/Select-AffectedTests.ps1 [-Run -PvfPath <PVF>]` 按与 `origin/master`（不存在时为 `master`）的差异选组，并输出按历史耗时估算的串行/并行时间。映射依次使用注册表中的测试类、路径关键词，以及引用该类型的 TCP 测试类；非 TCP 的自测文件只由 `--selftest-core`/完整 `--selftest` 覆盖。公共测试框架或 TCP 入口（`TcpPeer`、`TcpTestFixture`、`TcpTestResources`、`TcpRegressionTests` 等）变化在开发期运行固定冒烟组；迁移或表结构变化运行 `database-schema`、`settings-storage`、`inventory-persistence` 与 `startup`；程序入口、`Application/`、`Infrastructure/`、`Network/Core/`、项目文件、PvfLib、自测入口、引用过广或无法映射的代码变化直接全量。`-Run` 始终执行 MSBuild 增量构建，仅在源码内容、SDK/环境及实际产物完全匹配时复用已通过的 `--selftest-core`；`-NoCache` 与 `-Full` 均强制重新执行核心自测。工具脚本变化提示执行对应脚本/参数回归，不以文档检查代替；共享项目配置、资源文件及无法映射的输入保守全量，纯文档仍不触发业务测试。TCP 运行期间的 `DFO_TCP_TIMINGS` 覆盖在成功或失败后恢复，不污染下一轮核心检查指纹。选择映射是开发期的保守辅助，不是完整的传递依赖证明，不能据此复用资源/TCP 测试通过结果。TCP 的历史耗时不是通过收据，目前不自动复用 TCP 或资源测试结果。同源码、同程序集的人工断点续跑须另行核对原始资源及配置证据，保留原失败与补跑的归属，不能报告为一次连续全量通过；缺可靠资源版本证据时不得自动命中，不能用文件长度、时间戳或整包 PVF 哈希代替。合入前用 `-Run -Full` 运行一次完整 TCP，并用 `Tools/Check-Development.ps1 -PvfPath <PVF>` 运行一次完整 `--selftest`；冒烟或定向选择不能代替这两项。同一台机器同时运行测试的工作树不超过 2 个；TCP 并行度按 `DFO_TCP_PARALLEL` 调低。
+**测试分层。** 开发内循环 = 增量 Debug 构建 + `--selftest-core` + 受影响 TCP 组：`pwsh Tools/Select-AffectedTests.ps1 [-Run -PvfPath <PVF>]` 按与 `origin/main`（不存在时为 `main`）的差异选组，并输出按历史耗时估算的串行/并行时间。映射依次使用注册表中的测试类、路径关键词，以及引用该类型的 TCP 测试类；非 TCP 的自测文件只由 `--selftest-core`/完整 `--selftest` 覆盖。公共测试框架或 TCP 入口（`TcpPeer`、`TcpTestFixture`、`TcpTestResources`、`TcpRegressionTests` 等）变化在开发期运行固定冒烟组；迁移或表结构变化运行 `database-schema`、`settings-storage`、`inventory-persistence` 与 `startup`；程序入口、`Application/`、`Infrastructure/`、`Network/Core/`、项目文件、PvfLib、自测入口、引用过广或无法映射的代码变化直接全量。`-Run` 始终执行 MSBuild 增量构建，仅在源码内容、SDK/环境及实际产物完全匹配时复用已通过的 `--selftest-core`；`-NoCache` 与 `-Full` 均强制重新执行核心自测。工具脚本变化提示执行对应脚本/参数回归，不以文档检查代替；共享项目配置、资源文件及无法映射的输入保守全量，纯文档仍不触发业务测试。TCP 运行期间的 `DFO_TCP_TIMINGS` 覆盖在成功或失败后恢复，不污染下一轮核心检查指纹。选择映射是开发期的保守辅助，不是完整的传递依赖证明，不能据此复用资源/TCP 测试通过结果。TCP 的历史耗时不是通过收据，目前不自动复用 TCP 或资源测试结果。同源码、同程序集的人工断点续跑须另行核对原始资源及配置证据，保留原失败与补跑的归属，不能报告为一次连续全量通过；缺可靠资源版本证据时不得自动命中，不能用文件长度、时间戳或整包 PVF 哈希代替。合入前用 `-Run -Full` 运行一次完整 TCP，并用 `Tools/Check-Development.ps1 -PvfPath <PVF>` 运行一次完整 `--selftest`；冒烟或定向选择不能代替这两项。同一台机器同时运行测试的工作树不超过 2 个；TCP 并行度按 `DFO_TCP_PARALLEL` 调低。
 
 开发迭代先完成 Debug 构建、基础检查及修改点和受影响链路的定向测试；不因一次局部修改反复运行全量资源与 TCP。最终提交、推送或整项交付前按下表补齐验证；相同代码与输入已通过的检查可复用，后续修改、失败或影响范围不明时按影响补测。公共测试夹具、资源共享或测试入口变化在开发期运行冒烟组，交付前须运行完整 TCP，不能只测一个受益组。服务端构建要求 `0 warning / 0 error`。
 

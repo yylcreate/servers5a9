@@ -5,6 +5,7 @@ using DfoServer.Game.Events;
 using DfoServer.Game.Inventory.Models;
 using DfoServer.Game.Inventory.Services;
 using DfoServer.GameWorld.Items;
+using DfoServer.Infrastructure;
 using DfoServer.Network.Builders.Inventory;
 using static DfoServer.Testing.TestCheck;
 
@@ -90,6 +91,52 @@ internal static class MileageShopTests
         Bytes(MileagePackets.Limits(wallet, mileage), [0, 1, 209, 7, 0, 0, 2, 0, 0, 0], "限购706使用商品号及已购份数");
         That(MileagePackets.State(wallet)[5] == 17, "427恢复独立消费获得计数，不再固定填零");
         Console.WriteLine($"PASS {Count - checks} 积分商城资源、资格、限购及原生通知断言");
+    }
+
+    public static void RunMaterialBags(ItemResources resources)
+    {
+        const int rewardId = 490705280;
+        var clock = new ConsumableUseSessionTests.FakeClock();
+        var now = clock.GetUtcNow();
+        var events = new ServerEventService(new EventStore(), clock);
+        var shop = new InventoryCashShopService(resources.Items, resources.CashShop, resources.GoldLimits,
+            resources.EpicPieces, resources.Cargo, events: events, clock: clock);
+        var booster = new InventoryBoosterService(resources.Items, resources.Boosters, resources.GoldLimits,
+            resources.EpicPieces, contracts: resources.Contracts);
+        var role = new Character(1, 0, "MileageBags", 0, new(0, 0, 0, 0), null)
+        {
+            Level = 60,
+            Inventory = InventorySnapshot.Empty with { AccountWallet = AccountWallet.Empty with { Mileage = 2000 } }
+        };
+        foreach (var (commodityId, bagId, quantity, mileage) in new[]
+        {
+            (1000152, 490705271, 1, 10),
+            (1000151, 490705270, 10, 100),
+            (1000150, 490705269, 100, 1000)
+        })
+        {
+            var request = new CashShopPurchaseRequest(0, [new(commodityId, 255, 255)]) { CurrencyMode = 1 };
+            var purchased = shop.Buy(role, request, out var payment, now);
+            That(purchased.Accepted && purchased.Plan is not null &&
+                payment?.Products.Single().ItemId == bagId &&
+                purchased.Plan.After.AccountWallet.Mileage == role.Inventory.AccountWallet.Mileage - mileage,
+                "华美的材料礼袋按一个积分商品规格扣分：" + commodityId);
+
+            var withBags = role with { Inventory = purchased.Plan!.After };
+            var bag = withBags.Inventory.Items.Single(item => item.Core.ItemId == bagId);
+            That(bag.Core.Count == quantity, "积分商品按显示规格发放礼袋：" + commodityId);
+            var single = booster.Open(withBags, new(bag.Position.Index, 1), out var singleReceipt, now);
+            That(single.Accepted && singleReceipt?.Rewards is [{ ItemId: rewardId, Count: 1 }],
+                "每个华美的材料礼袋只开出一份材料包：" + commodityId);
+
+            var batch = booster.Open(withBags, new(bag.Position.Index, quantity), out var batchReceipt, now);
+            That(batch.Accepted && batchReceipt?.Rewards is [{ ItemId: rewardId, Count: var granted }] &&
+                granted == quantity &&
+                batch.Plan is { } opened && opened.After.Items.All(item => item.Core.ItemId != bagId) &&
+                opened.After.Items.Where(item => item.Core.ItemId == rewardId).Sum(item => item.Core.Count) == quantity &&
+                opened.After.AccountWallet.Mileage == withBags.Inventory.AccountWallet.Mileage,
+                "整组只按本次消耗的礼袋数量发奖并扣除源礼包：" + commodityId);
+        }
     }
 
     sealed class EventStore : IServerEventStore

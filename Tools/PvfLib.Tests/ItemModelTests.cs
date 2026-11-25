@@ -89,9 +89,16 @@ internal static class ItemModelTests
                 "限次交易声明保留次数和后续账号绑定标签，零次数不是缺省值");
         That(StackableTradeLimitDeclaration.Read(new("[trade limit]\n1 `[trade]`\n"))?.Attachment == "[trade]",
             "原始解析保留角色绑定标签，不自动解释为账号绑定");
-        foreach (string declaration in new[] { "", "1", "-1 `[account]`", "2147483648 `[account]`", "1 `[account]` 0", "1 `[account]`\n[trade limit]\n1 `[account]`" })
+        That(StackableTradeLimitDeclaration.Read(new("[trade limit]\n1 `[account]`\n[trade limit]\n1 `[account]`\n")) ==
+            new StackableTradeLimitDeclaration(1, "[account]"), "相同的重复限次条目保持原规则");
+        That(StackableTradeLimitDeclaration.Read(new("[trade limit]\n1 `[account]`\n[trade limit]\n2 `[trade]`\n")) ==
+            new StackableTradeLimitDeclaration(2, "[trade]"), "交易限制的次数和绑定类型均以最后一次声明为准");
+        That(StackableTradeLimitDeclaration.Read(new("[trade limit]\ninvalid\n[trade limit]\n1 `[account]`\n")) ==
+            new StackableTradeLimitDeclaration(1, "[account]"), "前面无效的限次条目不影响最终配置");
+        foreach (string declaration in new[] { "", "1", "-1 `[account]`", "2147483648 `[account]`", "1 `[account]` 0",
+            "1 `[account]`\n[trade limit]\n1" })
             That(StackableTradeLimitDeclaration.Read(new("[trade limit]\n" + declaration)) is null,
-                "空值、缺少绑定标签、负数、溢出、多余参数及重复声明不能成为有效交易限制");
+                "末条限次的空值、缺少绑定标签、负数、溢出、多余参数不能回退到旧的有效声明");
         That(StackableTradeLimitDeclaration.Read(new("[name]\n`fixture`")) is null, "没有交易限制声明时不创造绑定规则");
         Reject<InvalidDataException>(() => StackableFile.Parse(1, "stackable/a.stk", [new(3, 0), new(0, -1)], Resolve));
         That(EquipmentFile.Parse(1, "equipment/a.equ", [new(3, 0), new(0, -1)], Resolve).DeclaredPrice is null, "equipment unsupported scalar remains nonfatal");

@@ -18,11 +18,15 @@ internal sealed partial class CharacterRepository
             return;
         }
         var acceptance = admission.Acceptance;
+        var prior = admission.PreviousAcceptance;
         if (charge.DungeonId != 8523 || admission.SourceRevision != expected.Revision || charge.Identity.CharacterId != expected.Id ||
             expected.DungeonState is not { } previous || charge.Identity.TaskAttempt != previous.LastAttempt+1 ||
             acceptance.Slot >= 30 || acceptance.AcceptanceId == Guid.Empty || acceptance.ConditionState != 1 ||
-            expected.ActiveMainQuests.Any(row => row.Slot == acceptance.Slot || row.AcceptanceId == acceptance.AcceptanceId ||
-                admission.Catalog.Missions.ContainsKey(row.QuestId)) ||
+            (prior is not null && (prior.AcceptanceId == Guid.Empty || !admission.Catalog.Missions.ContainsKey(prior.QuestId) ||
+                !expected.ActiveMainQuests.Contains(prior) || prior.Slot != acceptance.Slot ||
+                prior.AcceptanceId == acceptance.AcceptanceId)) ||
+            expected.ActiveMainQuests.Any(row => row != prior && (row.Slot == acceptance.Slot ||
+                row.AcceptanceId == acceptance.AcceptanceId || admission.Catalog.Missions.ContainsKey(row.QuestId))) ||
             !admission.Catalog.Maps.ContainsKey(charge.MapId) ||
             OperationHopePlan.TryBind(admission.Catalog,acceptance.QuestId,admission.MazeOrdinal,expected.Level,charge.Identity,acceptance) is null)
             throw new InvalidDataException("希望任务必须来自本次原角色、空槽和可达资源候选");
@@ -32,6 +36,22 @@ internal sealed partial class CharacterRepository
             current.DungeonState?.LastAttempt != charge.Identity.TaskAttempt ||
             !current.ActiveMainQuests.SequenceEqual(expected.ActiveMainQuests) || !current.CompletedQuests.SequenceEqual(expected.CompletedQuests))
             throw new InvalidOperationException("希望接取没有紧随原入场身份预留");
+        if (prior is not null)
+        {
+            using var deleteCommand = db.CreateCommand();
+            deleteCommand.Transaction = tx;
+            deleteCommand.CommandText = """
+                DELETE FROM character_active_main_quests
+                WHERE character_id=$id AND slot=$slot AND quest_id=$quest AND acceptance_id=$acceptance AND condition_state=$scalar
+                """;
+            deleteCommand.Parameters.AddWithValue("$id", expected.Id);
+            deleteCommand.Parameters.AddWithValue("$slot", prior.Slot);
+            deleteCommand.Parameters.AddWithValue("$quest", prior.QuestId);
+            deleteCommand.Parameters.AddWithValue("$acceptance", prior.AcceptanceId.ToString("N"));
+            deleteCommand.Parameters.AddWithValue("$scalar", prior.ConditionState);
+            if (deleteCommand.ExecuteNonQuery() != 1)
+                throw new InvalidOperationException("原希望任务接取已变化");
+        }
         using var command = db.CreateCommand(); command.Transaction = tx;
         foreach (var (name,value) in new (string,object)[] { ("$id",expected.Id),("$account",owner.Account),
             ("$instance",charge.Identity.InstanceId.ToString("N")),("$acceptance",acceptance.AcceptanceId.ToString("N")),

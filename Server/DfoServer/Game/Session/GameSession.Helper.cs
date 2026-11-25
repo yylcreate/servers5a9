@@ -11,7 +11,7 @@ namespace DfoServer.Game.Session;
 
 internal sealed partial class GameSession
 {
-    sealed record HelperPreferences(ushort CharacterId, long Epoch, long Generation, bool HellRotation, bool DirectPickup);
+    sealed record HelperPreferences(ushort CharacterId, long Epoch, long Generation, bool HellRotation, bool DirectPickup, bool ForceTravel = false);
     static readonly GameCacheSlot<HelperPreferences> helperPreferencesSlot = new();
     static readonly GameCacheSlot<HelperCapabilityReceipt> helperDirectCapabilitySlot = new();
     sealed record HelperRotationCapture(FormalDungeon Source, Character Character, long Epoch,
@@ -74,9 +74,21 @@ internal sealed partial class GameSession
             Phase is not (SessionPhase.Town or SessionPhase.MapSelect or SessionPhase.Dungeon)))
             return new HelperSettingsReceipt(character.Id, SelectionEpoch, false, false);
         var previous = CurrentHelperPreferences(character.Id);
-        gameCache.Set(helperPreferencesSlot, new(character.Id, SelectionEpoch, owner.Generation, enabled, previous?.DirectPickup == true));
+        gameCache.Set(helperPreferencesSlot, new(character.Id, SelectionEpoch, owner.Generation, enabled, previous?.DirectPickup == true, previous?.ForceTravel == true));
         return new HelperSettingsReceipt(character.Id, SelectionEpoch, true, enabled);
     });
+
+    internal HelperSettingsReceipt? SetHelperForceTravel(ushort characterId, bool enabled) => owner.Execute(() =>
+    {
+        if (!Ready || Selected is not { } character || character.Id != characterId) return null;
+        var previous = CurrentHelperPreferences(character.Id);
+        gameCache.Set(helperPreferencesSlot, new(character.Id, SelectionEpoch, owner.Generation,
+            previous?.HellRotation == true, previous?.DirectPickup == true, enabled));
+        return new HelperSettingsReceipt(character.Id, SelectionEpoch, true, enabled);
+    });
+
+    internal bool HelperForceTravelEnabled() => owner.Execute(() => Phase == SessionPhase.Dungeon &&
+        Selected is { } character && CurrentHelperPreferences(character.Id)?.ForceTravel == true);
 
     HelperPreferences? CurrentHelperPreferences(ushort characterId) => gameCache.Get(helperPreferencesSlot) is { } value &&
         value.CharacterId == characterId && value.Epoch == SelectionEpoch && value.Generation == owner.Generation ? value : null;
@@ -89,7 +101,7 @@ internal sealed partial class GameSession
         if (enabled && (capability is null || capability.CharacterId != character.Id ||
             capability.Epoch != SelectionEpoch || capability.Generation != owner.Generation))
             return new HelperPickupReceipt(character.Id, SelectionEpoch, owner.Generation, false, previous?.DirectPickup == true);
-        gameCache.Set(helperPreferencesSlot, new(character.Id, SelectionEpoch, owner.Generation, previous?.HellRotation == true, enabled));
+        gameCache.Set(helperPreferencesSlot, new(character.Id, SelectionEpoch, owner.Generation, previous?.HellRotation == true, enabled, previous?.ForceTravel == true));
         return new HelperPickupReceipt(character.Id, SelectionEpoch, owner.Generation, true, enabled);
     });
 

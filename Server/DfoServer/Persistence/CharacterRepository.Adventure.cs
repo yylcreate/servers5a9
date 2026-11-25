@@ -6,7 +6,9 @@ using DfoServer.Game.Accounts;
 using DfoServer.Game.Adventure;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Dungeons;
+using DfoServer.Game.Raids;
 using DfoServer.GameWorld.Adventure;
+using DfoServer.GameWorld.Dungeons;
 using Microsoft.Data.Sqlite;
 
 namespace DfoServer.Persistence;
@@ -19,39 +21,153 @@ internal sealed partial class CharacterRepository
         return ReadAdventure(db, tx, owner.Account, catalog, now);
     });
 
-    // 718名册与719次数一次读出，只读本账号角色，不装载背包、技能或冒险团进度。
-    // 本周没有入场记录时已用次数为0；5号列没有副本来源，保持-1（客户端显示"-"）。
-    public ImmutableArray<AdventureWeeklyCharacter> ReadAdventureWeeklyRoster(AccountOwners.Lease owner, int week) => owner.Execute(() =>
+    // 718名册与719次数在同一只读事务一次性读出：从各玩法权威账本按各自重置周期聚合成9列周/日已用次数，
+    // 只读本账号非PVP专用角色，不装载背包、技能或冒险团进度；5号列保持-1（客户端显示"-"）。
+    public ImmutableArray<AdventureWeeklyCharacter> ReadAdventureWeeklyRoster(AccountOwners.Lease owner, DateTimeOffset now,
+        DungeonIncountCatalog? incounts = null, RaidWeeklyCycle? lukeCycle = null) => owner.Execute(() =>
     {
         using var db = database.Open();
-        var usage = new Dictionary<ushort, int[]>();
-        using (var query = db.CreateCommand())
+        using var tx = db.BeginRead();
+        var members = new List<(ushort Id, string Name, ushort Level, byte Job, byte Grow)>();
+        var weeklyByChar = new Dictionary<ushort, int[]>();
+        var dailyByChar = new Dictionary<ushort, int[]>();
+        using (var roster = db.CreateCommand())
         {
-            query.Parameters.AddWithValue("$account", owner.Account);
-            query.Parameters.AddWithValue("$week", week);
-            query.CommandText = "SELECT character_id,slot,used FROM character_weekly_dungeon WHERE account=$account AND week=$week";
-            using var reader = query.ExecuteReader();
+            roster.Transaction = tx;
+            roster.Parameters.AddWithValue("$account", owner.Account);
+            roster.CommandText = "SELECT id,name,level,job,grow_type FROM characters c WHERE account=$account AND NOT EXISTS(SELECT 1 FROM account_pvp_private_characters p WHERE p.character_id=c.id) ORDER BY slot,id";
+            using var reader = roster.ExecuteReader();
             while (reader.Read())
             {
                 ushort id = checked((ushort)reader.GetInt64(0));
-                int slot = reader.GetInt32(1);
-                if (slot is < 0 or >= WeeklyDungeonPolicy.SlotCount) throw new InvalidDataException("每周地下城列号越界");
-                if (!usage.TryGetValue(id, out int[]? row)) usage.Add(id, row = EmptyWeeklyUsage());
-                row[slot] = checked((int)reader.GetInt64(2));
+                members.Add((id, reader.GetString(1), checked((ushort)reader.GetInt32(2)), checked((byte)reader.GetInt32(3)),
+                    checked((byte)reader.GetInt32(4))));
+                weeklyByChar.Add(id, EmptyWeeklyUsage());
+                dailyByChar.Add(id, new int[WeeklyDungeonPolicy.SlotCount]);
             }
         }
-        using var roster = db.CreateCommand();
-        roster.Parameters.AddWithValue("$account", owner.Account);
-        roster.CommandText = "SELECT id,name,level,job,grow_type FROM characters c WHERE account=$account AND NOT EXISTS(SELECT 1 FROM account_pvp_private_characters p WHERE p.character_id=c.id) ORDER BY slot,id";
-        var rows = ImmutableArray.CreateBuilder<AdventureWeeklyCharacter>();
-        using var reader2 = roster.ExecuteReader();
-        while (reader2.Read())
+        if (members.Count == 0) return [];
+
+        // 槽 0(伊希斯,3)、1(超时空漩涡,2)、2(卢克,1)：按各自 RaidWeeklyCycle 与当前入场世代汇总已通关团本，日键取 UTC+8 06:00 锚点。
+        var raidPeriods = RaidClearCounts.Periods(now, lukeCycle);
+        var lukePeriod = raidPeriods[1];
+        var fiendPeriod = raidPeriods[2];
+        var preyPeriod = raidPeriods[3];
+        using (var raidQuery = db.CreateCommand())
         {
-            ushort id = checked((ushort)reader2.GetInt64(0));
-            rows.Add(new(id, reader2.GetString(1), checked((ushort)reader2.GetInt32(2)), checked((byte)reader2.GetInt32(3)),
-                checked((byte)reader2.GetInt32(4)), usage.TryGetValue(id, out int[]? row) ? ImmutableArray.Create(row) : ImmutableArray.Create(EmptyWeeklyUsage())));
+            raidQuery.Transaction = tx;
+            raidQuery.Parameters.AddWithValue("$account", owner.Account);
+            raidQuery.Parameters.AddWithValue("$dayStart", preyPeriod.DayStart);
+            raidQuery.Parameters.AddWithValue("$dayEnd", checked(preyPeriod.DayStart + 86400));
+            raidQuery.Parameters.AddWithValue("$preyWeek", preyPeriod.Week);
+            raidQuery.Parameters.AddWithValue("$fiendWeek", fiendPeriod.Week);
+            raidQuery.Parameters.AddWithValue("$lukeWeek", lukePeriod.Week);
+            raidQuery.CommandText = """
+                SELECT r.character_id, r.raid_type,
+                  COALESCE(SUM(CASE WHEN COALESCE(r.phase1_anchor,r.phase0_anchor)>=$dayStart
+                    AND COALESCE(r.phase1_anchor,r.phase0_anchor)<$dayEnd THEN 1 ELSE 0 END),0),
+                  COALESCE(SUM(CASE WHEN (r.raid_type=3 AND r.clear_week=$preyWeek)
+                    OR (r.raid_type=2 AND r.clear_week=$fiendWeek)
+                    OR (r.raid_type=1 AND r.clear_week=$lukeWeek) THEN 1 ELSE 0 END),0)
+                FROM character_raid_runs r
+                WHERE r.account=$account AND r.state=2 AND r.raid_type IN(1,2,3)
+                  AND r.entry_epoch=COALESCE((SELECT q.entry_epoch FROM account_raid_quota_epochs q WHERE q.account=r.account AND q.raid_type=r.raid_type),0)
+                  AND ((r.raid_type=3 AND r.clear_week=$preyWeek)
+                    OR (r.raid_type=2 AND r.clear_week=$fiendWeek)
+                    OR (r.raid_type=1 AND r.clear_week=$lukeWeek)
+                    OR (COALESCE(r.phase1_anchor,r.phase0_anchor)>=$dayStart AND COALESCE(r.phase1_anchor,r.phase0_anchor)<$dayEnd))
+                GROUP BY r.character_id, r.raid_type
+                """;
+            using var reader = raidQuery.ExecuteReader();
+            while (reader.Read())
+            {
+                ushort charId = checked((ushort)reader.GetInt64(0));
+                if (!weeklyByChar.TryGetValue(charId, out int[]? weeklyRow)) continue;
+                int slot = reader.GetInt32(1) switch { 3 => 0, 2 => 1, 1 => 2, _ => -1 };
+                if (slot < 0) continue;
+                dailyByChar[charId][slot] = checked((int)reader.GetInt64(2));
+                weeklyRow[slot] = checked((int)reader.GetInt64(3));
+            }
         }
-        return rows.ToImmutable();
+
+        // 槽 3(泰波尔斯 291100320)、4(代号：希望 8523，周一重置)、7(魔界大战 5428)、8(公会地下城 8500)：从入场次数与追加券权威账本扣除额外额度，下限为 0 避免出现 -1("-")。
+        var tayPeriod = DungeonIncountPolicy.Period(now, incounts?.WeeklyResetDay(291100320) ?? DungeonIncountCatalog.DefaultWeeklyResetDay);
+        var hopePeriod = DungeonIncountPolicy.Period(now, incounts?.WeeklyResetDay(8523) ?? 1);
+        var warPeriod = DungeonIncountPolicy.Period(now, incounts?.WeeklyResetDay(5428) ?? DungeonIncountCatalog.DefaultWeeklyResetDay);
+        var guildPeriod = DungeonIncountPolicy.Period(now, incounts?.WeeklyResetDay(8500) ?? DungeonIncountCatalog.DefaultWeeklyResetDay);
+        using (var incountQuery = db.CreateCommand())
+        {
+            incountQuery.Transaction = tx;
+            incountQuery.Parameters.AddWithValue("$account", owner.Account);
+            incountQuery.CommandText = """
+                SELECT k.character_id,k.dungeon,COALESCE(c.day,0),COALESCE(c.daily_used,0),COALESCE(c.week,0),COALESCE(c.weekly_used,0),
+                  COALESCE(e.day,0),COALESCE(e.daily_extra,0),COALESCE(e.week,0),COALESCE(e.weekly_extra,0)
+                FROM (SELECT character_id,dungeon FROM character_dungeon_incount WHERE account=$account AND dungeon IN(291100320,8523,5428,8500)
+                  UNION SELECT character_id,dungeon FROM character_dungeon_incount_extra WHERE account=$account AND dungeon IN(291100320,8523,5428,8500)) k
+                LEFT JOIN character_dungeon_incount c ON c.character_id=k.character_id AND c.account=$account AND c.dungeon=k.dungeon
+                LEFT JOIN character_dungeon_incount_extra e ON e.character_id=k.character_id AND e.account=$account AND e.dungeon=k.dungeon
+                """;
+            using var reader = incountQuery.ExecuteReader();
+            while (reader.Read())
+            {
+                ushort charId = checked((ushort)reader.GetInt64(0));
+                if (!weeklyByChar.TryGetValue(charId, out int[]? weeklyRow)) continue;
+                int dungeon = reader.GetInt32(1);
+                (int slot, DungeonIncountPeriod period) = dungeon switch
+                {
+                    291100320 => (3, tayPeriod),
+                    8523 => (4, hopePeriod),
+                    5428 => (7, warPeriod),
+                    8500 => (8, guildPeriod),
+                    _ => (-1, default)
+                };
+                if (slot < 0) continue;
+                int dailyUsed = reader.GetInt32(2) == period.Day ? reader.GetInt32(3) : 0;
+                int weeklyUsed = reader.GetInt32(4) == period.Week ? reader.GetInt32(5) : 0;
+                int dailyExtra = reader.GetInt32(6) == period.Day ? reader.GetInt32(7) : 0;
+                int weeklyExtra = reader.GetInt32(8) == period.Week ? reader.GetInt32(9) : 0;
+                dailyByChar[charId][slot] = Math.Max(0, dailyUsed - dailyExtra);
+                weeklyRow[slot] = Math.Max(0, weeklyUsed - weeklyExtra);
+            }
+        }
+
+        // 槽 6(眩惑之塔)：周已用取本周已通关层数(0..7)，日已用取当日是否已入场绑定(0/1)。
+        var dazzle = DazzlementTowerAdmission.At(now);
+        using (var dazzleProgressQuery = db.CreateCommand())
+        {
+            dazzleProgressQuery.Transaction = tx;
+            dazzleProgressQuery.Parameters.AddWithValue("$account", owner.Account);
+            dazzleProgressQuery.Parameters.AddWithValue("$week", dazzle.Week);
+            dazzleProgressQuery.CommandText = "SELECT character_id,cleared_floors FROM character_dazzlement_tower_progress WHERE account=$account AND week=$week";
+            using var reader = dazzleProgressQuery.ExecuteReader();
+            while (reader.Read())
+            {
+                ushort charId = checked((ushort)reader.GetInt64(0));
+                if (weeklyByChar.TryGetValue(charId, out int[]? weeklyRow))
+                    weeklyRow[6] = Math.Max(0, reader.GetInt32(1));
+            }
+        }
+        using (var dazzleBindingQuery = db.CreateCommand())
+        {
+            dazzleBindingQuery.Transaction = tx;
+            dazzleBindingQuery.Parameters.AddWithValue("$account", owner.Account);
+            dazzleBindingQuery.Parameters.AddWithValue("$week", dazzle.Week);
+            dazzleBindingQuery.Parameters.AddWithValue("$day", dazzle.Day);
+            dazzleBindingQuery.CommandText = "SELECT character_id FROM account_dazzlement_tower_bindings WHERE account=$account AND week=$week AND last_entry_day>=$day AND character_id IS NOT NULL";
+            using var reader = dazzleBindingQuery.ExecuteReader();
+            while (reader.Read())
+            {
+                ushort charId = checked((ushort)reader.GetInt64(0));
+                if (dailyByChar.TryGetValue(charId, out int[]? dailyRow))
+                    dailyRow[6] = 1;
+            }
+        }
+
+        var rows = ImmutableArray.CreateBuilder<AdventureWeeklyCharacter>(members.Count);
+        foreach (var member in members)
+            rows.Add(new(member.Id, member.Name, member.Level, member.Job, member.Grow,
+                ImmutableArray.Create(weeklyByChar[member.Id]), ImmutableArray.Create(dailyByChar[member.Id])));
+        return rows.MoveToImmutable();
     });
 
     static int[] EmptyWeeklyUsage()
@@ -76,7 +192,9 @@ internal sealed partial class CharacterRepository
     public void WriteAdventureWeeklyConfig(AccountOwners.Lease owner, ImmutableArray<byte> slots) => owner.Execute(() =>
     {
         AdventureWeekly.Validate(slots);
-        using var db = database.Open(); using var tx = db.BeginTransaction();
+        using var db = database.Open();
+        using var write = db.BeginWrite("CharacterRepository.WriteAdventureWeeklyConfig");
+        using var tx = write.Transaction;
         using var command = db.CreateCommand(); command.Transaction = tx;
         command.CommandText = """
             INSERT INTO account_adventure_weekly_config(account,slots) VALUES($account,$slots)

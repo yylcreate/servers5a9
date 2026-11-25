@@ -21,6 +21,10 @@ internal static partial class ShopTcpTests
         var owners = new AccountOwners();
         int weaponId = characters.Get(0).Equipment.Single(item => item.Slot == 12).Template.Id;
         int weaponSale = itemResources.Items.Get(weaponId).ShopPrice.SellGold;
+        int cubeSale = itemResources.Items.Get(3037).ShopPrice.SellGold;
+        int capacityUnitPrice = itemResources.Items.Get(3175).ShopPrice.Gold;
+        That(cubeSale > 0 && capacityUnitPrice > 0 && cubeSale % capacityUnitPrice == 0,
+            "候选资源的无色卖价可由实际商店商品购买准确腾出同额金币容量");
         var cubeShop = itemResources.Shops.Shops.First(pair => pair.Value.Items.Contains(3033));
         var limitedShop = itemResources.Shops.Shops.First(pair => pair.Value.Items.Contains(10099885));
         var starter = InventoryRewardGrantService.CreateStarter(characters.Get(0));
@@ -211,7 +215,7 @@ internal static partial class ShopTcpTests
             Entry(delta, 354, 3033, 2);
             Entry(delta, 358, 3037, 90);
             Sell(peer, 0, 358, 1);
-            gold += 20;
+            gold += cubeSale;
             peer.Expect(1, 22, Build(w => { w.Write((byte)1); w.Write(gold); w.Write((byte)0); w.Write((short)358); w.Write(1); }));
             delta = peer.Expect(0, 14).Body;
             Entry(delta, 0, 0, gold);
@@ -227,7 +231,7 @@ internal static partial class ShopTcpTests
             peer.Barrier();
             That(Snapshot() == rejectedCubeSale, "rejected wallet sales preserve gold, cubes, revisions and audit");
             Sell(peer, 0, 358, 2);
-            gold += 40;
+            gold += checked(cubeSale * 2);
             peer.Expect(1, 22, Build(w => { w.Write((byte)1); w.Write(gold); w.Write((byte)0); w.Write((short)358); w.Write(2); }));
             delta = peer.Expect(0, 14).Body;
             Entry(delta, 0, 0, gold);
@@ -285,7 +289,7 @@ internal static partial class ShopTcpTests
         {
             peer.Select();
             Sell(peer, 0, 358, 1);
-            gold += 20;
+            gold += cubeSale;
             peer.Expect(1, 22, Build(w => { w.Write((byte)1); w.Write(gold); w.Write((byte)0); w.Write((short)358); w.Write(1); }));
             var delta = peer.Expect(0, 14).Body;
             Entry(delta, 0, 0, gold);
@@ -406,9 +410,9 @@ internal static partial class ShopTcpTests
             peer.Barrier();
             That(Snapshot() == before, "满金币时的非法钱包数量不是容量拒绝，不额外误报金币提示");
 
-            Buy(peer, 3175, 2, 2, 1);
+            Buy(peer, 3175, cubeSale / capacityUnitPrice, 2, 1);
             var bought = peer.Expect(1, 21).Body;
-            That(U32(bought, 1) == carryLimit - 20, "超限拒绝后连接继续正常购买，释放20金币容量");
+            That(U32(bought, 1) == carryLimit - cubeSale, "超限拒绝后连接继续正常购买，按当前资源腾出一份无色卖价的金币容量");
             peer.Expect(0, 14);
             Sell(peer, 0, 358, 1);
             peer.Expect(1, 22, Build(w => { w.Write((byte)1); w.Write(carryLimit); w.Write((byte)0); w.Write((short)358); w.Write(1); }));

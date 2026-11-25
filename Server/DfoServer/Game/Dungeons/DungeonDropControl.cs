@@ -98,7 +98,7 @@ internal sealed class DungeonDropControlSnapshot
         decimal probability = decimal.Min(probabilityDenominator, trial.Threshold * multiplier);
         int threshold = (int)decimal.Floor(probability);
         // 活动原表用1/5和1/1表示概率；小数倍率须提高精度，不能把0.5倍误截为零。
-        if (trial.EpicRoad2019Simulated && probability != threshold)
+        if (trial.EpicRoad2019ActivityReward && probability != threshold)
         {
             threshold = (int)decimal.Floor(probability * 1000000 / probabilityDenominator);
             probabilityDenominator = 1000000;

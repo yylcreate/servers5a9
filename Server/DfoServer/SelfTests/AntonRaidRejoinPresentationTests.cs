@@ -9,6 +9,7 @@ using DfoServer.Game.Quests;
 using DfoServer.Game.Raids;
 using DfoServer.Game.Session;
 using DfoServer.Game.Skills;
+using DfoServer.GameWorld.Characters;
 using DfoServer.GameWorld.Raids;
 using DfoServer.GameWorld.Towns;
 using DfoServer.Infrastructure;
@@ -26,6 +27,8 @@ internal static class AntonRaidRejoinPresentationTests
 {
     internal static async Task VerifyAsync(TcpTestFixture fixture, TcpTestResources resources, RaidDefinition definition)
     {
+        var support = SwitchingSupportSkillCatalog.Load(resources.Archive);
+        ushort rejoinSkill = support.Skills(0, 1).Min();
         foreach (string scenario in new[] { "written", "giveup", "owner", "dead" })
         {
             var owners = new AccountOwners();
@@ -58,10 +61,15 @@ internal static class AntonRaidRejoinPresentationTests
                     {
                         var point = new Location(38, 0, 629, 196);
                         var candidate = CharacterCreation.Prepare("AP" + scenario + index, resources.Characters.Get(0), point, point, resources.Learning.Get);
-                        var learning = SkillPointLedger.Synchronize(0, 0, 85, candidate.InitialLearning with
+                        bool registered = scenario == "written" && index == 1;
+                        byte grow = registered ? (byte)1 : (byte)0;
+                        var learning = SkillPointLedger.Synchronize(0, grow, 85, candidate.InitialLearning with
                             { Experience = resources.Growth.GetLevelStartExperience(85) }, resources.Learning);
-                        var character = repository.Create(lease, candidate with { Level = 85, AcceptedStoryLevel = 85,
+                        var character = repository.Create(lease, candidate with { Level = 85, GrowType = grow, AcceptedStoryLevel = 85,
                             CompletedQuests = [12829, 3779], InitialLearning = learning });
+                        if (registered)
+                            character = repository.CommitSkillSwitchInventory(lease, new(character, new(rejoinSkill, []),
+                                null, "anton_rejoin_skill_switch_fixture"));
                         var items = resources.ItemResources;
                         InventoryService.Commit(repository, lease, character,
                             new InventoryService(items.Items, items.GoldLimits, items.EpicPieces).Grant(character, [new(10096296, 2)]));
@@ -92,6 +100,11 @@ internal static class AntonRaidRejoinPresentationTests
                     "重入发送泵夹具沿原Battle准入进入两人原Run");
                 var run = leader.PartyDungeon!;
                 run.CompleteLoading(leader); run.CompleteLoading(original);
+                var registeredInput = original.CurrentFormalDungeonScene()?.SkillSwitchInput;
+                if (scenario == "written")
+                    That(registeredInput is not null && registeredInput.CharacterId == original.Selected!.Id &&
+                         registeredInput.InstanceId == run.Id && registeredInput.SkillId == rejoinSkill,
+                        "安徒恩原角色持有本次入场的登记输入");
                 DungeonDeathReturnReceipt? originalDeath = null, leaderDeath = null;
                 if (scenario == "dead")
                 {
@@ -116,6 +129,10 @@ internal static class AntonRaidRejoinPresentationTests
                     "重入只增加本人呈现屏障，保持合法Session和原业务Run阶段");
                 var scene = recovery.Scene!.Scene!;
                 var identity = scene.Snapshot.Identity;
+                if (scenario == "written")
+                    That(ReferenceEquals(scene.SkillSwitchInput, registeredInput) &&
+                         ReferenceEquals(current.CurrentFormalDungeonScene()?.SkillSwitchInput, registeredInput),
+                        "同实例重连复用原角色的入场登记输入");
                 string assets = fixture.Snapshot("SELECT * FROM character_inventory_items ORDER BY character_id,item_uid") +
                     fixture.Snapshot("SELECT * FROM inventory_audit_log ORDER BY audit_id");
                 using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));

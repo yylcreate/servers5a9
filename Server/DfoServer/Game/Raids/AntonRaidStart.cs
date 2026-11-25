@@ -41,14 +41,18 @@ internal interface IRaidStartStore
 internal sealed class RaidStartCommands : IDisposable
 {
     readonly List<SemaphoreSlim> held = [];
-    public static RaidStartCommands? TryEnter(RaidParty party, Game.Session.GameSession initiator)
+    public static RaidStartCommands? TryEnter(RaidParty party, Game.Session.GameSession initiator) =>
+        TryEnter(party, initiator, out _);
+
+    internal static RaidStartCommands? TryEnter(RaidParty party, Game.Session.GameSession initiator, out SemaphoreSlim? busy)
     {
+        busy = null;
         var scope = new RaidStartCommands();
         foreach (var member in party.Members.OrderBy(m => m.Actor.Owner.Account, StringComparer.Ordinal))
         {
             if (ReferenceEquals(member.Actor.Session, initiator)) continue;
             var gate = member.Actor.Session.CommandGate;
-            if (!gate.Wait(0)) { scope.Dispose(); return null; }
+            if (!gate.Wait(0)) { busy = gate; scope.Dispose(); return null; }
             scope.held.Add(gate);
         }
         return scope;
@@ -61,7 +65,7 @@ internal sealed class AntonRaidStart(RaidRegistry registry, PartyService parties
     AntonResourceRewards? rewards = null, LukeRaidClocks? timers = null, PreyGuideRewards? preyRewards = null,
     FiendwarRewards? fiendwarRewards = null, Random? fiendwarMazeRandom = null, PreyGuideRewards? preyTeamRewards = null,
     DungeonDropControlSettings? dropControl = null, DungeonIncountCatalog? incounts = null,
-    FiendwarFacilityCatalog? fiendwarFacilities = null)
+    FiendwarFacilityCatalog? fiendwarFacilities = null, Action<RaidClearAnnouncement>? announceClear = null)
 {
 #if DEBUG
     internal bool DebugIgnorePreyEntryLimits { get; init; }
@@ -133,7 +137,31 @@ internal sealed class AntonRaidStart(RaidRegistry registry, PartyService parties
         if (result.Notices.Length != 0) parties.Publish(result.Notices);
         if (result.Battle is { Kind: RaidKind.Luke } battle && !ReferenceEquals(battle.View, result.BeforeBattle)) battle.Publish(battle.View);
         return result.Change is { Before.Type: 2, Removed: { } removedActor } change
-            ? change with { TownReturn = removedActor.Session.ReturnFiendwarLobby(removedActor) } : result.Change;
+            ? change with { TownReturn = TryReturnFiendwarLobby(actor, removedActor) } : result.Change;
+    }
+
+    static Game.Town.TownTravelReceipt? TryReturnFiendwarLobby(RaidActor caller, RaidActor removed)
+    {
+        bool self = ReferenceEquals(removed.Session, caller.Session);
+        bool acquired = false;
+        if (!self)
+        {
+            acquired = removed.Session.CommandGate.Wait(50);
+            if (!acquired) return null;
+        }
+        try
+        {
+            return removed.Session.ReturnFiendwarLobby(removed);
+        }
+        catch (Exception error) when (error is System.Data.Common.DbException ||
+            (error is InvalidOperationException && !removed.IsCurrent))
+        {
+            return null;
+        }
+        finally
+        {
+            if (acquired) removed.Session.CommandGate.Release();
+        }
     }
 
     public RaidStartResult Start(RaidActor actor, RaidParty expected, RaidDefinition definition)
@@ -252,6 +280,7 @@ internal sealed class AntonRaidStart(RaidRegistry registry, PartyService parties
             fiendwar: fiendwar ? definition.Resources.Fiendwar : null, memberRewards: memberRewards, fiendwarRoute: guideRoute,
             fiendwarMazeRandom: fiendwarMazeRandom, preyGuide: preyGuide, epicMultiplier: epicMultiplier, undefeatedSongLimit: songLimit,
             fiendwarFacilities: fiendwar && !definition.Resources.Fiendwar!.Guide ? fiendwarFacilities : null);
+        battle.ConfigureClearAnnouncement(expected, announceClear);
         battle.PrepareRaidPayments(reservations);
         var timerLease = timers?.Reserve(battle);
         if (timers is not null && timerLease is null) return new(19, "anton-clock-capacity");

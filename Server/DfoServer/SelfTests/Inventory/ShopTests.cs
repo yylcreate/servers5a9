@@ -197,20 +197,23 @@ internal static class ShopTests
                 entityPlan.After.Gold == entityCap && entityPlan.After.Find(sell.Position)!.Core.Count == 9,
                 "实体出售刚好达到携带上限仍成功，不产生金币拒绝提示原因");
 
-            foreach (var (id, kind, slot, price) in new (int, CurrencyKind, short, int)[]
+            // 出售价随PVF变化，按本轮资源读取并要求为正，不写死某一版数值。
+            foreach (var (id, kind, slot) in new (int, CurrencyKind, short)[]
             {
-                (3033, CurrencyKind.BlackCube, 354, 8), (3034, CurrencyKind.WhiteCube, 355, 8),
-                (3035, CurrencyKind.RedCube, 356, 8), (3036, CurrencyKind.BlueCube, 357, 8),
-                (3037, CurrencyKind.ClearCube, 358, 20), (3262, CurrencyKind.GoldCube, 359, 80)
+                (3033, CurrencyKind.BlackCube, 354), (3034, CurrencyKind.WhiteCube, 355),
+                (3035, CurrencyKind.RedCube, 356), (3036, CurrencyKind.BlueCube, 357),
+                (3037, CurrencyKind.ClearCube, 358), (3262, CurrencyKind.GoldCube, 359)
             })
             {
+                int price = catalog.Get(id).ShopPrice.SellGold;
+                That(price > 0, "钱包魔方在当前PVF声明正出售价 " + id);
                 var walletOnly = current with { Inventory = InventorySnapshot.Empty with
                 {
                     Gold = 1000, AccountWallet = AccountWallet.Empty.Set(kind, 2)
                 } };
                 var request = new SellItemRequest(Bag(slot), 1, 1, 2, 719);
                 var sale = shop.Sell(walletOnly, request);
-                That(catalog.Get(id).ShopPrice.SellGold == price && sale is { Accepted: true, MoveCount: 1 } &&
+                That(sale is { Accepted: true, MoveCount: 1 } &&
                     sale.Plan!.After.Gold == 1000 + price && sale.Plan.After.AccountWallet.Get(kind) == 1 && sale.Plan.After.Items.IsEmpty,
                     "wallet-only cube sale uses matching PVF price without creating an instance " + id);
                 That(shop.Sell(walletOnly, request with { Count = 2 }) is { Accepted: true, MoveCount: 2, Plan: { } all } &&
@@ -322,7 +325,7 @@ internal static class ShopTests
             var cubeBefore = current;
             session.MutateInventory(role => shop.Sell(role, walletSell));
             current = session.Selected!;
-            That(current.Inventory.Gold == cubeBefore.Inventory.Gold + 20 &&
+            That(current.Inventory.Gold == cubeBefore.Inventory.Gold + (uint)catalog.Get(3037).ShopPrice.SellGold &&
                 current.Inventory.AccountWallet.Get(CurrencyKind.ClearCube) == cubeBefore.Inventory.AccountWallet.Get(CurrencyKind.ClearCube) - 1 &&
                 current.Inventory.AccountWallet.Revision == cubeBefore.Inventory.AccountWallet.Revision + 1,
                 "successful cube sale commits gold and wallet exactly once after rollback");

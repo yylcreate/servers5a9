@@ -45,6 +45,8 @@ internal static class InventoryDiscardTests
                 "地面丢弃严格按数量拒绝，不能套CMD18整堆归一规则");
         That(InventoryDiscardPlan.Prepare(character, request, template with { AttachType = "[untradable]" }, 100).Error == 19,
             "不可交易物不能进入可拾取地面");
+        That(InventoryDiscardPlan.Prepare(character, request, template with { AttachType = "[trade]" }, 100).Error == 19,
+            "[trade]不能进入可拾取地面");
         That(InventoryDiscardPlan.Prepare(character with { Inventory = new([source with { Core = source.Core with { EquipmentLockId = 1 } }]) },
             request, template, 100).Error == 19, "安全锁保护源实例");
         That(InventoryDiscardPlan.Prepare(character with { Inventory = new([source with { Core = source.Core with { ExpireTime = 100 } }]) },

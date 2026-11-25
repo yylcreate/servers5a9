@@ -14,8 +14,8 @@ internal sealed class InventoryCargoService(ItemCatalog catalog, CargoCatalog ca
         string attach = template.AttachType.Replace("`", "").Trim().Trim('[', ']').Trim();
         return list switch
         {
-            InventoryListType.PersonalCargo => !template.PersonalCargoForbidden && !attach.Equals("trade delete", StringComparison.OrdinalIgnoreCase),
-            InventoryListType.AccountCargo => !template.PvpFreeEquipment && !template.AccountCargoForbidden && core.EquipmentLockId == 0 && core.TradeRestriction != 1 &&
+            InventoryListType.PersonalCargo => !core.IsRental && !template.PersonalCargoForbidden && !attach.Equals("trade delete", StringComparison.OrdinalIgnoreCase),
+            InventoryListType.AccountCargo => !core.IsRental && !template.PvpFreeEquipment && !template.AccountCargoForbidden && core.EquipmentLockId == 0 && core.TradeRestriction == 0 &&
                 (attach.Equals("free", StringComparison.OrdinalIgnoreCase) || attach.Equals("account", StringComparison.OrdinalIgnoreCase) ||
                  attach.Equals("sealing", StringComparison.OrdinalIgnoreCase) ||
                  attach.Equals("trade limit", StringComparison.OrdinalIgnoreCase) && core.Attr >> 5 != 0 ||

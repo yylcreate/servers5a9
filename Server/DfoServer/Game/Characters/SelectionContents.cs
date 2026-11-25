@@ -15,7 +15,8 @@ internal readonly record struct SelectionIncount(int Dungeon, DungeonIncountPeri
 internal readonly record struct SelectionRaidClear(int Kind, int Week, int Count);
 internal sealed record SelectionContentsState(int AdventureLevel, DungeonSpecialEntryUsage DespairUsage,
     DungeonDespairProgress Despair, GriefTowerEntryState Grief, ImmutableArray<SelectionIncount> Incounts,
-    ImmutableArray<SelectionRaidClear> RaidClears, DazzlementTowerState Dazzlement);
+    ImmutableArray<SelectionRaidClear> RaidClears, DazzlementTowerState Dazzlement,
+    DazzlementTowerProgress? DazzlementProgress = null);
 
 internal sealed record SelectionTowerCounts(int DespairRemaining, int DespairMaximum, int GriefRemaining, int GriefMaximum);
 internal sealed record SelectionContents(int DespairUsed, int DespairFloor, int DimensionUsed,
@@ -24,7 +25,7 @@ internal sealed record SelectionContents(int DespairUsed, int DespairFloor, int 
 
 internal sealed class SelectionContentsRules(TowerOfDespairCatalog despair, GriefTowerCatalog grief,
     DungeonIncountCatalog incounts, EvildomWarCatalog? war, RaidWeeklyCycle? lukeCycle = null,
-    AdventureCatalog? adventure = null)
+    AdventureCatalog? adventure = null, DazzlementTowerCatalog? dazzlement = null)
 {
     public SelectionTowerCounts Towers(SelectionContentsState state)
     {
@@ -45,13 +46,16 @@ internal sealed class SelectionContentsRules(TowerOfDespairCatalog despair, Grie
         // 客户端把这两项从资源日上限中相减；重试不能把已用基础额度累加成负剩余。
         int despairUsed = state.DespairUsage.CharacterEntries > 0 || state.Despair.LastClearDay == ShopPurchaseCount.Today(now) ? 1 : 0;
         int griefUsed = state.Grief.CharacterDay == QuestCycle.Day(now) ? grief.DeclaredEnterableCount : 0;
+        var dazzleAdmission = DazzlementTowerAdmission.At(now);
+        int dazzlementUsed = state.DazzlementProgress is { } dazzleProgress && dazzleProgress.Week == dazzleAdmission.Week
+            ? Math.Clamp(dazzleProgress.ClearedFloors, 0, dazzlement?.MaxLayer ?? 7) : 0;
         return new(despairUsed, state.Despair.NextLayer - 1,
             incounts.Dimension is { } dimension ? Math.Min(Usage(dimension.DailyRow.CountKey).DailyUsed, dimension.BaseDailyLimit) : 0,
             griefUsed, state.Grief.Layer - 1, [.. Enumerable.Range(0, 4).Select(kind =>
                 state.RaidClears.Where(row => row.Kind == kind && row.Week ==
                     RaidClearCounts.Week((byte)kind, now, lukeCycle))
                     .Sum(row => row.Count))],
-            Remaining(400000016), Remaining(291100320), state.Dazzlement.UsedToday(character, DazzlementTowerAdmission.At(now)),
+            Remaining(400000016), Remaining(291100320), dazzlementUsed,
             Remaining(8523), war is null ? 0 : Remaining(war.IncountDungeon, war.WeeklyLimit), Remaining(8500));
 
         DungeonIncountUsage Usage(int key)

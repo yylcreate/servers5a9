@@ -19,7 +19,8 @@ internal static class GuildManagementRequests
     {
         text = "";
         if (body.Length < 4 || body.Length - 4 > limit || BinaryPrimitives.ReadUInt32LittleEndian(body) != body.Length - 4) return false;
-        text = CharacterName.Encoding.GetString(body[4..]);
+        try { text = CharacterName.Encoding.GetString(body[4..]); }
+        catch (System.Text.DecoderFallbackException) { text = ""; return false; }
         if (!CharacterName.Encoding.GetBytes(text).AsSpan().SequenceEqual(body[4..]) ||
             text.Any(value => char.IsControl(value) && !(multiline && value is '\r' or '\n' or '\t'))) return false;
         return true;

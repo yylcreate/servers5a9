@@ -25,7 +25,8 @@ internal enum ServerCommandKind
     AntonProbe,
     HostedEligibilityFakeHost,
     MapGeometryGolden,
-    MapGeometryInterop
+    MapGeometryInterop,
+    PvfLocalizationTest
 }
 
 internal sealed record ServerCommand(ServerCommandKind Kind, string[] Arguments, bool PacketCapture = false)
@@ -55,7 +56,6 @@ internal sealed record ServerCommand(ServerCommandKind Kind, string[] Arguments,
           --session-ttl <秒>         认证元数据有效期，默认 300
           --promotion-page <Off|On>  自制累计赠礼页面协议，默认 Off；独立于活动购买开关
           --epic-road-2019 <Off|On>  星河裂缝活动入口和准入，默认 Off
-          --epic-road-2019-simulated-drops <Off|On>  本服模拟末房一件95史诗，默认 Off，须同时开启活动
           --hosted-dungeon-eligibility <Off|On>  普通副本加载后只读资格探测，默认 Off；不切换战斗权威
           --hosted-dungeon-eligibility-host <文件>  可选独立宿主可执行文件；未配置时 On 仅进程内拒绝缺失 CombatProfile
           --hosted-eligibility-fake-host <scenario>  测试用假宿主：读 stdin JSON 写 stdout，不加载资源
@@ -69,6 +69,7 @@ internal sealed record ServerCommand(ServerCommandKind Kind, string[] Arguments,
           --adventure-weekly <Off|Slots|Full> 每周地下城信息下发，默认 Slots（721/720），Full 另发719
           --packet-capture [目录]    启动并记录应用层帧
           --selftest-core            基础自测，无需 PVF
+          --selftest-pvf-localization <PVF> 手动验证新旧PVF字符串，不属于默认检查或TCP测试组
           --selftest-map-geometry-golden <world> <PVF> <向量文件> 离线导出完整副本几何闭包，不访问数据库或监听
           --selftest-map-geometry-interop <world> <PVF> <自测EXE> <向量文件> 隔离HTTP与客户端几何交叉自测
           --selftest                 完整服务端自测
@@ -86,6 +87,12 @@ internal sealed record ServerCommand(ServerCommandKind Kind, string[] Arguments,
 
     public static ServerCommand Parse(string[] args)
     {
+        if (args.Length != 0 && args[0] == "--selftest-pvf-localization")
+        {
+            if (args.Length != 2 || string.IsNullOrWhiteSpace(args[1]))
+                throw new InvalidDataException("用法：DfoServer --selftest-pvf-localization <PVF文件>");
+            return new(ServerCommandKind.PvfLocalizationTest, args[1..]);
+        }
         if (args.Length != 0 && args[0] == "--selftest-map-geometry-interop")
         {
             if (args.Length != 5 || args.Skip(1).Any(string.IsNullOrWhiteSpace))
@@ -115,7 +122,7 @@ internal sealed record ServerCommand(ServerCommandKind Kind, string[] Arguments,
         var options = new Dictionary<string, string>(StringComparer.Ordinal);
         while (index < args.Length && args[index] is "--server-ip" or "--listen-ip" or
             "--channel-port" or "--game-port" or "--native-port" or "--channel-entry-port-base" or "--gm-port" or "--gm-web-port" or "--packet-http-port" or "--session-ttl" or "--log-dir" or "--file-logs" or "--resources-dir" or "--launcher-session" or "--logical-root" or "--display-world-path" or
-            "--dungeon-entry-probe" or "--auction-probe" or "--auction-seed" or "--teleport-potion-gates" or "--adventure-weekly" or "--promotion-page" or "--epic-road-2019" or "--epic-road-2019-simulated-drops" or "--hosted-dungeon-eligibility" or "--hosted-dungeon-eligibility-host" or "--battle-pass-season" or "--battle-pass-start" or "--recharge-web-port" or "--pvf-path" or "--data-dir")
+            "--dungeon-entry-probe" or "--auction-probe" or "--auction-seed" or "--teleport-potion-gates" or "--adventure-weekly" or "--promotion-page" or "--epic-road-2019" or "--hosted-dungeon-eligibility" or "--hosted-dungeon-eligibility-host" or "--battle-pass-season" or "--battle-pass-start" or "--recharge-web-port" or "--pvf-path" or "--data-dir")
         {
             string name = args[index++];
             if (index == args.Length || string.IsNullOrWhiteSpace(args[index]) || args[index].StartsWith("--", StringComparison.Ordinal))

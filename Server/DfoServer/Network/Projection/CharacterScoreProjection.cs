@@ -15,7 +15,8 @@ internal static class CharacterScoreProjection
         Func<CharacterInvestmentSnapshot, CharacterInvestmentResult> calculate,
         Func<CharacterInvestmentSnapshot, long?> boxExpiration,
         Func<ushort, byte[], string, Func<bool>, bool> send, string? machineNonce = null,
-        Func<CharacterInvestmentSnapshot, CombatPowerResult>? combat = null)
+        Func<CharacterInvestmentSnapshot, CombatPowerResult>? combat = null,
+        Func<CharacterInvestmentSnapshot, CombatPowerResult>? combatRework = null)
     {
         var snapshot = capture.Snapshot;
         var score = calculate(snapshot);
@@ -38,6 +39,7 @@ internal static class CharacterScoreProjection
         }
         bool truncated = false;
         byte[] body;
+        byte[]? combatDetails = null;
         if (machineNonce is null) body = CharacterScorePackets.Body(capture.Character.Name, score, out truncated);
         else
         {
@@ -66,13 +68,32 @@ internal static class CharacterScoreProjection
                 body = MachineCharacterScorePackets.BuildCombat(machineNonce, power.CharacterId, power.CharacterRevision,
                     power.Partial ? "partial" : "complete", power.Total, power.BaseScore, power.WhiteBp, power.YellowBp,
                     power.CritDamageBp, power.EquipmentBp, power.Grade, ttl);
+                if (combatRework is not null &&
+                    machineNonce.StartsWith(MachineCharacterScorePackets.CombatReworkNoncePrefix, StringComparison.Ordinal))
+                {
+                    var revised = combatRework(snapshot);
+                    if (revised.CharacterId != power.CharacterId || revised.CharacterRevision != power.CharacterRevision ||
+                        revised.ObservedAt != power.ObservedAt || revised.Rework is null)
+                        throw new InvalidDataException("战斗力重构计算身份或明细无效");
+                    combatDetails = MachineCharacterScorePackets.BuildCombat(machineNonce, revised.CharacterId,
+                        revised.CharacterRevision, revised.Partial ? "partial" : "complete", revised.Total, revised.BaseScore,
+                        revised.WhiteBp, revised.YellowBp, revised.CritDamageBp, revised.EquipmentBp, revised.Grade, ttl,
+                        revised.Breakdown, revised.Profession, snapshot.Level, revised.Rework);
+                }
+                else if (machineNonce.StartsWith(MachineCharacterScorePackets.CombatDetailsNoncePrefix, StringComparison.Ordinal))
+                    combatDetails = MachineCharacterScorePackets.BuildCombat(machineNonce, power.CharacterId, power.CharacterRevision,
+                        power.Partial ? "partial" : "complete", power.Total, power.BaseScore, power.WhiteBp, power.YellowBp,
+                        power.CritDamageBp, power.EquipmentBp, power.Grade, ttl, power.Breakdown, power.Profession, snapshot.Level);
             }
         }
         string status = session.CharacterScoreNoticeStatus(capture, deadline);
         if (status == "ready")
         {
-            bool queued = send((ushort)NotiPacketType.AAS_TIPS, body, "character_score_notice",
-                () => session.CharacterScoreNoticeStatus(capture, deadline) == "ready");
+            bool IsCurrent() => session.CharacterScoreNoticeStatus(capture, deadline) == "ready";
+            // 新端先消费明细帧，旧端跳过明细后消费既有正文。两帧共享身份与有效期检查。
+            bool detailsQueued = combatDetails is not null &&
+                send((ushort)NotiPacketType.AAS_TIPS, combatDetails, "character_score_notice", IsCurrent);
+            bool queued = send((ushort)NotiPacketType.AAS_TIPS, body, "character_score_notice", IsCurrent) || detailsQueued;
             status = queued ? "queued" : "queue_rejected";
         }
         return new(status, false, score.CharacterId, score.CharacterRevision, score.Profile, score.Score,

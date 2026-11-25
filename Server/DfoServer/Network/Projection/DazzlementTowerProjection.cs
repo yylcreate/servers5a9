@@ -1,5 +1,6 @@
 using DfoServer.Game.Dungeons;
 using DfoServer.Game.Inventory.Models;
+using DfoServer.GameWorld.Dungeons;
 using DfoServer.Infrastructure;
 using DfoServer.Network.Builders;
 using DfoServer.Network.Protocol;
@@ -7,7 +8,8 @@ using DfoServer.Network.Protocol;
 namespace DfoServer.Network.Projection;
 
 // 每连接只保存最后公布的周期；资格仍从原持久准入账本读取。
-internal sealed class DazzlementTowerProjection(GameConnectionContext context, ServerLog log, TimeProvider? time = null) : IAsyncDisposable
+internal sealed class DazzlementTowerProjection(GameConnectionContext context, ServerLog log, TimeProvider? time = null,
+    DazzlementTowerCatalog? catalog = null) : IAsyncDisposable
 {
     readonly TimeProvider clock = time ?? TimeProvider.System;
     (long Epoch, DazzlementTowerAdmission Period, bool Bound)? announced;
@@ -15,16 +17,22 @@ internal sealed class DazzlementTowerProjection(GameConnectionContext context, S
     Task pending = Task.CompletedTask;
     long timerEpoch = -1;
     public bool HasBindings => announced is { Bound: true };
+    internal DazzlementTowerCatalog? Catalog { get; set; } = catalog;
 
-    public static Task BindingsAsync(GameConnectionContext context, Func<bool> guard) => StateAsync(context, guard, true);
+    public static Task BindingsAsync(GameConnectionContext context, Func<bool> guard, DazzlementTowerCatalog? catalog = null) =>
+        StateAsync(context, guard, true, catalog);
 
-    public static async Task StateAsync(GameConnectionContext context, Func<bool>? guard = null, bool onlyForSelection = false)
+    public static async Task StateAsync(GameConnectionContext context, Func<bool>? guard = null, bool onlyForSelection = false,
+        DazzlementTowerCatalog? catalog = null)
     {
-        if (context.Session.CaptureDazzlementTower(onlyForSelection) is not { } notice) return;
+        var effectiveCatalog = catalog ?? context.Dazzlement?.Catalog;
+        if (context.Dazzlement is { } existing && effectiveCatalog is not null && existing.Catalog is null)
+            existing.Catalog = effectiveCatalog;
+        if (context.Session.CaptureDazzlementTower(onlyForSelection, effectiveCatalog) is not { } notice) return;
         bool CanSend() => (guard?.Invoke() ?? true) && context.Session.CanPublishDazzlementTower(notice);
         await context.Notify(NotiPacketType.TOWER_OF_DAZZLEMENT_ENTER_CHARAC_LIST, DazzlementTowerPackets.Bindings(notice.Binding),
             "dazzlement_tower_bindings", CanSend);
-        await context.Notify(NotiPacketType.TOWER_OF_DAZZLEMENT_INFO, DazzlementTowerPackets.State(notice.UsedToday),
+        await context.Notify(NotiPacketType.TOWER_OF_DAZZLEMENT_INFO, DazzlementTowerPackets.StateFull(notice.Progress),
             "dazzlement_tower_state", CanSend);
         if (CanSend() && context.Dazzlement is { } projection)
             projection.announced = (notice.Epoch, notice.Binding.Period, !notice.Binding.Bindings.IsEmpty);
@@ -41,7 +49,7 @@ internal sealed class DazzlementTowerProjection(GameConnectionContext context, S
         }
         var period = DazzlementTowerAdmission.At(clock.GetUtcNow());
         // 回拨不把已公布的新服务日还原成可入场；热路径相同周期不重复查库。
-        if (announced is not { } previous || previous.Epoch != capture.Epoch || previous.Bound && previous.Period.Day < period.Day)
+        if (NeedsRefresh(capture.Epoch, period))
             await StateAsync(context);
         if (announced is not { Bound: true } current || current.Epoch != capture.Epoch)
         {
@@ -54,6 +62,10 @@ internal sealed class DazzlementTowerProjection(GameConnectionContext context, S
         cancellation = CancellationTokenSource.CreateLinkedTokenSource(context.Stop);
         pending = RunAsync(capture.Epoch, cancellation.Token);
     }
+
+    bool NeedsRefresh(long epoch, DazzlementTowerAdmission period) =>
+        announced is not { } previous || previous.Epoch != epoch ||
+        (previous.Bound && (previous.Period.Day < period.Day || previous.Period.Week < period.Week));
 
     async Task RunAsync(long epoch, CancellationToken stop)
     {
@@ -68,7 +80,9 @@ internal sealed class DazzlementTowerProjection(GameConnectionContext context, S
                 {
                     stop.ThrowIfCancellationRequested();
                     if (!context.Owner.Execute(() => context.Session.Ready && context.Session.SelectionEpoch == epoch)) return;
-                    await StateAsync(context);
+                    // 若刚释放的命令在跨日后已由 RefreshAsync 完成同日投影，则定时器不再重复补发 1608/1605。
+                    if (NeedsRefresh(epoch, DazzlementTowerAdmission.At(clock.GetUtcNow())))
+                        await StateAsync(context);
                     if (announced is not { Bound: true }) return;
                 }
                 finally { context.CommandGate.Release(); }

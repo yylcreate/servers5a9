@@ -71,6 +71,39 @@ internal static class ItemExpirationTests
         var rented = legacy with { Core = legacy.Core with { IsRental = true } };
         byte[] rental = Build(writer => ItemListProtocolWriter.Write(writer, rented.Position, rented, now));
         That(BitConverter.ToInt32(rental, 56) == 86400, "租赁剩余秒也按最终安全截止换算");
+
+        // 可堆叠物品相对期限对齐 UTC+8 06:00 业务日边界；非堆叠物品保持原按秒精度。
+        var period30 = new ItemExpiration(Days: 30);
+        var beforeBoundary = new DateTimeOffset(2026, 11, 24, 5, 59, 59, TimeSpan.FromHours(8));
+        var atBoundary = new DateTimeOffset(2026, 11, 24, 6, 0, 0, TimeSpan.FromHours(8));
+        var evening = new DateTimeOffset(2026, 11, 24, 23, 59, 59, TimeSpan.FromHours(8));
+        var nextBeforeBoundary = new DateTimeOffset(2026, 11, 25, 5, 59, 59, TimeSpan.FromHours(8));
+        var nextAtBoundary = new DateTimeOffset(2026, 11, 25, 6, 0, 0, TimeSpan.FromHours(8));
+        int expectedPrevDay = checked((int)new DateTimeOffset(2026, 12, 24, 6, 0, 0, TimeSpan.FromHours(8)).ToUnixTimeSeconds());
+        int expectedCurrDay = checked((int)new DateTimeOffset(2026, 12, 25, 6, 0, 0, TimeSpan.FromHours(8)).ToUnixTimeSeconds());
+        int expectedNextDay = checked((int)new DateTimeOffset(2026, 12, 26, 6, 0, 0, TimeSpan.FromHours(8)).ToUnixTimeSeconds());
+        That(period30.Resolve(beforeBoundary, stackable: true) == expectedPrevDay &&
+            period30.Resolve(atBoundary, stackable: true) == expectedCurrDay &&
+            period30.Resolve(evening, stackable: true) == expectedCurrDay &&
+            period30.Resolve(nextBeforeBoundary, stackable: true) == expectedCurrDay &&
+            period30.Resolve(nextAtBoundary, stackable: true) == expectedNextDay,
+            "可堆叠物品相对期限在同业务日[06:00, 次日06:00)对齐到同一UTC+8六点边界");
+        That(period30.Resolve(atBoundary, stackable: false) == atBoundary.ToUnixTimeSeconds() + 30L * 86400 &&
+            period30.Resolve(atBoundary.AddSeconds(1), stackable: false) == atBoundary.AddSeconds(1).ToUnixTimeSeconds() + 30L * 86400,
+            "非堆叠物品保持精确到秒的相对期限计算");
+        var dailyAndRelative = new ItemExpiration(Days: 30, DailyDelete: 1);
+        var weeklyAndRelative = new ItemExpiration(Days: 30, WeeklyDeleteDay: (int)DayOfWeek.Wednesday);
+        That(dailyAndRelative.Resolve(atBoundary, stackable: true) == nextAtBoundary.ToUnixTimeSeconds() &&
+            weeklyAndRelative.Resolve(atBoundary, stackable: true) == nextAtBoundary.ToUnixTimeSeconds(),
+            "可堆叠相对期限仍与每日/每周删除取更早截止");
+        var withAbsolute = new ItemExpiration(AbsoluteTime: new DateTimeOffset(2026, 11, 26, 6, 0, 0, TimeSpan.FromHours(8)).ToUnixTimeSeconds(), Days: 30);
+        That(withAbsolute.Resolve(atBoundary, ignoreUsablePeriod: true, stackable: true) == withAbsolute.AbsoluteTime &&
+            withAbsolute.Resolve(atBoundary, ignoreAbsoluteExpiration: true, ignoreUsablePeriod: true, stackable: true) == limit &&
+            period30.Resolve(maximum.AddDays(-1), stackable: true) == limit &&
+            period30.Resolve(maximum, stackable: true) == limit &&
+            period30.Resolve(DateTimeOffset.MaxValue, stackable: true) == limit &&
+            new ItemExpiration(Days: int.MaxValue).Resolve(maximum.AddDays(-1), stackable: true) == limit,
+            "可堆叠相对期限保留忽略开关及2037安全上限钳位");
         Console.WriteLine($"PASS {Count - checks} 2037期限上限、相对截止及旧实例投影断言");
     }
 }

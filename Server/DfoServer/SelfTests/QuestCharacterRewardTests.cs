@@ -388,6 +388,22 @@ internal static class QuestCharacterRewardTests
                     new(0,1,targets[0].MonsterId,1,null))[0].ConditionState == active.ConditionState,
                 "真实前驱包括多地下城通道只由绑定接取的对应死亡推进，旧接取不能推进 " + quest.Id);
         }
+        var magicStoneQuest = slotQuests.First(quest => QuestCharacterReward.TryScalar(quest, out int index) && index == 1);
+        foreach (bool previouslyMarked in new[] { false, true })
+        {
+            using var gm = new QuestOrdinaryCompletionTests.Fixture(towns, characters, skills, growth, parameters, items, magicStoneQuest,
+                materialCount: 0, definitions: slotQuests, active: [],
+                configure: seed => seed with { EquipmentSlotFlags = 0x21, CompletedQuests = previouslyMarked ? [magicStoneQuest.Id] : [] });
+            var before = gm.Read();
+            var edit = new CharacterProgressEdit(CharacterProgressField.QuestAdd, gm.Owner.Account, before.Name, magicStoneQuest.Id, 0);
+            var after = gm.Session.UpdateProgress(edit);
+            That(after.EquipmentSlotFlags == 0x23 && after.CompletedQuests.Contains(magicStoneQuest.Id) &&
+                after.Revision == before.Revision + 1 && gm.Read().EquipmentSlotFlags == 0x23,
+                "GM完成标记和原魔法石奖励同事务持久化，重做旧标记也能补开");
+            var replay = gm.Session.UpdateProgress(edit);
+            That(replay.EquipmentSlotFlags == after.EquipmentSlotFlags && replay.Revision == after.Revision &&
+                replay.CompletedQuests.SequenceEqual(after.CompletedQuests), "重复GM标记已开槽位保持幂等");
+        }
         foreach (var quest in slotQuests.Where(quest => quest.RewardType == "[slot expansion]"))
         {
             byte level = (byte)quest.MinimumLevel;

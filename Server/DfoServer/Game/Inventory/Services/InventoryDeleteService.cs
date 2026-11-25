@@ -54,7 +54,8 @@ internal static class InventoryDeleteService
 
     public static InventoryResult Plan(InventorySnapshot before, InventorySlot position, int value, int count, bool includeAccountCargo = false)
     {
-        if (before.ShieldDeck.Items[0] != 0 && position == InventoryKnightShieldService.MainSlot)
+        if (before.ShieldDeck.Items[0] != 0 && position == InventoryKnightShieldService.MainSlot ||
+            ItemSlotBoundService.IsEquippedRune(position) || ItemSlotBoundService.HasEquippedTalismanRunes(before, position))
             return InventoryResult.Reject();
         var item = before.Find(position);
         if (!TryDelete(item, value, count, out var remaining, includeAccountCargo))

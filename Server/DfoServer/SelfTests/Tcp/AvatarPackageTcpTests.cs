@@ -13,7 +13,7 @@ using static DfoServer.Testing.TestCheck;
 
 namespace DfoServer.Testing;
 
-internal static class AvatarPackageTcpTests
+internal static partial class AvatarPackageTcpTests
 {
     public static async Task RunAsync(ServerOptions source, string root, TcpTestResources resources, AvatarPackageCatalog packages)
     {
@@ -186,8 +186,8 @@ internal static class AvatarPackageTcpTests
             CheckAvatarRows(avatars, [new(avatarId, 0)]);
             committed = AvatarRow(avatars, avatarId);
             Bytes(committed.AsSpan(123, 34), Convert.FromHexString(
-                "1E000000EFFFFFFFFFFFEFFFFFFFFFFF000000000000000000000000000000000000"),
-                "实际type4皮肤保永久双M、原生FFEF空徽章及后三孔关闭，不套源/其它叶期限");
+                "1E000000EFFF00000000EFFF00000000000000000000000000000000000000000000"),
+                "实际type4皮肤保永久双M、原生FFEF、未镶嵌线上下发0及后三孔关闭，不套源/其它叶期限");
             peer.Barrier();
             That(Convert.ToInt64(fixture.Query("SELECT revision FROM characters").Single().Single()) == revision + 1 && Wallet() == wallet,
                 "完整单奖与源一次提交，type表Cera4400不成为礼包额外扣费");
@@ -577,6 +577,14 @@ internal static class AvatarPackageTcpTests
         }
         VerifyPersisted(weapon.Position);
 
+        using (var peer = Open(fixture))
+        {
+            peer.Select();
+            Bytes(AvatarRow(peer.SpecialContainers[1].Body, weaponId, full: true), bagRow,
+                "ACK穿卸后重登完整165B条目保留原核心、五孔、颜色与永久期限");
+            peer.Barrier();
+        }
+
         byte[] Move(TcpPeer peer, InventorySlot from, InventorySlot to)
         {
             peer.Send(19, Build(writer =>
@@ -589,12 +597,7 @@ internal static class AvatarPackageTcpTests
                 writer.Write((byte)1); writer.Write((byte)from.List); writer.Write(from.Index); writer.Write(1);
                 writer.Write((byte)to.List); writer.Write(to.Index);
             }));
-            short bagSlot = from.List == InventoryListType.Avatar ? from.Index : to.Index;
-            var avatarList = InventoryDeltaTestChecks.Read(peer, 1, bagSlot,
-                to.List == InventoryListType.Avatar ? weaponId : 0);
-            if (to.List == InventoryListType.Avatar)
-                Bytes(AvatarRow(avatarList, weaponId), bagRow,
-                    "普通武器卸下的局部回填保留原165B核心、五孔、颜色与永久期限");
+            // 已有武器装扮仅移动位置，ACK后直接同步橱窗；完整详情由下面的持久化与重登断言核对。
             That(peer.Expect(0, 0x063F).Body[0] == 0, "普通武器穿卸同步原1号橱窗内容");
             var actor = peer.Expect(0, 2).Body;
             int actorAt = 134 + NameWidth("ObservedBox");
@@ -635,11 +638,14 @@ internal static class AvatarPackageTcpTests
         }
     }
 
-    // #1262：+15荒古遗尘武器装扮礼盒(490700958)女圣职者选男圣职者8/0分类108600040时，TCP发放415600009并完整穿戴/持久化/重登恢复。
+    // #1262：+15荒古遗尘武器装扮礼盒(490700958)女圣职者选男圣职者分类108600040时，TCP发放415600009并完整穿戴/持久化/重登恢复。
     static async Task RunHolyRelicAtPriestWeaponAsync(ServerOptions source, string root, TcpTestResources resources)
     {
         const int boxId = 490700958, maleId = 108600040, femaleId = 415600009;
         var items = resources.ItemResources.Items;
+        // 男圣职者分类坐标随PVF变化（旧版8/0，当前7/0），按分类实际登记的108600040取得。
+        byte maleCategory = resources.ItemResources.AvatarPackages.Get(boxId).Categories
+            .Single(category => category.Subcategory == 0 && category.Rows.Any(row => row.ItemId == maleId)).Category;
         var fillerTemplate = items.Get(femaleId);
         var filled = Enumerable.Range(0, ItemSlotBoundService.AvatarCapacity).Select(slot =>
             InventoryRewardGrantService.CreateItem(fillerTemplate, new(InventoryListType.Avatar, (short)slot),
@@ -680,10 +686,10 @@ internal static class AvatarPackageTcpTests
             peer.Send(160, SelectWeapon(9, femaleId));
             peer.Expect(1, 160, [0, 19, 0]);
             peer.Barrier();
-            That(beforeInvalid == Snapshot(fixture), "#1262 女圣职者直接请求未登记9/0分类时TCP拒绝19且快照不变");
+            That(beforeInvalid == Snapshot(fixture), "#1262 女圣职者直接请求未登记的415600009时TCP拒绝19且快照不变");
 
             fixture.Sql("CREATE TRIGGER fail_1262_avatar_open BEFORE INSERT ON inventory_avatar_details BEGIN SELECT RAISE(ABORT,'1262 rollback'); END");
-            peer.Send(160, SelectWeapon(8, maleId));
+            peer.Send(160, SelectWeapon(maleCategory, maleId));
             peer.Closed();
             That(beforeInvalid == Snapshot(fixture), "#1262 晚期SQL失败整笔回滚，不扣礼盒490700958也不写装扮或UID");
             fixture.Sql("DROP TRIGGER fail_1262_avatar_open");
@@ -695,7 +701,7 @@ internal static class AvatarPackageTcpTests
         {
             peer.Select(0); peer.Barrier();
             openedBefore = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            peer.Send(160, SelectWeapon(8, maleId));
+            peer.Send(160, SelectWeapon(maleCategory, maleId));
             BoosterTcpTests.ExpectAck(peer, boxId, 68, [(femaleId, 1)]);
             BoosterTcpTests.Entry(peer.Expect(0, 14).Body, 68, -1, 0);
             avatarDelta = peer.Expect(0, 14).Body;
@@ -751,7 +757,7 @@ internal static class AvatarPackageTcpTests
         {
             peer.Select(1); peer.Barrier();
             long priestBefore = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            peer.Send(160, SelectWeapon(8, maleId));
+            peer.Send(160, SelectWeapon(maleCategory, maleId));
             BoosterTcpTests.ExpectAck(peer, boxId, 68, [(maleId, 1)]);
             BoosterTcpTests.Entry(peer.Expect(0, 14).Body, 68, -1, 0);
             var priestDelta = peer.Expect(0, 14).Body;
@@ -767,7 +773,7 @@ internal static class AvatarPackageTcpTests
         {
             peer.Select(2); peer.Barrier();
             string beforeFull = Snapshot(fixture);
-            peer.Send(160, SelectWeapon(8, maleId));
+            peer.Send(160, SelectWeapon(maleCategory, maleId));
             peer.Expect(1, 160, [0, 4, 0]);
             peer.Barrier();
             That(beforeFull == Snapshot(fixture), "#1262 装扮栏满页拒绝4并完整保留源礼盒和既有装扮");
@@ -785,8 +791,7 @@ internal static class AvatarPackageTcpTests
                 writer.Write((byte)1); writer.Write((byte)from.List); writer.Write(from.Index); writer.Write(1);
                 writer.Write((byte)to.List); writer.Write(to.Index);
             }));
-            short bagSlot = from.List == InventoryListType.Avatar ? from.Index : to.Index;
-            InventoryDeltaTestChecks.Read(peer, 1, bagSlot, to.List == InventoryListType.Avatar ? femaleId : 0);
+            // 原实例穿卸不发重复包裹差量，下一帧必须是橱窗更新。
             That(peer.Expect(0, 0x063F).Body[0] == 0, "#1262 武器装扮穿卸同步1号橱窗");
             var actor = peer.Expect(0, 2).Body;
             int actorAt = 134 + NameWidth("AtPriest1262");
@@ -1003,8 +1008,8 @@ internal static class AvatarPackageTcpTests
         {
             bool skinSocket = summary.ItemId == 401580026 && socket < 2;
             That(U16(extra, 4 + socket * 6) == (skinSocket ? 0xFFEF : 0) &&
-                U32(extra, 6 + socket * 6) == (skinSocket ? uint.MaxValue : 0),
-                "邮件摘要保留皮肤双空M孔及其他部位完整未开放孔位");
+                U32(extra, 6 + socket * 6) == 0,
+                "邮件摘要保留皮肤双空M孔并线上下发0，及其他部位完整未开放孔位");
         }
     }
 
@@ -1025,12 +1030,12 @@ internal static class AvatarPackageTcpTests
             That(body[at + 10] == 0 && U16(body, at + 11) == choice.Ability && U32(body, at + 123) == 30 && U32(body, at + 157) == 4,
                 "装扮Durability选项与完整附加块保留");
             if (choice.ItemId == 401580026)
-                That(U16(body, at + 127) == 0xFFEF && U32(body, at + 129) == uint.MaxValue &&
-                    U16(body, at + 133) == 0xFFEF && U32(body, at + 135) == uint.MaxValue, "type4皮肤投影两枚空M孔");
+                That(U16(body, at + 127) == 0xFFEF && U32(body, at + 129) == 0 &&
+                    U16(body, at + 133) == 0xFFEF && U32(body, at + 135) == 0, "type4皮肤投影两枚空M孔并线上下发0");
             if (choice.ItemId is 401590018 or 401590019 or 101580164 or 101580166 or 414580076)
                 Bytes(body.AsSpan(at + 123, 34), Convert.FromHexString(
-                    "1E000000EFFFFFFFFFFFEFFFFFFFFFFF000000000000000000000000000000000000"),
-                    "金秋光环及特殊皮肤发奖和重连均下发原生FFEF双M孔、空徽章-1及其余三孔关闭");
+                    "1E000000EFFF00000000EFFF00000000000000000000000000000000000000000000"),
+                    "金秋光环及特殊皮肤发奖和重连均下发原生FFEF双M孔、未镶嵌线上下发0及其余三孔关闭");
         }
     }
     static InventorySlot Bag(short slot) => new(InventoryListType.Main, slot);

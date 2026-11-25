@@ -25,6 +25,10 @@ internal static partial class DevelopmentGm
         var recipient = mailbox.FindRecipient(request.Name);
         if (recipient is null || recipient.Account != request.Account)
             throw new InvalidDataException("角色不存在或不属于该账号");
+        if (ItemTemplate.IsInternalAvatarDisplayTemplateId(request.Primary))
+            throw new InvalidDataException("内部显示模板不能发放为实际道具");
+        if (RetiredResourceItems.ForbidsGrant(request.Primary))
+            throw new InvalidDataException("缺资源退役物品不可发放");
         var template = items.Get(request.Primary);
         RequireEquipmentOptions(template, request.Upgrade, 0);
         var now = DateTimeOffset.UtcNow;

@@ -95,11 +95,11 @@ internal static class BlackDiamondTests
         {
             string path = Path.Combine(root, "game.db");
             var repo = new CharacterRepository(path);
-            var settings = new GameDebugSettings();
+            var settings = new GameDebugSettings(initialPremiumPcRoom: true);
             string Switch(string command) => DevelopmentGm.Answer(command, "black", repo, owners,
                 _ => throw new InvalidOperationException("全局开关不应查找或接管账号"), debugSettings: settings);
-            That(!settings.PremiumPcRoom && Switch("pc-room") == "OK {\"premiumPcRoom\":false}" &&
-                !DevelopmentRequest.Parse("pc-room", "black").Writes, "网吧身份默认关闭，只读查询不写玩家状态");
+            That(settings.PremiumPcRoom && Switch("pc-room") == "OK {\"premiumPcRoom\":true}" &&
+                !DevelopmentRequest.Parse("pc-room", "black").Writes, "网吧身份默认开启，只读查询不写玩家状态");
             foreach (bool enabled in new[] { true, true, false, false })
                 That(Switch("account ordinary pc-room " + (enabled ? "on" : "off")) ==
                     "OK {\"premiumPcRoom\":" + (enabled ? "true}" : "false}") && settings.PremiumPcRoom == enabled &&
@@ -109,7 +109,7 @@ internal static class BlackDiamondTests
                 Switch("pc-room on extra").StartsWith("ERR ", StringComparison.Ordinal) && !settings.PremiumPcRoom,
                 "非法网吧开关不改变当前状态");
             That(DevelopmentGm.Answer("pc-room on", "black", repo, owners, _ => null).StartsWith("ERR ", StringComparison.Ordinal) &&
-                !new GameDebugSettings().PremiumPcRoom, "离线入口拒绝网吧设置，新实例恢复关闭，不写入账号期限");
+                new GameDebugSettings(initialPremiumPcRoom: true).PremiumPcRoom, "离线入口拒绝网吧设置，新实例保持默认开启，不写入账号期限");
             // 网吧特权buff沿用487原生buff参数；1249永久实例的三项动态整数全为0，与公会属性同形。
             Bytes(DfoServer.Network.Projection.PcRoomBuffProjection.AddedBody(),
                 Testing.TcpPeer.Build(writer =>
@@ -327,15 +327,23 @@ internal static class BlackDiamondTests
         try
         {
             string file = Path.Combine(root, "pc-room.json");
-            That(!ServerRuntime.PremiumPcRoomDefault(root), "缺省数据目录无 pc-room.json 时全局网吧身份默认关闭");
+            That(ServerRuntime.PremiumPcRoomDefault(root), "缺省数据目录无 pc-room.json 时全局网吧身份默认开启");
             File.WriteAllText(file, "{}");
-            That(!ServerRuntime.PremiumPcRoomDefault(root), "未声明 enabled=true 的空对象保持默认关闭");
+            That(ServerRuntime.PremiumPcRoomDefault(root), "未声明 enabled 的空对象按默认开启");
             File.WriteAllText(file, "{\"enabled\":false}");
-            That(!ServerRuntime.PremiumPcRoomDefault(root), "显式 enabled=false 时全局网吧身份保持关闭");
+            That(!ServerRuntime.PremiumPcRoomDefault(root), "显式 enabled=false 时全局网吧身份关闭");
             File.WriteAllText(file, "{\"enabled\":\"true\"}");
             That(!ServerRuntime.PremiumPcRoomDefault(root), "非布尔 true 不得视为启用网吧身份");
             File.WriteAllText(file, "{\"enabled\":true}");
-            That(ServerRuntime.PremiumPcRoomDefault(root), "显式 enabled=true 时全局网吧身份默认开启");
+            That(ServerRuntime.PremiumPcRoomDefault(root), "显式 enabled=true 时全局网吧身份开启");
+            var settings = new GameDebugSettings(
+                initialPremiumPcRoom: ServerRuntime.PremiumPcRoomDefault(root),
+                persistPcRoom: value => ServerRuntime.WritePremiumPcRoomDefault(root, value));
+            That(settings.PremiumPcRoom, "GM配置初始化读取当前网吧身份");
+            settings.PremiumPcRoom = false;
+            That(!settings.PremiumPcRoom && !ServerRuntime.PremiumPcRoomDefault(root), "GM关闭网吧身份后落盘，重启读取关闭");
+            settings.PremiumPcRoom = true;
+            That(settings.PremiumPcRoom && ServerRuntime.PremiumPcRoomDefault(root), "GM开启网吧身份后落盘，重启读取开启");
             File.WriteAllText(file, "{bad");
             Reject<InvalidDataException>(() => ServerRuntime.PremiumPcRoomDefault(root), "损坏 JSON 仍拒绝启动");
             File.WriteAllText(file, "[]");

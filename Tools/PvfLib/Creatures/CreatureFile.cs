@@ -33,7 +33,8 @@ public sealed record CreatureFile
     public ImmutableArray<string> ArtifactSlots { get; init; } = [];
     public CreatureSelectiveGrowth? SelectiveGrowth { get; init; }
 
-    public static CreatureFile Parse(IReadOnlyList<PvfToken> tokens, Func<int, string> resolve)
+    public static CreatureFile Parse(IReadOnlyList<PvfToken> tokens, Func<int, string> resolve,
+        Func<PvfToken, string>? resolveText = null)
     {
         var document = new PvfTokenDocument(tokens, resolve, preserveExtraEndTags: true);
         var fields = document.Sections;
@@ -43,7 +44,8 @@ public sealed record CreatureFile
         var name = One(fields, "name");
         return new()
         {
-            Name = name is null ? null : name.Values is [{ Type: 6 } text] ? resolve(text.Value) :
+            Name = name is null ? null : name.Values is [{ Type: 6 or 8 } text] ?
+                (resolveText is null ? resolve(text.Value) : resolveText(text)) :
                 throw new InvalidDataException("CRE名称不是单个字符串"),
             MaximumLevel = Scalar(fields, "max level"), StartLevel = Scalar(fields, "start level"),
             EvolutionLevel = Scalar(fields, "evolution level"), EvolutionQuest = Scalar(fields, "evolution quest"),

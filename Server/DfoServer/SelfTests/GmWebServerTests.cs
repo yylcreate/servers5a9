@@ -12,6 +12,9 @@ internal static partial class GmWebServerTests
 {
     sealed class FakeData(string audit) : IGmWebData
     {
+        internal Func<Infrastructure.GmInventoryChange, Task<object>>? InventoryAction;
+        public Task<object> ManageInventoryAsync(Infrastructure.GmInventoryChange change) =>
+            (InventoryAction ?? throw new InvalidOperationException("适配未装配"))(change);
         internal readonly Infrastructure.MonsterAiConfiguration MonsterAi = new(Path.GetDirectoryName(audit)!);
         internal readonly Infrastructure.DungeonDropConfiguration DropControl = new(Path.GetDirectoryName(audit)!);
         internal Infrastructure.RaidStartConfiguration? RaidStart;
@@ -53,6 +56,7 @@ internal static partial class GmWebServerTests
         public bool RejectProfession;
         public bool RejectAccountSupport;
         public string Companion = "off";
+        public string[]? Companions;
         public List<string> Disconnected { get; } = [];
         public bool Disconnect(string account) { Disconnected.Add(account); return account == "acct"; }
         public GmAudit Audit { get; } = new(audit);
@@ -68,7 +72,10 @@ internal static partial class GmWebServerTests
             if (line is "event initialize-default 312" or "event initialize-default 2520")
                 return "OK " + JsonSerializer.Serialize(new { eventId = int.Parse(line.Split(' ')[2]), active = false, mode = "off", Revision = 3,
                     StartsAt = (long?)null, EndsAt = (long?)null, initialized = false });
-            if (line == "support-companion") return "OK " + JsonSerializer.Serialize(new { supportCompanion = Companion });
+            if (line == "support-companion")
+                return Companions is null
+                    ? "OK " + JsonSerializer.Serialize(new { supportCompanion = Companion })
+                    : "OK " + JsonSerializer.Serialize(new { supportCompanions = Companions });
             if (line.StartsWith("support-companion ", StringComparison.Ordinal))
             {
                 Companion = line[18..];
@@ -135,8 +142,8 @@ internal static partial class GmWebServerTests
         TestCheck.That(page.Headers.Contains("Content-Security-Policy"), "GM接口保留内容安全策略");
         await VerifyConfigurationsAsync(http, data, directory);
         await VerifyAccountManagementAsync(http, data, directory);
-        await VerifyAccountSupportAsync(http, data);
         await VerifyInventoryTransportAsync(http, data);
+        await VerifyInventoryActionsAsync(http, data);
         await VerifyCharacterOperationsAsync(http, data);
         using (var request = new HttpRequestMessage(HttpMethod.Post, "/api/debug")
         {
@@ -332,6 +339,51 @@ internal static partial class GmWebServerTests
         TestCheck.That(gold.IsSuccessStatusCode && data.Gold.SequenceEqual(["acct/Hero/5000/补偿"]), "金币邮件走 DeliverGoldMail");
         TestCheck.That((await Post("/api/mail/gold", new { account = "acct", name = "Hero", gold = 0, confirm = true })).StatusCode == HttpStatusCode.BadRequest
             && (await Post("/api/mail/gold", new { account = "acct", name = "Hero", gold = 2_000_000_001L, confirm = true })).StatusCode == HttpStatusCode.BadRequest, "金币范围校验");
+        TestCheck.That((await http.GetAsync("/api/characters/acct/Hero/set/100")).StatusCode == HttpStatusCode.BadRequest &&
+            (await http.GetAsync("/api/characters/acct/Hero/set/100?members=bad")).StatusCode == HttpStatusCode.BadRequest &&
+            (await http.GetAsync("/api/characters/acct/Hero/set/100?members=1001,1002")).IsSuccessStatusCode &&
+            data.Commands.Contains("account acct set-members Hero 100 members:1001,1002"),
+            "套装成员查询缺失或非法成员清单返回400，合法清单转发set-members");
+        foreach (var (route, rawJson) in new[]
+        {
+            ("/api/disconnect", "{\"account\":null,\"confirm\":true}"),
+            ("/api/disconnect", "{\"confirm\":true}"),
+            ("/api/kick", "{\"account\":null,\"name\":\"Hero\",\"confirm\":true}"),
+            ("/api/currency", "{\"account\":\"acct\",\"name\":\"Hero\",\"key\":null,\"op\":\"add\",\"amount\":1,\"confirm\":true}"),
+            ("/api/items/delete", "{\"account\":\"acct\",\"name\":\"Hero\",\"refs\":[null],\"confirm\":true}"),
+            ("/api/weekly-entry-reset", "{\"account\":null,\"confirm\":true}"),
+            ("/api/reward-limit-reset", "{\"account\":null,\"confirm\":true}"),
+            ("/api/raid-windows", "[]"),
+            ("/api/raid-windows", "{\"confirm\":true,\"luke\":[{\"weekday\":\"2\",\"start\":\"18:00\",\"end\":\"22:00\"}],\"hyperspace\":[],\"prey\":[]}")
+        })
+        {
+            using var rawRequest = new HttpRequestMessage(HttpMethod.Post, route)
+            {
+                Content = new StringContent(rawJson, Encoding.UTF8, "application/json")
+            };
+            rawRequest.Headers.Add("X-GM-Request", "1");
+            using var rawResponse = await http.SendAsync(rawRequest);
+            TestCheck.That(rawResponse.StatusCode == HttpStatusCode.BadRequest, $"畸形或空字段JSON返回400而非500: {route} {rawJson}");
+        }
+        var prevCompanion = data.Companion;
+        data.Companion = "nen-emperor";
+        var nenDebug = (await http.GetFromJsonAsync<JsonElement>("/api/debug")).GetProperty("data");
+        TestCheck.That(nenDebug.GetProperty("supportCompanion").GetString() == "nen-emperor" &&
+            nenDebug.GetProperty("supportAuxiliary").GetString() == "off" &&
+            nenDebug.GetProperty("supportSynergies").EnumerateArray().Select(x => x.GetString()).SequenceEqual(["nen-emperor"]) &&
+            nenDebug.GetProperty("summonNenEmperor").GetBoolean(),
+            "DebugState 正确识别单独选择的念皇并派生辅助/协同字段");
+        data.Companions = ["wangfugui", "guangbing", "nen-emperor"];
+        var multiDebug = (await http.GetFromJsonAsync<JsonElement>("/api/debug")).GetProperty("data");
+        TestCheck.That(multiDebug.GetProperty("supportCompanion").GetString() == "wangfugui" &&
+            multiDebug.GetProperty("supportAuxiliary").GetString() == "wangfugui" &&
+            multiDebug.GetProperty("supportSynergies").EnumerateArray().Select(x => x.GetString()).SequenceEqual(["guangbing", "nen-emperor"]) &&
+            multiDebug.GetProperty("summonWangFugui").GetBoolean() &&
+            multiDebug.GetProperty("summonGuangbing").GetBoolean() &&
+            multiDebug.GetProperty("summonNenEmperor").GetBoolean(),
+            "DebugState 正确从三人名单派生主辅助与双协同及 summonNenEmperor");
+        data.Companions = null;
+        data.Companion = prevCompanion;
         TestCheck.That((await Post("/api/kick", new { account = "acct", name = "Hero", confirm = true })).IsSuccessStatusCode
             && (await Post("/api/kick", new { account = "ghost", confirm = true })).StatusCode == HttpStatusCode.BadRequest
             && (await Post("/api/kick", new { account = "acct", name = "Hero" })).StatusCode == HttpStatusCode.BadRequest, "强制小退：在线成功、离线报错、缺确认拒绝");

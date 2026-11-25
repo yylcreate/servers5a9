@@ -62,6 +62,7 @@ internal static class WeeklyAttendanceTests
         Reject<WeeklyAttendanceRejectedException>(() => state.Claim(catalog, season, at, true, false));
         Reject<InvalidDataException>(() => WeeklyAttendanceState.Parse("{\"Clears\":[1]}", catalog));
         Store(catalog, at);
+        SimultaneousSignAndBonus(catalog, at);
     }
 
     static void Store(WeeklyAttendanceCatalog catalog, DateTimeOffset at)
@@ -130,6 +131,59 @@ internal static class WeeklyAttendanceTests
                 command.Parameters.AddWithValue("$start", season.StartsAt);
                 command.Parameters.AddWithValue("$state", json);
                 command.ExecuteNonQuery();
+            }
+        }
+        finally { TestFiles.DeleteDirectory(root, true); }
+    }
+
+    static void SimultaneousSignAndBonus(WeeklyAttendanceCatalog catalog, DateTimeOffset at)
+    {
+        string root = Path.Combine(Path.GetTempPath(), "S5A9-weekly-both-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        string path = Path.Combine(root, "game.db");
+        try
+        {
+            var repository = new CharacterRepository(path);
+            using var bothOwner = new AccountOwners().Acquire("weekly-both", () => { });
+            var bothChar = repository.Create(bothOwner, new("WeeklyBoth", new(1, 0, 100, 100), null));
+            var season = repository.ActivateWeeklyAttendance(bothOwner, bothChar, at, catalog);
+            var secondWeek = DateTimeOffset.FromUnixTimeSeconds(season.StartsAt).AddDays(7);
+            ImmutableArray<InventoryItem> attachment = [new(0, new(InventoryListType.Main, 0), new(50001, ItemKind.Material, 1))];
+            var state = WeeklyAttendanceState.Parse(null, catalog);
+            state.Clears[0] = 4;
+            Sql("INSERT INTO account_weekly_attendance VALUES($account,$start,$state)", state.Serialize());
+            That(repository.CommitWeeklyAttendance(bothOwner, bothChar, season, at, catalog, true, false, [attachment]).MailIds.Length == 1,
+                "both用例第一周签到成功");
+            state = repository.ReadWeeklyAttendance(bothOwner, season, catalog);
+            state.Clears[1] = 4;
+            Sql("UPDATE account_weekly_attendance SET state=$state WHERE account=$account AND season_start=$start", state.Serialize());
+            var simultaneous = repository.CommitWeeklyAttendance(bothOwner, bothChar, season, secondWeek, catalog, true, true, [attachment, attachment]);
+            That(simultaneous.MailIds.Length == 2 && simultaneous.Snapshot.Total == 2 && simultaneous.Snapshot.BonusMask == 4 &&
+                MailCount($"weekly2208:{season.StartsAt}:{bothChar.Id}:sign:2") == 1 &&
+                MailCount($"weekly2208:{season.StartsAt}:{bothChar.Id}:bonus:2") == 1,
+                "同次请求同时领第2周签到和累计2周奖励时分别使用sign与bonus键投递两封邮件");
+
+            SqliteConnection Open()
+            {
+                var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
+                db.Open(); return db;
+            }
+            void Sql(string sql, string json)
+            {
+                using var db = Open(); using var command = db.CreateCommand();
+                command.CommandText = sql;
+                command.Parameters.AddWithValue("$account", bothOwner.Account);
+                command.Parameters.AddWithValue("$start", season.StartsAt);
+                command.Parameters.AddWithValue("$state", json);
+                command.ExecuteNonQuery();
+            }
+            long MailCount(string key)
+            {
+                using var db = Open(); using var command = db.CreateCommand();
+                command.CommandText = "SELECT count(*) FROM mailbox_messages WHERE recipient_id=$id AND delivery_key=$key";
+                command.Parameters.AddWithValue("$id", bothChar.Id);
+                command.Parameters.AddWithValue("$key", key);
+                return (long)command.ExecuteScalar()!;
             }
         }
         finally { TestFiles.DeleteDirectory(root, true); }

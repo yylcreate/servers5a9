@@ -13,6 +13,9 @@ internal static partial class GmWebServer
     internal sealed record BenefitBody(string Account, string Name, string Action, bool? Enabled, bool? Confirm);
     internal sealed record GuildCreateBody(string Account, string Name, string GuildName, int ExpectedCost, bool? Confirm);
     internal sealed record MarriageCreateBody(string Account, string Name, string PartnerAccount, string PartnerName, bool? Confirm);
+    internal sealed record MarriageReplaceBody(string Account, string Name, int CharacterId, long Revision,
+        string MarriageId, long MarriageRevision, string PartnerAccount, string PartnerName, int PartnerId,
+        long PartnerRevision, bool? Confirm);
     internal sealed record CharacterProgressBody(string Account, string Name, string Operation, int CharacterId, long Revision,
         long? PvpRevision, int Level, int? Rating, int? PowerTitle, bool? Confirm);
 
@@ -20,6 +23,9 @@ internal static partial class GmWebServer
     static void MapCharacterOperations(WebApplication app, IGmWebData data)
     {
         MapAppearance(app, data);
+        app.MapGet("/api/characters/{account}/{name}/management-benefits", (string account, string name) =>
+            !Token.IsMatch(account) || !Token.IsMatch(name) ? Bad("账号或角色名无效") :
+                Reply(data.Command($"account {account} benefit-status {name}")));
         app.MapGet("/api/characters/{account}/{name}/management-social", (string account, string name) =>
         {
             if (!Token.IsMatch(account) || !Token.IsMatch(name)) return Bad("账号或角色名无效");
@@ -129,6 +135,17 @@ internal static partial class GmWebServer
                 return Bad("请选择合法的对方账号和角色，不能与自己结婚");
             return Run(http, data, "direct-marriage", body.Account, body.Name,
                 $"account {body.Account} direct-marriage {body.Name} {body.PartnerAccount} {body.PartnerName}", null);
+        });
+        app.MapPost("/api/marriage/replace", (HttpContext http, MarriageReplaceBody body) =>
+        {
+            if (Invalid(body.Account, body.Name, body.Confirm) is { } bad) return bad;
+            if (!Token.IsMatch(body.PartnerAccount ?? "") || !Token.IsMatch(body.PartnerName ?? "") ||
+                body.CharacterId is < 1 or > ushort.MaxValue || body.PartnerId is < 1 or > ushort.MaxValue ||
+                body.CharacterId == body.PartnerId || body.Revision < 0 || body.PartnerRevision < 0 ||
+                body.MarriageRevision <= 0 || !Guid.TryParseExact(body.MarriageId, "N", out var marriage) || marriage == Guid.Empty)
+                return Bad("角色或婚姻身份及版本不完整，请重新读取双方状态");
+            return Run(http, data, "marriage-replace", body.Account, body.Name,
+                FormattableString.Invariant($"account {body.Account} marriage-replace {body.Name} {body.PartnerAccount} {body.PartnerName} {body.CharacterId} {body.Revision} {body.MarriageId} {body.MarriageRevision} {body.PartnerId} {body.PartnerRevision}"), null);
         });
     }
 }

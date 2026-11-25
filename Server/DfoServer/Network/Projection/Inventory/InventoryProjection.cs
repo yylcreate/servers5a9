@@ -178,7 +178,8 @@ internal sealed partial class InventoryProjection(CharacterStatComputer stats, T
         // 预设没有移动ACK，随后固定发送完整Player安装穿戴核心、孔位与染色。
         // 正槽再先清再填会逐件卸装，Player紧接着又安装整套；只保留真正卸空的清槽。
         bool presetPlayerEquipment = refreshEquipment && plan.Reason == "avatar_preset_select";
-        var slots = changedSlots.Where(slot => (preserveSkillSwitch || acknowledgedSlots?.Contains(slot) != true) &&
+        var slots = changedSlots.Where(slot => (preserveSkillSwitch && slot.List == InventoryListType.Equipment ||
+                acknowledgedSlots?.Contains(slot) != true) &&
             !(presetPlayerEquipment && slot is { List: InventoryListType.Equipment, Index: >= 0 and <= 11 } &&
                 receipt.Index.Find(slot) is not null) &&
             slot != new InventorySlot(InventoryListType.Equipment, 30) && !(inPlaceCreature && slot == creatureSlot)).ToArray();
@@ -192,7 +193,7 @@ internal sealed partial class InventoryProjection(CharacterStatComputer stats, T
              receipt.Index.Find(slot)?.Core.Kind == ItemKind.Equipment));
         bool creatureDetailsChanged = silentMoveList != InventoryListType.Pet &&
             changedSlots.Any(slot => !(inPlaceCreature && slot == creatureSlot) && receipt.Index.Find(slot)?.Creature is not null);
-        bool reloadCreature = plan.Reason is "hatch_creature_egg" or "creature_change" or "creature_group_convert";
+        bool reloadCreature = plan.Reason is "hatch_creature_egg" or "creature_change" or "creature_group_convert" or InventoryItemChangeService.Reason;
         if (creatureDetailsChanged && !reloadCreature)
             await context.Notify(NotiPacketType.CREATURE_ITEM_LIST, InventoryPackets.Creatures(current.Inventory), "creature_details_committed", CanSend);
         // 开盒确认后客户端会立即读取完整容器。仅发送增量会让结果窗读取到旧槽位，
@@ -276,16 +277,22 @@ internal sealed partial class InventoryProjection(CharacterStatComputer stats, T
             // CMD19已安装的穿戴对象不能再清空；统一按容器保护，不用部位白名单遗漏宠物等槽。
             // 同模板堆叠对象的NOTI14分支不重写卡片等级，等级变化必须重建对象后再载入完整核心。
             // 符文装卸只换静默通知，不额外销毁ACK已联动的孔位；模板替换仍保留原有清槽。
+            // 穿戴中同模板附魔的就地核心更新不会重新登记新增条件效果；仅重建本次同UID的附魔变化槽。
+            // 不重载未穿戴物品、不重建整套装扮，相同卡片的重复同步仍保留原实例及冷却。
             var reloadSlots = slots.Where(slot => slot.List == list && receipt.Index.Find(slot) is { } now &&
                 !(preserveSkillSwitch && slot.List == InventoryListType.Equipment) &&
                 (suppressNotice && !quietRuneTransfer ||
                     plan.BeforeIndex.Find(slot) is { } old && (old.Core.ItemId != now.Core.ItemId ||
-                        old.Core.IsStackable && old.Core.EnchantUpgrade != now.Core.EnchantUpgrade))).ToArray();
+                        old.Core.IsStackable && old.Core.EnchantUpgrade != now.Core.EnchantUpgrade ||
+                        plan.Reason == InventoryItemChangeService.Reason && !now.Core.IsStackable && old.Uid != now.Uid ||
+                        plan.Reason == "enchant_by_bead" && slot.List == InventoryListType.Equipment &&
+                        old.Uid > 0 && old.Uid == now.Uid && !now.Core.IsStackable &&
+                        old.Core.EnchantCardId != now.Core.EnchantCardId))).ToArray();
             var updateType = suppressNotice ?
                 NotiPacketType.UPDATE_ITEM_LIST_NOT_NOTICE : NotiPacketType.UPDATE_ITEM_LIST;
             if (reloadSlots.Length != 0)
                 await context.Notify(updateType, InventoryPackets.Delta(InventorySnapshot.Empty, list, reloadSlots), "inventory_clear_replaced", CanSend);
-            // 孵化和定向转换先清旧模板，再提交完整详情，最后让新宠物引用已到达的详情。
+            // 孵化和转换先清旧槽，再提交完整详情，最后让新宠物引用已到达的详情。
             if (reloadCreature && creatureDetailsChanged && list == InventoryListType.Pet)
                 await context.Notify(NotiPacketType.CREATURE_ITEM_LIST, InventoryPackets.Creatures(current.Inventory), "creature_details_committed", CanSend);
             await context.Notify(updateType, InventoryPackets.Delta(current.Inventory, list, slots, index: receipt.Index),
@@ -422,7 +429,7 @@ internal sealed partial class InventoryProjection(CharacterStatComputer stats, T
         }
         if (receipt.PreviousQuests is { } previous && !previous.SequenceEqual(current.ActiveMainQuests))
             await QuestProjection.ProgressAsync(context,previous,current,CanSend,"inventory_quest_conditions");
-        await SkillSwitchInventoryProjection.RefreshInventoryAsync(context, receipt, plan.Before);
+        await SkillSwitchInventoryProjection.RefreshInventoryAsync(context, receipt, plan);
 
         byte[] QuietList(GameConnectionContext connection, InventorySnapshot inventory, InventoryListType list) => list switch
         {
@@ -468,6 +475,14 @@ internal sealed partial class InventoryProjection(CharacterStatComputer stats, T
         IEnumerable<InventorySlot> slots, InventorySnapshot? before = null, Func<bool>? canSend = null,
         InventoryIndex? currentIndex = null, InventoryIndex? beforeIndex = null)
     {
+        foreach (var frame in LockFrames(inventory, slots, before, currentIndex, beforeIndex))
+            await context.Sender.Send(frame.Kind, frame.Opcode, frame.Body.ToArray(), frame.Action, canSend);
+    }
+
+    static IEnumerable<GameConnectionSender.BatchFrame> LockFrames(InventorySnapshot inventory,
+        IEnumerable<InventorySlot> slots, InventorySnapshot? before = null,
+        InventoryIndex? currentIndex = null, InventoryIndex? beforeIndex = null)
+    {
         currentIndex ??= new(inventory);
         beforeIndex ??= before is null ? null : new(before);
         var locked = new List<InventorySlot>();
@@ -484,14 +499,14 @@ internal sealed partial class InventoryProjection(CharacterStatComputer stats, T
                 bool visible = item.Core.SortLockFlag != 0 && slot.List != InventoryListType.Equipment;
                 var operation = visible ? InventoryLockOperation.SortLock : InventoryLockOperation.SortUnlock;
                 var opcode = visible ? CmdPacketType.REQUEST_ITEM_SORT_LOCK : CmdPacketType.REQUEST_ITEM_SORT_UNLOCK;
-                await context.Reply(opcode, InventoryLockPackets.Ack(slot, operation, new(true, 0)), "restore_sort_lock", canSend);
+                yield return new(1, (ushort)opcode, InventoryLockPackets.Ack(slot, operation, new(true, 0)), "restore_sort_lock");
             }
             if (item.Core.EquipmentLockId != 0)
                 locked.Add(slot);
             else if (old is not null && old.Core.EquipmentLockId != 0)
-                await context.Notify(NotiPacketType.ITEM_UNLOCK, InventoryLockPackets.Unlocked(slot), "clear_previous_equipment_lock", canSend);
+                yield return new(0, (ushort)NotiPacketType.ITEM_UNLOCK, InventoryLockPackets.Unlocked(slot), "clear_previous_equipment_lock");
         }
         if (locked.Count != 0)
-            await context.Notify(NotiPacketType.ITEM_LOCK_LIST, InventoryLockPackets.Locked(locked), "restore_equipment_locks", canSend);
+            yield return new(0, (ushort)NotiPacketType.ITEM_LOCK_LIST, InventoryLockPackets.Locked(locked), "restore_equipment_locks");
     }
 }

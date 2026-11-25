@@ -1,3 +1,4 @@
+using DfoServer.Game.Raids;
 using DfoServer.GameWorld.Dungeons;
 using DfoServer.GameWorld.Raids;
 using static DfoServer.Testing.TestCheck;
@@ -588,6 +589,17 @@ internal static partial class LukeRaidRunTcpTests
         {
             That(packet.Body.Length is >= 6 and <= 260 && packet.Body[0] == 0 &&
                 U32(packet.Body, 1) == packet.Body.Length - 5, "588资格提示严格按原生有界CP936字节正文编码");
+            return;
+        }
+        if (packet is { Kind: 0, Opcode: 626 })
+        {
+            var body = packet.Body;
+            That(body.Length >= 16 && U32(body) == (uint)RaidKind.Luke, "626卢克通关公告包含明确团本类型");
+            uint teamLength = U32(body, 4);
+            That(teamLength is > 0 and < 256 && teamLength <= body.Length - 15, "626团名长度保留两段字符串及包尾");
+            uint leaderLength = U32(body, 8 + (int)teamLength);
+            That(leaderLength is > 0 and < 256 && body.Length == 14 + teamLength + leaderLength &&
+                body[^2] == 0 && body[^1] == 0, "626精确消费团长名及普通团公告包尾");
             return;
         }
         if (packet is { Kind: 0, Opcode: 31 })

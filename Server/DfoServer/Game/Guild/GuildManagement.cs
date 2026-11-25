@@ -49,6 +49,7 @@ internal sealed record GuildManagementCommit(ushort Error, uint GuildId = 0, lon
 internal interface IGuildManagementStore
 {
     GuildManagementState? ReadGuildManagement(AccountOwners.Lease owner, ushort characterId);
+    uint ReadGuildAttendanceCount(uint guildId, long now) => 0;
     GuildManagementTarget? FindGuildManagementTarget(string name);
     GuildManagementCommit ChangeGuildManagement(GuildManagementIdentity actor, GuildManagementChange change, long now);
     GuildManagementCommit JoinGuildInvitation(GuildManagementIdentity inviter, GuildManagementIdentity target,
@@ -63,7 +64,8 @@ internal sealed record GuildManagementNotice(GuildManagementNoticeKind Kind, uin
 }
 
 internal sealed class GuildManagementService(IGuildManagementStore store, OnlineSessionDirectory online,
-    GuildInvitations invitations, GuildPermitRegistry permits, int memberLimit = 300, TimeProvider? clock = null)
+    GuildInvitations invitations, GuildPermitRegistry permits, int memberLimit = 300, TimeProvider? clock = null,
+    GuildRankingService? ranking = null)
 {
     readonly TimeProvider time = clock ?? TimeProvider.System;
     public IGuildManagementStore Store => store;
@@ -90,7 +92,9 @@ internal sealed class GuildManagementService(IGuildManagementStore store, Online
         if (store.ReadGuildManagement(peer.Owner, peer.CharacterId) is not null) return 39;
         int limit = Capacity(actor);
         if (state.Members.Length >= limit) return 38;
-        var invite = new GuildInvitation(actor, peer, state, NowMillis + 15_000, limit);
+        uint attendance = store.ReadGuildAttendanceCount(state.Guild.Id, Now);
+        uint officialRank = ranking?.OfficialRank(state.Guild.Id) ?? 0;
+        var invite = new GuildInvitation(actor, peer, state, NowMillis + 15_000, limit, attendance, officialRank);
         lock (invitations.SyncRoot)
         {
             if (permits.HasParticipant(actor.CharacterId, Now) || permits.HasParticipant(peer.CharacterId, Now)) return 103;

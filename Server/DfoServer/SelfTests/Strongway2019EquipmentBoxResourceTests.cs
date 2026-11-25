@@ -76,7 +76,7 @@ internal static class Strongway2019EquipmentBoxResourceTests
         }
 
         // 单一临时数据库，16个既有Session分别连续开一分类，避免每条选择路径冷建schema。
-        using var f = new Strongway2019MatchingTests.Fixture(towns);
+        using var f = new Strongway2019MatchingTests.Fixture(towns, rewardItems: resources.Items);
         var actors = Enumerable.Range(0, 4).SelectMany(_ => f.Team()).ToArray();
         var booster = new InventoryBoosterService(resources.Items, resources.Boosters, resources.GoldLimits,
             resources.EpicPieces, contracts: resources.Contracts, avatars: resources.AvatarPackages, clock: f.Clock);

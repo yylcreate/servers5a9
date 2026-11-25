@@ -15,6 +15,11 @@ internal static partial class SessionPlanningTests
     static void TagEvildomClearTransaction()
     {
         using var fixture = new Fixture();
+        static ItemTemplate Template(int id) => new(id, ItemKind.Material, 0, 1, 0, 1000, 0, 3, 1, "[account]", ushort.MaxValue, 0, "fixture", "[material] 0");
+        // 通关奖励按v214直接入包；仓储须显式装配同一物品目录，核心自测预置两种冻结附件模板。
+        var rewardItems = new ItemCatalog(null!, new Dictionary<int, string>(), new Dictionary<int, string>(), 0);
+        rewardItems.PrefillTemplates(new[] { 10309367, 10309368 }.ToDictionary(id => id, Template));
+        var repository = new CharacterRepository(fixture.Database, rewardItems: rewardItems);
         var first = fixture.Repository.Create(fixture.Owner, new("ClearPrimary", fixture.Towns.Room, fixture.Towns.InitialReturn)
             { Level = 95, InitialLearning = fixture.Read().Learning, DungeonState = new(256, 0, 0, 0, 0) });
         var second = fixture.Repository.Create(fixture.Owner, new("ClearStandby", fixture.Towns.Room, fixture.Towns.InitialReturn)
@@ -58,7 +63,6 @@ internal static partial class SessionPlanningTests
                 live.Run.ConfirmCommittedDeath(pending).Outcome == DungeonRunOutcome.Rejected,
                 "仅可信终点产生TAG候选，普通死亡确认不得提前宣布通关");
             var selection = new TagEvildomRewardSelection(9608, 490012775, [new(10309367, 81), new(10309368, 81)], new string('a', 64));
-            ItemTemplate Template(int id) => new(id, ItemKind.Material, 0, 1, 0, 1000, 0, 3, 1, "[account]", ushort.MaxValue, 0, "fixture", "[material] 0");
             var attachments = TagEvildomRewardPolicy.Materialize(selection, Template, clearAt);
             return new(live.Run, pending, selection, attachments, clearAt.ToUnixTimeSeconds(), 3_612_345);
         }
@@ -76,44 +80,47 @@ internal static partial class SessionPlanningTests
             fixture.Scalar("SELECT count(*) FROM account_tag_evildom_clearances") is 0L,
             "连续失败/断线重入只留当前admitted，不消费通关额度");
         var old = Terminal(abandoned);
-        Reject<InvalidOperationException>(() => fixture.Repository.CommitTagEvildomClear(fixture.Owner, old),
+        Reject<InvalidOperationException>(() => repository.CommitTagEvildomClear(fixture.Owner, old),
             "被新attempt取代的旧终点不能补领奖");
         var stale = Terminal(live);
         var advanced = fixture.Repository.LoadCharacter(fixture.Owner, first.Slot);
         fixture.Repository.ReserveDungeonAttempt(fixture.Owner, advanced, advanced.DungeonState!.NextObjectKey + 100);
         string newerAttempt = fixture.Snapshot();
-        Reject<InvalidOperationException>(() => fixture.Repository.CommitTagEvildomClear(fixture.Owner, stale),
+        Reject<InvalidOperationException>(() => repository.CommitTagEvildomClear(fixture.Owner, stale),
             "旧admitted仍在时也必须复核真正LastAttempt，不能仅依赖新TAG入场剪裁");
         That(fixture.Snapshot() == newerAttempt, "过期attempt不创建邮件或改变已有准入行");
         live = Enter();
         live.Run.ReportTagEvildomDeath(live.Run.Snapshot.Identity, 0, admittedAt * 1000);
         var plan = Terminal(live);
-        Reject<InvalidDataException>(() => fixture.Repository.CommitTagEvildomClear(fixture.Owner,
+        Reject<InvalidDataException>(() => repository.CommitTagEvildomClear(fixture.Owner,
             plan with { Reward = plan.Reward with { ResourceKey = new string('b', 64) } }), "其它资源表的奖励不能套用旧固定准入");
         That(live.Run.TagEvildomLife!.ActiveOrdinal == 1 && live.Run.CurrentTagEvildomRevival() is null &&
             live.Run.SwitchTagEvildom(live.Run.Snapshot.Identity, 0) is null &&
             live.Run.Return(live.Run.Snapshot.Identity, Guid.NewGuid()).Outcome == DungeonRunOutcome.Rejected,
             "终点准备期间停止切角/复活/退出，奖励仍固定给登录队首而非active1");
         using (var foreign = fixture.Owners.Acquire("foreign-tag", () => { }))
-            Reject<InvalidOperationException>(() => fixture.Repository.CommitTagEvildomClear(foreign, plan), "别的账号不能重用真实终点");
+            Reject<InvalidOperationException>(() => repository.CommitTagEvildomClear(foreign, plan), "别的账号不能重用真实终点");
         string before = fixture.Snapshot();
         fixture.Sql("CREATE TRIGGER reject_tag_reward BEFORE UPDATE ON account_tag_evildom_runs WHEN NEW.clearance_receipt IS NOT NULL BEGIN SELECT RAISE(ABORT,'fixture'); END;");
-        Reject<SqliteException>(() => fixture.Repository.CommitTagEvildomClear(fixture.Owner, plan), "邮件已规划后末段失败整笔回滚");
+        Reject<SqliteException>(() => repository.CommitTagEvildomClear(fixture.Owner, plan), "邮件已规划后末段失败整笔回滚");
         fixture.Sql("DROP TRIGGER reject_tag_reward");
         That(fixture.Snapshot() == before && live.Run.IsPendingDeath(plan.Death), "失败保留同一终点和冻结附件，不占次数、不留信或物品");
         fixture.Sql("UPDATE account_tag_evildom_configuration SET revision=revision+1");
-        var committed = fixture.Repository.CommitTagEvildomClear(fixture.Owner, plan);
-        That(!committed.Duplicate && committed.MailId > 0 && fixture.Scalar("SELECT count(*) FROM account_tag_evildom_clearances") is 1L &&
-            fixture.Scalar("SELECT recipient_id FROM mailbox_messages WHERE delivery_key LIKE 'tag-evildom:%'") is long recipient && recipient == first.Id &&
+        var committed = repository.CommitTagEvildomClear(fixture.Owner, plan);
+        That(!committed.Duplicate && committed.MailId == 0 && committed.Delivery is { MailIds.IsEmpty: true } delivery &&
+            delivery.Character.Id == first.Id &&
+            delivery.Character.Inventory.Items.Count(item => item.Core.ItemId is 10309367 or 10309368 && item.Core.Count == 81) == 2 &&
+            fixture.Scalar("SELECT count(*) FROM account_tag_evildom_clearances") is 1L &&
+            fixture.Scalar("SELECT count(*) FROM mailbox_messages WHERE delivery_key LIKE 'tag-evildom:%'") is 0L &&
             fixture.Repository.ReadTagEvildomState(fixture.Owner, plan.Period).ProtectedMembers.SetEquals([first.Id,second.Id]),
-            "无关配置revision不改固定队伍；单份邮件给队首，两个成员同事务保护");
+            "无关配置revision不改固定队伍；背包有空位时奖励直接入队首背包不另发邮件，两个成员同事务保护");
         That(fixture.Scalar("SELECT elapsed_ms FROM account_tag_evildom_runs") is 3_612_345L,
             "一小时以上真实通关仍发一份奖励，持久化完整实际耗时");
         var display = TagEvildomRunPackets.ClearPresentation(new([], plan.ElapsedMilliseconds));
         That(display.Length == 92 && display[84] == 0x80 && display[85] == 0xEE && display[86] == 0x36 && display[87] == 0,
             "仅1679按消费者一小时上限显示，不能把显示限制变成丢奖励条件");
         string after = fixture.Snapshot();
-        var replay = new CharacterRepository(fixture.Database).CommitTagEvildomClear(fixture.Owner, plan);
+        var replay = new CharacterRepository(fixture.Database, rewardItems: rewardItems).CommitTagEvildomClear(fixture.Owner, plan);
         That(replay.Duplicate && replay.MailId == committed.MailId && fixture.Snapshot() == after &&
             live.Run.ConfirmCommittedTagEvildomClear(replay).Outcome == DungeonRunOutcome.Accepted && live.Run.ClearFact is null,
             "模拟commit后回执丢失及库重开，先回读原mail再确认Run，不产生普通clear");
@@ -132,20 +139,20 @@ internal static partial class SessionPlanningTests
             var watch = System.Diagnostics.Stopwatch.StartNew();
             try
             {
-                That(fixture.Repository.CommitTagEvildomClear(fixture.Owner, plan).Duplicate && watch.Elapsed < TimeSpan.FromSeconds(1),
+                That(repository.CommitTagEvildomClear(fixture.Owner, plan).Duplicate && watch.Elapsed < TimeSpan.FromSeconds(1),
                     "已完成回执只读恢复，不排队等待其它账号writer");
             }
             finally { release.Set(); holder.GetAwaiter().GetResult(); }
         }
-        Reject<InvalidDataException>(() => fixture.Repository.CommitTagEvildomClear(fixture.Owner, plan with { Created = plan.Created + 1 }),
+        Reject<InvalidDataException>(() => repository.CommitTagEvildomClear(fixture.Owner, plan with { Created = plan.Created + 1 }),
             "跨日周重试不能移动冻结归属");
         That(fixture.Repository.ReadTagEvildomState(fixture.Owner, TagEvildomPeriod.At(clearAt.AddSeconds(1))).UsedThisWeek == 0,
             "首个可信终点位于周日界前，次周读取不被回执重试占用");
-        Reject<InvalidDataException>(() => fixture.Repository.CommitTagEvildomClear(fixture.Owner,
+        Reject<InvalidDataException>(() => repository.CommitTagEvildomClear(fixture.Owner,
             plan with { Reward = plan.Reward with { DefinitionId = 490012776 } }), "不能用同run换抽奖定义");
         fixture.Repository.Delete(fixture.Owner, fixture.Repository.LoadDeletionTarget(fixture.Owner, first.Slot));
         string deleted = fixture.Snapshot();
-        That(fixture.Repository.CommitTagEvildomClear(fixture.Owner, plan).Duplicate && fixture.Snapshot() == deleted &&
+        That(repository.CommitTagEvildomClear(fixture.Owner, plan).Duplicate && fixture.Snapshot() == deleted &&
             fixture.Scalar("SELECT count(*) FROM account_tag_evildom_clearances") is 1L &&
             fixture.Scalar("SELECT count(*) FROM mailbox_messages WHERE delivery_key LIKE 'tag-evildom:%'") is 0L &&
             fixture.Repository.ReadTagEvildomState(fixture.Owner, plan.Period).UsedThisWeek == 1,

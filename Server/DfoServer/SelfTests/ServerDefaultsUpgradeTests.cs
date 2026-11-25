@@ -59,7 +59,7 @@ internal static class ServerDefaultsUpgradeTests
             "升级前原配置保留在本安装数据目录内");
         var off = current.Override(64, false);
         var schedule = current.Schedule(312, now.AddDays(2), now.AddDays(3));
-        current.Override(10005, false);
+        Reject<InvalidDataException>(() => current.Override(10005, true), "已退役活动不可手工开启");
         raids.Replace("{}");
         var selected = new SupportCompanionConfiguration(3, "graduate", "huge", "entry");
         new SupportCompanionStore(directory).Write(selected);
@@ -420,7 +420,7 @@ internal static class ServerDefaultsUpgradeTests
 
     static void VerifyLogs(string directory)
     {
-        That(!ServerOptions.Load().FileLogsEnabled, "普通服务端文件日志默认关闭");
+        That(ServerOptions.Load().FileLogsEnabled, "普通服务端文件日志默认开启");
         That(ServerOptions.Load(DfoServer.Application.ServerCommand.Parse(["--file-logs", "On"]).Options).FileLogsEnabled &&
             !ServerOptions.Load(DfoServer.Application.ServerCommand.Parse(["--file-logs", "Off"]).Options).FileLogsEnabled,
             "文件日志显式开关严格装载");

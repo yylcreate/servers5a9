@@ -21,9 +21,11 @@ internal static partial class FormalDungeonTcpTests
         // 服务端定时器按 1/10 缩短，墙钟读数保持真实；原先实际等待死亡期限约 17.5 秒。
         var timers = new ScaledTimers(ReviveTimeScale);
         await using var fixture = new TcpTestFixture(source, Path.Combine(root, "dungeon-revive"), gm: true, resources: resources, clock: timers);
+        Directory.CreateDirectory(fixture.Options.DataDirectory);
+        File.WriteAllText(Path.Combine(fixture.Options.DataDirectory, "pc-room.json"), "{\"enabled\":false}");
         await fixture.StartAsync();
         That(DevelopmentGmClient.TryExecute(fixture.Options.GmPort, "pc-room", out string pcRoomReply) &&
-            pcRoomReply == "OK {\"premiumPcRoom\":false}", "缺省数据目录无 pc-room.json 时全局网吧身份默认关闭");
+            pcRoomReply == "OK {\"premiumPcRoom\":false}", "显式关闭 pc-room.json 后全局网吧身份为关闭");
         using var peer = Open(fixture);
         peer.Create("DeathShopTcp");
         using (var owner = new AccountOwners().Acquire(fixture.Options.DevelopmentAccount, () => { }))
@@ -99,9 +101,11 @@ internal static partial class FormalDungeonTcpTests
         await using (var fixture = new TcpTestFixture(source, Path.Combine(root, "dungeon-revive-weakness"),
             gm: true, resources: resources, clock: new ScaledTimers(ReviveTimeScale)))
         {
+            Directory.CreateDirectory(fixture.Options.DataDirectory);
+            File.WriteAllText(Path.Combine(fixture.Options.DataDirectory, "pc-room.json"), "{\"enabled\":false}");
             await fixture.StartAsync();
             That(DevelopmentGmClient.TryExecute(fixture.Options.GmPort, "pc-room", out string defaultMode) &&
-                defaultMode == "OK {\"premiumPcRoom\":false}", "新数据目录无 pc-room.json 时全局网吧身份默认关闭");
+                defaultMode == "OK {\"premiumPcRoom\":false}", "显式关闭 pc-room.json 后全局网吧身份为关闭");
 
             var activeRole = CreateLevel20Character(fixture, resources, fixture.Options.DevelopmentAccount, "WeakActive20", []);
             using (var peer = Open(fixture))
@@ -195,15 +199,14 @@ internal static partial class FormalDungeonTcpTests
             }
         }
 
-        // 显式写入 pc-room.json {"enabled":true} 才默认开启免虚弱；离线GM关闭后恢复普通死亡/退图虚弱。
+        // 夹具默认写 pc-room.json {"enabled":false}；这里删除该文件，验证缺省即开启的默认网吧身份与免虚弱，GM关闭后落盘并跨重启保留。
         await using (var pcRoomFixture = new TcpTestFixture(source, Path.Combine(root, "dungeon-revive-pcroom-true"),
             gm: true, resources: resources, clock: new ScaledTimers(ReviveTimeScale)))
         {
-            Directory.CreateDirectory(pcRoomFixture.Options.DataDirectory);
-            File.WriteAllText(Path.Combine(pcRoomFixture.Options.DataDirectory, "pc-room.json"), "{\"enabled\":true}");
+            File.Delete(Path.Combine(pcRoomFixture.Options.DataDirectory, "pc-room.json"));
             await pcRoomFixture.StartAsync();
             That(DevelopmentGmClient.TryExecute(pcRoomFixture.Options.GmPort, "pc-room", out string enabledMode) &&
-                enabledMode == "OK {\"premiumPcRoom\":true}", "显式 pc-room.json enabled=true 时启动即开启全局网吧身份");
+                enabledMode == "OK {\"premiumPcRoom\":true}", "缺省 pc-room.json 时启动即默认开启全局网吧身份");
             var role = CreateLevel20Character(pcRoomFixture, resources, pcRoomFixture.Options.DevelopmentAccount, "PcRoomLv20", []);
             byte[] key;
             using (var peer = Open(pcRoomFixture))
@@ -224,6 +227,10 @@ internal static partial class FormalDungeonTcpTests
                     offMode == "OK {\"premiumPcRoom\":false}", "在线GM关闭全局网吧身份成功");
                 peer.CheckPcRoomRefresh(enabled: false, blackDiamond: false);
             }
+            await pcRoomFixture.StopAsync();
+            await pcRoomFixture.StartAsync("restart");
+            That(DevelopmentGmClient.TryExecute(pcRoomFixture.Options.GmPort, "pc-room", out string restartedMode) &&
+                restartedMode == "OK {\"premiumPcRoom\":false}", "GM关闭已落盘 pc-room.json，重启沿上次关闭选择不回到默认开启");
             using (var peer = Open(pcRoomFixture))
             {
                 peer.Select(role.Slot, prepared: true, resumeTown: true, room: false, premiumPcRoom: false);

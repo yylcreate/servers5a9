@@ -60,7 +60,8 @@ internal static class DungeonDropGenerationPlanTests
             "全部抽样到期可冻结空集合，不制造替代物或抛出连接异常");
         var relative = new DungeonItemDropPool(new DungeonWeightedDropItem[] { new(expired with { Expiration = new(deadline.ToUnixTimeSeconds(), Days: 1) }, 1) });
         var relativePlan = new DungeonDropGenerationPlan("相对期限优先", [new(10000, relative, 1, 1)]);
-        That(relativePlan.Generate(_ => 0, deadline).Single().Item!.ExpireTime == deadline.ToUnixTimeSeconds() + 86400,
+        That(relativePlan.Generate(_ => 0, deadline).Single().Item!.ExpireTime ==
+            new DateTimeOffset(2027, 1, 17, 6, 0, 0, TimeSpan.FromHours(8)).ToUnixTimeSeconds(),
             "绝对日期已过但相对期限有效时不误删奖励");
         Reject<InvalidDataException>(() => DungeonDropCreation.Create(expired, 1, _ => 0, deadline),
             "底层创建仍拒绝过期资产，不借掉落容错延长其它入口期限");

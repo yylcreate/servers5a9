@@ -27,7 +27,7 @@ internal sealed partial class CharacterRepository
     {
         using var query = db.CreateCommand();
         query.Transaction = tx;
-        query.CommandText = "SELECT EXISTS(SELECT 1 FROM account_adventures WHERE name=$name COLLATE NOCASE AND account<>$account)";
+        query.CommandText = "SELECT EXISTS(SELECT 1 FROM account_adventures WHERE name_initialized=1 AND name=$name COLLATE NOCASE AND account<>$account)";
         query.Parameters.AddWithValue("$name", name);
         query.Parameters.AddWithValue("$account", account);
         return (long)query.ExecuteScalar()! != 0;

@@ -53,6 +53,8 @@ internal static class GuildAppearanceTests
         That(BinaryPrimitives.ReadUInt32LittleEndian(information.AsSpan(information.Length - 29)) == 4 &&
             BinaryPrimitives.ReadUInt32LittleEndian(information.AsSpan(information.Length - 25)) == 10,
             "NOTI70现代模型尾部携真实tier与level，图案解锁不再全部因零等级锁定");
+        AssertGuildAura(TownPackets.GuildAura(77, new(7, 3, 2), tier: 3), 77, 3, 2, 3);
+        AssertGuildAura(TownPackets.GuildAura(77, null), 77, uint.MaxValue, uint.MaxValue, 0);
         RunRepository(catalog);
         Console.WriteLine($"PASS {Count - before} 公会会标、装饰权限与原子费用断言");
     }
@@ -150,5 +152,23 @@ internal static class GuildAppearanceTests
         That(BinaryPrimitives.ReadUInt16LittleEndian(body.AsSpan(mark + 4)) == 0 &&
             BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(mark + 6)) == 0,
             "会标不侵占后续独立公会字段");
+    }
+
+    internal static void AssertGuildAura(byte[] body, ushort expectedCharacterId, uint expectedMark, uint expectedFrame,
+        byte expectedTier = 0)
+    {
+        That(body.Length == 33 && body[0] == 6 &&
+            BinaryPrimitives.ReadUInt16LittleEndian(body.AsSpan(1)) == 1 &&
+            body[3] == 0 && body[4] == 0 &&
+            BinaryPrimitives.ReadUInt16LittleEndian(body.AsSpan(5)) == expectedCharacterId &&
+            BinaryPrimitives.ReadInt32LittleEndian(body.AsSpan(7)) == 1 &&
+            BinaryPrimitives.ReadInt32LittleEndian(body.AsSpan(11)) == 0 &&
+            BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(15)) == expectedMark &&
+            BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(19)) == expectedFrame &&
+            BinaryPrimitives.ReadInt32LittleEndian(body.AsSpan(23)) == -1 &&
+            body[27] == 0 &&
+            BinaryPrimitives.ReadInt32LittleEndian(body.AsSpan(28)) == 0 &&
+            body[32] == expectedTier,
+            "USERINFO subtype=6 精确写入 0x02679520 消费的 26 字节城镇光环结构及末字节公会阶级");
     }
 }

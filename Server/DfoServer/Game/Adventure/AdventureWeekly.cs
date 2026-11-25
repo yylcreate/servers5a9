@@ -23,8 +23,10 @@ internal static class AdventureWeekly
 }
 
 // 718名册与719次数共用的一行：等级/职业/成长供客户端解析职业名，Used按9个面板列保存本周已用次数，
-// -1表示该列没有服务端统计来源（客户端显示"-"）。
-internal sealed record AdventureWeeklyCharacter(uint Id, string Name, ushort Level, byte Job, byte Grow, ImmutableArray<int> Used)
+// DailyUsed按9个面板列保存当日已用次数，-1表示该列没有服务端统计来源（客户端显示"-"）。
+internal sealed record AdventureWeeklyCharacter(uint Id, string Name, ushort Level, byte Job, byte Grow,
+    ImmutableArray<int> Used, ImmutableArray<int> DailyUsed = default)
 {
     public int UsedAt(int slot) => slot >= 0 && slot < Used.Length ? Used[slot] : -1;
+    public int DailyUsedAt(int slot) => !DailyUsed.IsDefault && slot >= 0 && slot < DailyUsed.Length ? DailyUsed[slot] : 0;
 }

@@ -42,6 +42,7 @@ internal sealed partial class GameSession
     internal bool CanUseStackableItem(Character character, int itemId, ItemCatalog? catalog = null,
         IReadOnlyList<string>? places = null, bool automatic = false)
     {
+        if (RetiredResourceItems.ForbidsBoxUse(itemId)) return false;
         var rules = StackableRules(itemId, places, catalog);
         return owner.Execute(() => ReferenceEquals(Selected, character) &&
             rules.Check(CurrentStackableUseContext(character), directUse: !automatic) == StackableUseRejection.None);

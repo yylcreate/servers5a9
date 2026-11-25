@@ -5,7 +5,7 @@ using System.Text;
 namespace DfoServer.Network.Parsers;
 
 internal sealed record HelperRequest(string Nonce, ushort CharacterId, bool HellRotation, byte Cargo = 0,
-    bool Safety = false, bool? DirectPickup = null, byte CapabilityVersion = 1, byte SafetyVersion = 1);
+    bool Safety = false, bool? DirectPickup = null, byte CapabilityVersion = 1, byte SafetyVersion = 1, bool? ForceTravel = null);
 
 internal static class HelperRequests
 {
@@ -20,7 +20,7 @@ internal static class HelperRequests
         return new(nonce, id, false, CapabilityVersion: version == "95_HELPER_CAPS/2" ? (byte)2 : (byte)1);
     }
 
-    static bool Identity(string nonce, string character, out ushort id)
+    internal static bool Identity(string nonce, string character, out ushort id)
     {
         id = 0;
         return nonce.Length == 32 && nonce.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f') &&
@@ -49,9 +49,12 @@ internal static class HelperRequests
         return operation switch
         {
             "hell" when argument is "0" or "1" => new(nonce, id, argument == "1"),
+            "force" when argument is "0" or "1" => new(nonce, id, false, ForceTravel: argument == "1"),
             "pickup" when argument is "0" or "1" => new(nonce, id, false, DirectPickup: argument == "1"),
             "safe" when argument is "1" or "2" => new(nonce, id, false, Safety: true),
             "safe" when argument == "3" => new(nonce, id, false, Safety: true, SafetyVersion: 2),
+            "safe" when argument == "4" => new(nonce, id, false, Safety: true, SafetyVersion: 3),
+            "safe" when argument == "5" => new(nonce, id, false, Safety: true, SafetyVersion: 4),
             "cargo" when argument is "1" or "2" => new(nonce, id, false, argument == "1" ? (byte)1 : (byte)2),
             _ => null
         };

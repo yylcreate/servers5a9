@@ -4,6 +4,16 @@ $root=(Resolve-Path -LiteralPath $Repository).Path
 $prefix=$root.TrimEnd([IO.Path]::DirectorySeparatorChar)+[IO.Path]::DirectorySeparatorChar
 $issues=[Collections.Generic.List[string]]::new()
 $excludedDirectories=@('.git','.vs','.venv','__pycache__','build','bin','obj','artifacts','dist','runtime','node_modules')
+$repoParent=Split-Path $root -Parent
+$siblingPrefixes=@()
+if((Split-Path $root -Leaf) -ieq 'servers5a9' -and $repoParent){
+    foreach($module in @('servers5a9-launcher','s5a9clientpatch','d95-external-helper','knowedage')){
+        $moduleDir=Join-Path $repoParent $module
+        if(Test-Path -LiteralPath $moduleDir -PathType Container){
+            $siblingPrefixes+=($moduleDir.TrimEnd([IO.Path]::DirectorySeparatorChar)+[IO.Path]::DirectorySeparatorChar)
+        }
+    }
+}
 $files=[Collections.Generic.List[string]]::new()
 # 本轮索引只保存实际遍历到的文件和含文件目录；不缓存文件内容或链接检查结果。
 $fileIndex=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -42,7 +52,20 @@ function Check-Link([string]$Source,[int]$Line,[string]$Link){
     if(-not $target){return}
     $path=[IO.Path]::GetFullPath((Join-Path (Split-Path (Join-Path $root $Source) -Parent) $target))
     if($path -ne $root -and -not $path.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)){
-        $issues.Add("${Source}:${Line}: document link leaves repository: $target");return
+        $matchedSibling=$siblingPrefixes|Where-Object{$path.StartsWith($_,[StringComparison]::OrdinalIgnoreCase)}|Select-Object -First 1
+        if(-not $matchedSibling){
+            $issues.Add("${Source}:${Line}: document link leaves repository: $target");return
+        }
+        if(-not(Test-Path -LiteralPath $path)){
+            $issues.Add("${Source}:${Line}: missing document link: $target");return
+        }
+        $siblingRelative=$path.Substring($matchedSibling.Length).Replace('\','/')
+        foreach($segment in ($siblingRelative -split '/')){
+            if($segment -in $excludedDirectories){
+                $issues.Add("${Source}:${Line}: document link targets an excluded/generated directory: $target");return
+            }
+        }
+        return
     }
     if(-not(Test-Path -LiteralPath $path)){
         $issues.Add("${Source}:${Line}: missing document link: $target");return

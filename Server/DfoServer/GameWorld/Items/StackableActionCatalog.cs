@@ -131,7 +131,7 @@ internal static partial class StackableActionCatalog
         ["[guess number item]"] = 158,
         ["[add dimension dungeon enter count]"] = 159,
         ["[dungeon reward reset]"] = 160,
-        ["[item change]"] = 161,
+        [ItemChangeDefinition.Label] = ItemChangeDefinition.Action,
         ["[use favor point]"] = 162,
         ["[snorkeling chance item]"] = 163,
         ["[snorkeling upgrade item]"] = 164,
