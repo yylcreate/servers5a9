@@ -28,7 +28,7 @@ internal static partial class GmWebServer
     internal sealed record QuickItem(int Id, string? Label, int Count, int Upgrade, int Refine);
     internal sealed record QuickItemsBody(QuickItem[]? Items, bool? Confirm);
     internal sealed record RenameBody(string Account, string Name, string NewName, bool? ReturnFirst, bool? Confirm);
-    internal sealed record DeleteCharacterBody(string Account, string Name, string ConfirmName, bool? ReturnFirst, bool? Confirm);
+    internal sealed record DeleteCharacterBody(string Account, string Name, string ConfirmName, bool? ReturnFirst, bool? Confirm, int? CharacterId = null);
     internal sealed record EventBody(int Id, string Op, string? Start, string? End, bool? Confirm);
     internal sealed record ExpBody(string Account, string Name, long Exp, bool? Confirm);
     internal sealed record TitleCompleteBody(string Account, string Name, string Spec, bool? Confirm, bool? ReturnFirst);
@@ -61,7 +61,7 @@ internal static partial class GmWebServer
         app.MapPost("/api/items/delete", async (HttpContext http, DeleteItemsBody b) =>
         {
             if (Invalid(b.Account, b.Name, b.Confirm) is { } bad) return bad;
-            if (b.Refs is not { Length: >= 1 and <= 20 } refs || refs.Any(r => !ItemRef.IsMatch(r))) return Bad("物品须为 1–20 个 容器:位置:UID");
+            if (b.Refs is not { Length: >= 1 and <= 20 } refs || refs.Any(r => r is null || !ItemRef.IsMatch(r))) return Bad("物品须为 1–20 个 容器:位置:UID");
             return await RunReturning(http, data, "item-delete", b.Account, b.Name, $"account {b.Account} item-delete {b.Name} {string.Join(',', refs)}", b.ReturnFirst == true);
         });
         app.MapPost("/api/items/clear", async (HttpContext http, ClearBody b) =>
@@ -127,7 +127,9 @@ internal static partial class GmWebServer
         {
             if (Invalid(b.Account, b.Name, b.Confirm) is { } bad) return bad;
             if (!string.Equals(b.ConfirmName, b.Name, StringComparison.Ordinal)) return Bad("确认角色名与目标不一致");
-            return await RunReturning(http, data, "character-delete", b.Account, b.Name, $"account {b.Account} char-delete {b.Name} {b.ConfirmName}", b.ReturnFirst == true, Snapshot(b.Account, b.Name));
+            if (b.CharacterId is <= 0 or > ushort.MaxValue) return Bad("角色身份无效");
+            var identity = b.CharacterId is int id ? $" {id}" : "";
+            return await RunReturning(http, data, "character-delete", b.Account, b.Name, $"account {b.Account} char-delete {b.Name} {b.ConfirmName}{identity}", b.ReturnFirst == true, Snapshot(b.Account, b.Name));
         });
 
         // 称号簿/成就：直接完成成就（发称号、奖励与邮件），仅选角界面可写；游戏中的角色经 returnFirst 先小退。
@@ -154,7 +156,7 @@ internal static partial class GmWebServer
         // 账号金库金币：账号共享；命令层在线安全（owner 内提交并同步在线快照），所以不需要小退。
         app.MapPost("/api/weekly-entry-reset", (HttpContext http, KickBody b) =>
         {
-            if (!Token.IsMatch(b.Account)) return Bad("账号无效");
+            if (string.IsNullOrEmpty(b.Account) || !Token.IsMatch(b.Account)) return Bad("账号无效");
             if (b.Confirm != true) return Bad("需要二次确认");
             return Run(http, data, "weekly-entry-reset", b.Account, "*", $"account {b.Account} weekly-entry-reset", null);
         });
@@ -172,7 +174,7 @@ internal static partial class GmWebServer
         });
         app.MapPost("/api/reward-limit-reset", (HttpContext http, KickBody b) =>
         {
-            if (!Token.IsMatch(b.Account)) return Bad("账号无效");
+            if (string.IsNullOrEmpty(b.Account) || !Token.IsMatch(b.Account)) return Bad("账号无效");
             if (b.Confirm != true) return Bad("需要二次确认");
             return Run(http, data, "reward-limit-reset", b.Account, "*", $"account {b.Account} reward-limit-reset", null);
         });
@@ -196,24 +198,27 @@ internal static partial class GmWebServer
         app.MapGet("/api/raid-windows", () => Results.Json(JsonSerializer.Deserialize<JsonElement>(data.ReadRaidWindows())));
         app.MapPost("/api/raid-windows", (HttpContext http, JsonElement body) =>
         {
-            if (!body.TryGetProperty("confirm", out var confirm) || confirm.ValueKind != JsonValueKind.True) return Bad("需要二次确认");
+            if (body.ValueKind != JsonValueKind.Object || !body.TryGetProperty("confirm", out var confirm) || confirm.ValueKind != JsonValueKind.True) return Bad("需要二次确认");
+            string stored;
             try
             {
                 string json = body.GetRawText();
                 using var document = JsonDocument.Parse(json);
+                using var empty = JsonDocument.Parse("[]");
+                var emptyArray = empty.RootElement.Clone();
                 var kept = new Dictionary<string, JsonElement>();
                 foreach (var raid in DfoServer.Game.Raids.RaidEntrySchedule.Names)
-                    kept[raid] = document.RootElement.TryGetProperty(raid, out var rows) ? rows.Clone() : JsonDocument.Parse("[]").RootElement.Clone();
-                string stored = JsonSerializer.Serialize(kept);
+                    kept[raid] = document.RootElement.TryGetProperty(raid, out var rows) ? rows.Clone() : emptyArray;
+                stored = JsonSerializer.Serialize(kept);
                 DfoServer.Game.Raids.RaidEntryStore.Parse(stored);
-                data.WriteRaidWindows(stored);
-                data.Audit.Append(new(DateTimeOffset.Now, Operator(http), "raid-windows", "-", "更新团本每周入场时段", true, "", "", "OK"));
-                var result = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(data.ReadRaidWindows())!;
-                result["ok"] = JsonSerializer.SerializeToElement(true);
-                return Results.Json(result);
             }
             catch (InvalidDataException ex) { return Bad(ex.Message); }
-            catch (Exception ex) when (ex is JsonException or KeyNotFoundException) { return Bad("时段表无效"); }
+            catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException) { return Bad("时段表无效"); }
+            data.WriteRaidWindows(stored);
+            data.Audit.Append(new(DateTimeOffset.Now, Operator(http), "raid-windows", "-", "更新团本每周入场时段", true, "", "", "OK"));
+            var result = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(data.ReadRaidWindows())!;
+            result["ok"] = JsonSerializer.SerializeToElement(true);
+            return Results.Json(result);
         });
         MapEvents(app, data);
 

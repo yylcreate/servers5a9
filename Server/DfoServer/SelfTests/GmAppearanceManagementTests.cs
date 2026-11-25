@@ -31,7 +31,8 @@ internal static class GmAppearanceManagementTests
             }
             GmAppearanceChange Change(string mode, int[]? weapons = null, int[]? avatars = null)
             {
-                var current = Current();return new("appearance-gm", current.Name, current.Id, current.Revision, mode, weapons ?? [], avatars ?? [], true);
+                var current = Current();
+                return new("appearance-gm", current.Name, current.Id, current.Revision, mode, weapons ?? [], avatars ?? [], true, new([], [], []));
             }
             int weapon = resources.Skins.Weapons.Keys.First(id => resources.Items.Get(id) is { Kind: ItemKind.Equipment, Jobs: var jobs } && (jobs & 1) != 0);
             var first = Change("job", [weapon]);var firstReceipt = JsonSerializer.SerializeToElement(management.Write(first));
@@ -40,6 +41,15 @@ internal static class GmAppearanceManagementTests
             Reject<InvalidOperationException>(() => management.Write(first), "外观旧角色版本不得覆盖新存档");
             Reject<InvalidOperationException>(() => management.Write(Change("extra") with { CharacterId = 65535 }), "同名角色仍需核对真实角色编号");
             Reject<InvalidDataException>(() => management.Write(Change("job", [int.MaxValue])), "本地伪造或过期外观编号由服务端模板拒绝");
+            Reject<ArgumentException>(() => management.Write(Change("extra") with { Cosmetics = null }), "缺少计划不得退回到全目录发放");
+            Reject<InvalidDataException>(() => management.Write(Change("extra") with { Cosmetics = new([1], [], []) }), "拒绝原生默认字体");
+            Reject<ArgumentException>(() => management.Write(Change("expand") with { Cosmetics = new([], [30000], []) }), "扩容不能携带外观编号");
+            int font = resources.Skins.DamageFonts.First(id => id > 1);
+            int cutscene = resources.Skins.Cutscenes.First(id => id != 30000);
+            management.Write(Change("extra") with { Cosmetics = new([font], [cutscene], []) });
+            That(Current().Inventory.Skins.DamageFonts.Select(row => row.SkinId).SequenceEqual([font]) &&
+                Current().Inventory.Skins.Cutscenes.Select(row => row.SkinId).SequenceEqual([cutscene]),
+                "只发放计划内字体与插画，保留已选外观");
             using (var online = owners.Acquire("appearance-gm", static () => { }))
                 Reject<InvalidOperationException>(() => management.Read("appearance-gm", "AppearHero"), "外观路径不能顶掉在线账号owner");
             using (var owner = owners.Acquire("appearance-gm", static () => { }))
@@ -52,7 +62,8 @@ internal static class GmAppearanceManagementTests
             }
             management.Write(Change("reset"));var reset = Current();
             That(reset.Inventory.Skins.Owned.Contains(weapon) && reset.Inventory.Skins.Selected == weapon, "清理重复外观始终保留当前已选武器");
-            management.Write(Change("partyFrames"));var frames = Current();
+            int frameId = reset.Inventory.Skins.SelectedPartyFrame;
+            management.Write(Change("partyFrames") with { Cosmetics = new([], [], [frameId]) });var frames = Current();
             That(frames.Inventory.Skins.PartyFrames.All(row => !resources.Skins.PartyFrames.Contains(row.SkinId) || row.ExpiresAt == 0) &&
                 frames.Inventory.Skins.SelectedPartyFrame == reset.Inventory.Skins.SelectedPartyFrame, "边框限时所有权升级永久并保持当前选择");
             management.Write(Change("emoticons"));management.Write(Change("expand"));
@@ -66,6 +77,19 @@ internal static class GmAppearanceManagementTests
                 granted.Inventory.Items.Single(item => item.Core.ItemId == avatar).Avatar is not null, "武器装扮使用真实模板详情和持久UID发放");
             management.Write(Change("avatar", avatars: [avatar]));
             That(Current().Inventory.Items.Count(item => item.Core.ItemId == avatar) == 1, "已经拥有的武器装扮不重复发放");
+            var priorStorage = Current();
+            using (var online = owners.Acquire("appearance-gm", static () => { }))
+                Reject<InvalidOperationException>(() => management.Write(new("appearance-gm", priorStorage.Name, priorStorage.Id,
+                    priorStorage.Revision, "clearStorage", [], [], true)), "清空幻化不能顶掉在线账号");
+            var clear = Change("clearStorage");
+            management.Write(clear);
+            var cleared = Current();
+            That(cleared.Inventory.Skins.Same(SkinStorageState.Empty) &&
+                cleared.Inventory.AccountSkins.Same(priorStorage.Inventory.AccountSkins) &&
+                cleared.Inventory.Items.Count(item => item.Core.ItemId == avatar) == 1 && cleared.Inventory.AvatarExpansion == 315,
+                "清空整个角色幻化仓后回读无所有权或已选外观，账号仓和实体装扮保持");
+            management.Write(Change("clearStorage"));
+            That(Current().Revision == cleared.Revision, "重复清空幻化无需写盘");
             using var db = new SqliteConnection("Data Source=" + path);db.Open();using var command = db.CreateCommand();
             command.CommandText = "CREATE TRIGGER reject_appearance BEFORE UPDATE OF revision ON characters BEGIN SELECT RAISE(ABORT,'injected appearance failure'); END";command.ExecuteNonQuery();
             var beforeFailure = Current();

@@ -6,4 +6,5 @@ namespace DfoServer.Game.Auth;
 public interface ILoginAuthenticator
 {
     AuthenticationResult VerifyOrCreateLogin(string accountId, string digest, IPAddress peer, string protocol, TimeSpan ttl);
+    bool StillValid(AuthenticatedIdentity identity) => true;
 }

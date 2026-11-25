@@ -283,7 +283,7 @@ internal static class TitleCloneTests
                 reconnect39.Selected!.CloneTitleItemId == NormalB,
                 "删除一个来源时另一合法实例仍可提供动画，不能按单个UID误清");
             var beforeDelete = reconnect39.Selected!;
-            using (var db = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + dbPath))
+            using (var db = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + dbPath + ";Pooling=False"))
             {
                 db.Open();
                 using var command = db.CreateCommand();
@@ -367,7 +367,7 @@ internal static class TitleCloneTests
         Reject<InvalidOperationException>(() => repo.CommitDungeonDiscard(owner, prepared),
             "规划后动画选择变化也须拒绝，不能用旧清理计划覆盖新选择");
         settings.SaveCloneTitle(owner, created.Id, checked((uint)sourceId));
-        using (var db = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + dbPath))
+        using (var db = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + dbPath + ";Pooling=False"))
         {
             db.Open();
             using var command = db.CreateCommand();

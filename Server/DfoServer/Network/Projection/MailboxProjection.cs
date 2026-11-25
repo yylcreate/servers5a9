@@ -38,8 +38,14 @@ internal sealed class MailboxProjection(MailboxService service, OnlineSessionDir
         if (page is { } current && await ListAsync(context, current.Page, current.Receipt, canSend: canSend) && canSend())
             context.Session.ConfirmMailboxRestore(pending);
     }
-    public void Alarm(GameConnectionContext context, MailboxReceipt receipt) => context.Sender.Post(0,
-        (ushort)NotiPacketType.MAILBOX_ALARM, MailboxPackets.Alarm(), "mailbox_arrived", () => context.Session.CanPublishMailboxAlarm(receipt));
+    public void Alarm(GameConnectionContext context, MailboxReceipt receipt)
+    {
+        // 拍卖169包含与99相同的到达信号；只发一次，避免再显示普通新邮件公告。
+        var notice = receipt.AuctionNotice;
+        context.Sender.Post(0, (ushort)(notice is null ? NotiPacketType.MAILBOX_ALARM : NotiPacketType.AUCTION_ALARM),
+            notice is null ? MailboxPackets.Alarm() : AuctionPackets.MailAlarm(notice),
+            notice is null ? "mailbox_arrived" : "auction_mail_arrived", () => context.Session.CanPublishMailboxAlarm(receipt));
+    }
     public void Arrived(MailboxResult result)
     {
         if (result.Accepted && result.Recipient is { } recipient)

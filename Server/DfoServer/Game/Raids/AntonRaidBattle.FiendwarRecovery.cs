@@ -55,4 +55,16 @@ internal sealed partial class AntonRaidBattle
 
     internal bool CanEnterFiendwarEncounter(RaidActor actor)
     { lock (gate) return actor.IsCurrent && members.ContainsKey(actor) && !FiendwarImprisonedLocked(actor.Character); }
+
+    // 驻留遇敌不创建移动预留，也不能抢占正在旅行、准备或战斗的场地。
+    internal bool CanEnterFiendwarResidentEncounter(RaidActor actor, int area)
+    {
+        lock (gate) return CanEnterFiendwarEncounter(actor) &&
+            current.FiendwarPositions.GetValueOrDefault(actor.Character, -1) == area &&
+            !fiendwarPending.ContainsKey(actor.Character) && !fiendwarAreaTravels.Contains(area) &&
+            !fiendwarMovements.ContainsKey(actor.Character) && !fiendwarMovements.Values.Any(move => move.Destination == area) &&
+            !fiendwarPending.Values.Any(pending => pending.Target.Area == area) &&
+            !fiendwarEncounters.Values.Any(encounter => encounter.Area == area) &&
+            !dungeonRuns.Values.Any(run => run.Active.Contains(actor));
+    }
 }

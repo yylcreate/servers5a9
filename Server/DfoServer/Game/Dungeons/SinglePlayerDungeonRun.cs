@@ -671,12 +671,12 @@ internal sealed partial class SinglePlayerDungeonRun
         return SettleIfCleared();
     }
 
-    public DungeonRunResult Move(DungeonRunIdentity expected, Guid actionId, DungeonPoint target)
+    public DungeonRunResult Move(DungeonRunIdentity expected, Guid actionId, DungeonPoint target, bool helperForced = false)
     {
         if (scriptedReturn is not null) return Result(DungeonRunOutcome.Rejected);
         if (Replay(expected, actionId, "move", target) is { } replay)
             return replay;
-        if (actionId == Guid.Empty || !CanMove(expected, target))
+        if (actionId == Guid.Empty || !CanMove(expected, target, helperForced))
             return Result(DungeonRunOutcome.Rejected);
         var next = rooms[target];
         acceptedActions.Add(actionId, new(expected, "move", target));
@@ -712,7 +712,7 @@ internal sealed partial class SinglePlayerDungeonRun
     }
 
     // 轮换入场先准备完整新实例；检查真实门时不能提前移动或改变旧房间身份。
-    internal bool CanMove(DungeonRunIdentity expected, DungeonPoint target) =>
+    internal bool CanMove(DungeonRunIdentity expected, DungeonPoint target, bool helperForced = false) =>
         scriptedReturn is null && !HasPendingDeath && Matches(expected) &&
         Phase == SinglePlayerDungeonPhase.Dungeon && CanAdvance() &&
         current.Elevator is not { Completed: false } &&
@@ -721,7 +721,18 @@ internal sealed partial class SinglePlayerDungeonRun
         (CanEvildomWarChallengeWarp(target) ||
             (entry.DungeonId != EvildomWarChallengeEntryPolicy.DungeonId ||
                 current.Plan.Room.Map.Position.Y == 0 && target.Y == 0) &&
-            (entry.LostLand is not null || current.Cleared) && CanMoveHopeOrOrdinary(target));
+            (entry.LostLand is not null || current.Cleared || helperForced && CanUseHelperForceTravel(target)) &&
+            CanMoveHopeOrOrdinary(target));
+
+    // 强制顺图只跳过真实相邻门的清怪要求。深渊前置房使用普通门，柱子房沿用波次与轮换规则。
+    bool CanUseHelperForceTravel(DungeonPoint target)
+    {
+        var source = current.Plan.Room.Map.Position;
+        return entry.IsOrdinary && entry.RaidEntry is null && entry.Strongway2019TimeLimitSeconds is null &&
+            entry.Maze.BossEntrance is null && entry.HellParty?.Room != source &&
+            Math.Abs(source.X - target.X) + Math.Abs(source.Y - target.Y) == 1 &&
+            connections.Contains((source, target));
+    }
 
     // 亡命杀镇普通迷宫的出口直接上报kind0有向目标；不能借此放行条件Boss替换或任务骑乘。
     private bool CanBorderTownWarp(DungeonPoint target) => entry.DungeonId == 291100268 && entry.IsOrdinary &&

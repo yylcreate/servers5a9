@@ -5,6 +5,7 @@ internal sealed record CharacterDeletion(ushort Id, ushort Slot, string Name, lo
 {
     public bool AdventureBusy { get; init; }
     public bool MarriageBusy { get; init; }
+    public bool GuildMasterBusy { get; init; }
 }
 
 internal sealed record CharacterDeletionReceipt(ushort RosterIndex, CharacterDeletion Deleted, CharacterRosterSnapshot Roster);

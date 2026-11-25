@@ -130,13 +130,33 @@ internal sealed class CollectBoxCatalog
         long? maximumExpiration = Date(block, "max expiration date");
         if (baseExpiration is { } baseline && maximumExpiration is { } maximum && baseline > maximum)
             throw new InvalidDataException("PVF宝珠收集箱基础期限晚于上限");
-        return new(checked((byte)index), position[0], position[1], baseExpiration, maximumExpiration, slots, extensions);
+        var entry = new CollectBoxEntry(checked((byte)index), position[0], position[1], baseExpiration, maximumExpiration, slots, extensions);
+        if (EpicCollectionCatalog.IsDisplayBox(entry))
+            ValidateDisplayLayout(block);
+        return entry;
+    }
+
+    static void ValidateDisplayLayout(string block)
+    {
+        // 原生构造器直接按下标读取四帧按钮和槽位尺寸。
+        (string Name, int Frames)[] required = [("ui btn image", 4), ("ui back image", 1), ("ui slot image", 1)];
+        foreach (var field in required)
+        {
+            string section = PvfScript.Section(block, field.Name).Trim();
+            var match = Regex.Match(section, @"^`[^`]+`((?:\s+\d+)+)$");
+            if (!match.Success || PvfScript.Integers(match.Groups[1].Value).Length != field.Frames)
+                throw new InvalidDataException("史诗收集箱缺少原生界面帧: " + field.Name);
+        }
+        int[] dimensions = PvfScript.Integers(PvfScript.Section(block, "ui slot image info"));
+        if (dimensions.Length < 4 || dimensions[0] <= 0 || dimensions[1] <= 0)
+            throw new InvalidDataException("史诗收集箱缺少原生槽位尺寸");
     }
 
     void ValidateTemplates(Func<int, ItemTemplate> item)
     {
-        foreach (int itemId in Entries.SelectMany(entry => entry.Slots).Where(slot => slot.ItemId > 0).Select(slot => slot.ItemId)
-                     .Concat(Entries.SelectMany(entry => entry.Extensions).Select(extension => extension.ItemId)).Distinct())
+        var legacy = Entries.Where(entry => !EpicCollectionCatalog.IsDisplayBox(entry)).ToArray();
+        foreach (int itemId in legacy.SelectMany(entry => entry.Slots).Where(slot => slot.ItemId > 0).Select(slot => slot.ItemId)
+                     .Concat(legacy.SelectMany(entry => entry.Extensions).Select(extension => extension.ItemId)).Distinct())
         {
             var template = item(itemId);
             if (template.Id != itemId || template.Kind is not (ItemKind.Consumable or ItemKind.Material or ItemKind.Quest or
@@ -144,7 +164,7 @@ internal sealed class CollectBoxCatalog
                 template.StackLimit <= 0 || template.IsPremiumService || template.AcquisitionContract is not null)
                 throw new InvalidDataException("PVF宝珠收集箱只允许普通堆叠模板: " + itemId);
         }
-        foreach (var extension in Entries.SelectMany(entry => entry.Extensions))
+        foreach (var extension in legacy.SelectMany(entry => entry.Extensions))
             if (extension.RequiredCount > item(extension.ItemId).StackLimit)
                 throw new InvalidDataException("PVF宝珠收集箱续期数量超过模板堆叠上限: " + extension.ItemId);
     }

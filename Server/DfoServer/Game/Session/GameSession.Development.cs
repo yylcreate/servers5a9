@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Inventory.Models;
@@ -39,15 +40,54 @@ internal sealed partial class GameSession
         var result = plan(current);
         if (!result.Accepted)
             throw new InvalidDataException(rejected);
-        // 账号钱包由同账号角色共享；会改钱包时，当前角色也须没有待确认结果，提交后替换其钱包快照。
+        // 账号钱包、账号金库/通用仓、史诗图鉴碎片、账号皮肤仓及账号限购由同账号角色共享；
+        // 会改任一共享资产时，当前角色也须没有待确认结果，提交后同步其内存快照。
         bool wallet = result.Plan is { } changed && !changed.Before.AccountWallet.Same(changed.After.AccountWallet);
-        if ((selected || wallet && Selected is not null) && HasPendingInventoryCommit)
+        bool cargo = result.Plan is { AccountCargoChanged: true };
+        bool epicPieces = result.Plan is { } p1 && !p1.Before.EpicPieces.Same(p1.After.EpicPieces);
+        bool accountSkins = result.Plan is { AccountSkinsChanged: true };
+        bool accountPurchases = result.Plan is { } p2 && !ShopPurchaseCount.Same(
+            p2.Before.ShopPurchases.Where(row => row.AccountWide).ToImmutableArray(),
+            p2.After.ShopPurchases.Where(row => row.AccountWide).ToImmutableArray());
+        bool shared = wallet || cargo || epicPieces || accountSkins || accountPurchases;
+        if ((selected || shared && Selected is not null) && HasPendingInventoryCommit)
             throw new InvalidOperationException("当前角色有待确认的业务结果，请先完成或重新选角");
         var updated = InventoryService.Commit(repository, owner, current, result);
         if (selected)
             Selected = updated;
-        else if (wallet && Selected is { } other)
-            Selected = other with { Inventory = other.Inventory with { AccountWallet = updated.Inventory.AccountWallet } };
+        else if (Selected is { } other)
+        {
+            bool epicCollectionChanged = !other.Inventory.EpicCollection.SetEquals(updated.Inventory.EpicCollection);
+            if (shared || epicCollectionChanged)
+            {
+                var nextInventory = other.Inventory with
+                {
+                    AccountWallet = wallet ? updated.Inventory.AccountWallet : other.Inventory.AccountWallet,
+                    AccountCargo = cargo ? updated.Inventory.AccountCargo : other.Inventory.AccountCargo,
+                    Items = cargo
+                        ? other.Inventory.Items
+                            .Where(item => item.Position.List is not (InventoryListType.AccountCargo or InventoryListType.AccountCommon))
+                            .Concat(updated.Inventory.Items.Where(item => item.Position.List is InventoryListType.AccountCargo or InventoryListType.AccountCommon))
+                            .OrderBy(item => item.Position.List).ThenBy(item => item.Position.Index)
+                            .ToImmutableArray()
+                        : other.Inventory.Items,
+                    EpicPieces = epicPieces ? updated.Inventory.EpicPieces : other.Inventory.EpicPieces,
+                    EpicCollection = epicCollectionChanged ? updated.Inventory.EpicCollection : other.Inventory.EpicCollection,
+                    AccountSkins = accountSkins ? updated.Inventory.AccountSkins : other.Inventory.AccountSkins,
+                    ShopPurchases = accountPurchases
+                        ? other.Inventory.ShopPurchases.Where(row => !row.AccountWide)
+                            .Concat(updated.Inventory.ShopPurchases.Where(row => row.AccountWide))
+                            .OrderBy(row => row.NpcId).ThenBy(row => row.ItemId).ThenByDescending(row => row.AccountWide)
+                            .ThenBy(row => row.ResetDaily).ThenBy(row => row.Period)
+                            .ToImmutableArray()
+                        : other.Inventory.ShopPurchases
+                };
+                var nextLearning = wallet && result.Plan is { } wp && wp.Before.AccountWallet.ContractExpiry(27) != updated.Inventory.AccountWallet.ContractExpiry(27)
+                    ? other.Learning with { ExpertContractExpiresAt = updated.Learning.ExpertContractExpiresAt }
+                    : other.Learning;
+                Selected = other with { Inventory = nextInventory, Learning = nextLearning };
+            }
+        }
         return updated;
     });
 
@@ -57,16 +97,36 @@ internal sealed partial class GameSession
     // GM 强制小退：只对当前正在游戏的角色生效（name 为空则不限角色）；返回是否真的回到了选角。
     public async Task<bool> ForceReturnToSelectionAsync(string? name = null)
     {
-        Func<Task>? hook;
+        bool Matches() => Selected is { } current &&
+            (name is null || string.Equals(current.Name, name, StringComparison.OrdinalIgnoreCase));
+        Func<Task<bool>>? guarded = null;
+        Func<Task>? unguarded = null;
         try
         {
-            hook = owner.Execute(() => Selected is { } current &&
-                (name is null || string.Equals(current.Name, name, StringComparison.OrdinalIgnoreCase)) ? ReturnToSelectionRequested : null);
+            owner.Execute(() =>
+            {
+                if (!Matches()) return false;
+                if (ReturnToSelectionGuardedRequested is { } g)
+                    guarded = () => g(() => owner.Execute(Matches));
+                else
+                    unguarded = ReturnToSelectionRequested;
+                return true;
+            });
         }
         catch (InvalidOperationException) when (!owner.IsCurrent) { return false; }
-        if (hook is null) return false;
-        await hook();
-        return true;
+        if (guarded is null && unguarded is null) return false;
+        try
+        {
+            if (guarded is not null)
+                return await guarded();
+            await unguarded!();
+            return owner.Execute(() => Selected is null && Phase == SessionPhase.Unselected);
+        }
+        catch (Exception error) when (error is OperationCanceledException or IOException or ObjectDisposedException ||
+            (error is InvalidOperationException && !owner.IsCurrent))
+        {
+            return false;
+        }
     }
 
     // GM 断开连接：与同账号重复登录（ReplaceExisting）使用同一条断线回调；连接清理后会话自行出目录。
@@ -81,13 +141,13 @@ internal sealed partial class GameSession
     {
         var current = DevelopmentTarget(name, false);
         bool selected = Selected?.Id == current.Id;
-        if (selected && (pendingRental is not null || HasPendingFormalCard || HasPendingTownQuestCommit))
+        if (selected && HasPendingInventoryCommit)
             throw new InvalidOperationException("当前角色有待确认的业务结果，请先完成或重新选角");
         var (after, value) = action(owner, current);
         if (selected)
         {
             InvalidateImageCommunication();
-            Selected = after;
+            Selected = after with { WeddingHall = current.WeddingHall, Disguise = current.Disguise };
         }
         return value;
     });
@@ -97,11 +157,11 @@ internal sealed partial class GameSession
     {
         var current = DevelopmentTarget(name, false);
         bool selected = Selected?.Id == current.Id;
-        if (selected && (pendingRental is not null || HasPendingFormalCard || HasPendingTownQuestCommit))
+        if (selected && HasPendingInventoryCommit)
             throw new InvalidOperationException("当前角色有待确认的业务结果，请先完成或重新选角");
         var setter = repository as IExpertJobSetter ?? throw new InvalidOperationException("当前存档不支持修改副职业");
         var after = setter.SetExpertJob(owner, current, type, experience, machine);
-        if (selected) Selected = after;
+        if (selected) Selected = after with { WeddingHall = current.WeddingHall, Disguise = current.Disguise };
         return after;
     });
 

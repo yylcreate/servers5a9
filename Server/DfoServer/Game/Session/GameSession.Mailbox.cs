@@ -124,7 +124,8 @@ internal sealed partial class GameSession
         return true;
     });
 
-    public void NotifyMailbox(ushort recipientId, bool restoreOnTown = false)
+    public void NotifyMailbox(ushort recipientId, bool restoreOnTown = false,
+        DfoServer.Game.Auction.AuctionMailNotice? auctionNotice = null)
     {
         try
         {
@@ -132,7 +133,7 @@ internal sealed partial class GameSession
             {
                 if (!Ready || Selected?.Id != recipientId) return default;
                 if (restoreOnTown) MarkMailboxRestore();
-                return (MailboxArrived, new MailboxReceipt(Selected, owner.Generation, SelectionEpoch));
+                return (MailboxArrived, new MailboxReceipt(Selected, owner.Generation, SelectionEpoch) { AuctionNotice = auctionNotice });
             });
             notice.Item1?.Invoke(notice.Item2!);
         }

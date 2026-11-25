@@ -109,14 +109,23 @@ internal sealed partial class CharacterRepository : IGuildContributionStore
         long joined = Convert.ToInt64(command.ExecuteScalar());
         var weeks = ReadPendingContributionWeeks(db, tx, state.Guild.Id, actor.CharacterId, joined, now);
         if (weeks.Length == 0) return new(0);
-        int amount = checked(weeks.Sum(week => GuildContributionRules.Coins(week.Points)));
         var current = Require(db, tx, actor.Owner.Account, actor.Name);
         if (current.Id != expected.Id || current.Id != actor.CharacterId || current.Revision != expected.Revision ||
             current.Position != expected.Position) return new(3);
         long held = current.Inventory.Items.Where(item => item.Position.List == InventoryListType.Main &&
             item.Core.ItemId == GuildContributionRules.CoinItemId).Sum(item => (long)item.Core.Count);
-        // 上限不足保留整笔待结算贡献；不静默吞币，不先记成功回执再尝试发奖。
-        if (held + amount > GuildContributionRules.CoinLimit(state.Guild.Tier)) return new(22);
+        long limit = GuildContributionRules.CoinLimit(state.Guild.Tier);
+        var settled = new List<GuildContributionWeek>(weeks.Length);
+        int amount = 0;
+        foreach (var week in weeks)
+        {
+            int coins = GuildContributionRules.Coins(week.Points);
+            if (held + amount + coins > limit) break;
+            amount = checked(amount + coins);
+            settled.Add(week);
+        }
+        // 单周也不足容量时不静默吞币；存在多周时从最旧周起结算能完整放进上限的连续前缀。
+        if (settled.Count == 0) return new(22);
         var plan = prepare(expected, amount);
         if (plan is null) return new(13);
         if (!ReferenceEquals(plan.Before, expected.Inventory) || plan.Reason != "guild_weekly_coins" || plan.OverflowItems.Length != 0)
@@ -129,7 +138,7 @@ internal sealed partial class CharacterRepository : IGuildContributionStore
         command.Parameters.AddWithValue("$joined", joined); command.Parameters.AddWithValue("$week", 0L);
         command.Parameters.AddWithValue("$points", 0); command.Parameters.AddWithValue("$coins", 0);
         command.Parameters.AddWithValue("$now", now);
-        foreach (var week in weeks)
+        foreach (var week in settled)
         {
             command.Parameters["$week"].Value = week.StartUnix; command.Parameters["$points"].Value = week.Points;
             command.Parameters["$coins"].Value = GuildContributionRules.Coins(week.Points); command.ExecuteNonQuery();

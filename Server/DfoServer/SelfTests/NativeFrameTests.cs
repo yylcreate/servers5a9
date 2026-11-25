@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
+using System.IO.Pipelines;
 using DfoServer.Network;
+using DfoServer.Testing.Inventory;
 using static DfoServer.Testing.TestCheck;
 
 namespace DfoServer;
@@ -42,8 +44,41 @@ internal static class NativeFrameTests
         using var cancelled = new CancellationTokenSource(); cancelled.Cancel();
         using var cancelledStream = new MemoryStream(plain);
         await RejectAsync<OperationCanceledException>(() => NativeFrame.ReadAsync(cancelledStream, cancelled.Token), "取消停止收帧");
+        await ReadDeadlineAsync(plain, unbound: true, prefix: 0);
+        await ReadDeadlineAsync(plain, unbound: false, prefix: 1);
+        await ReadDeadlineAsync(plain, unbound: false, prefix: 14);
         await NativeGameplayRecordsTests.RunAsync();
         Console.WriteLine($"PASS {Count - before} native frame assertions");
+    }
+
+    static async Task ReadDeadlineAsync(byte[] frame, bool unbound, int prefix)
+    {
+        var clock = new DailyBoosterTestClock(DateTimeOffset.UnixEpoch);
+        var pipe = new Pipe();
+        using var source = pipe.Reader.AsStream();
+        using var stop = new CancellationTokenSource();
+        var read = NativeFrame.ReadAsync(source, stop.Token, allowIdleBeforeFrame: !unbound, timeProvider: clock);
+        try
+        {
+            That(clock.ActiveTimers == (unbound ? 1 : 0), "只有未关联首帧在等待数据前启动期限");
+            if (prefix > 0)
+            {
+                clock.Advance(TimeSpan.FromSeconds(91));
+                await pipe.Writer.WriteAsync(frame.AsMemory(0, prefix));
+                await clock.WaitForOneShotTimerAsync(clock.GetUtcNow().AddSeconds(90));
+            }
+            clock.Advance(TimeSpan.FromSeconds(89));
+            That(!read.IsCompleted, "首帧或已开始的半帧未到期限");
+            clock.Advance(TimeSpan.FromSeconds(1));
+            await RejectAsync<OperationCanceledException>(() => read.WaitAsync(TimeSpan.FromSeconds(3)),
+                unbound ? "未关联首帧须在90秒内收到" : prefix < 13 ? "关联后半帧头受90秒限制" : "关联后半帧正文受90秒限制");
+            That(clock.ActiveTimers == 0, "读帧取消后释放定时器");
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await pipe.Writer.CompleteAsync();
+        }
     }
 
     static async Task RejectAsync<T>(Func<Task> action, string message) where T : Exception

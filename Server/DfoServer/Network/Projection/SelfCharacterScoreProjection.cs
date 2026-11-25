@@ -9,10 +9,12 @@ namespace DfoServer.Network.Projection;
 internal sealed class SelfCharacterScoreProjection(
     Func<CharacterInvestmentSnapshot, CharacterInvestmentResult> calculate,
     Func<CharacterInvestmentSnapshot, long?> boxExpiration,
-    Func<CharacterInvestmentSnapshot, CombatPowerResult>? combat = null)
+    Func<CharacterInvestmentSnapshot, CombatPowerResult>? combat = null,
+    Func<CharacterInvestmentSnapshot, CombatPowerResult>? combatRework = null)
 {
     public SelfCharacterScoreProjection(CharacterInvestmentService service, CombatPowerService? combat = null)
-        : this(service.Calculate, service.BoxExpiration, combat is null ? null : combat.Calculate) { }
+        : this(service.Calculate, service.BoxExpiration, combat is null ? null : combat.Calculate,
+            combat is null ? null : combat.CalculateReworked) { }
 
     public static bool Matches(ChatSend send) => send.Type == (byte)ChatRequestType.Normal &&
         send.TargetName is null && string.Equals(send.Text, "#战力", StringComparison.Ordinal);
@@ -39,7 +41,7 @@ internal sealed class SelfCharacterScoreProjection(
             return CharacterScoreProjection.Send(context.Session, capture, calculate, boxExpiration,
                 (opcode, body, action, current) => context.Sender.TryPost(0, opcode, body, action,
                     () => !context.Stop.IsCancellationRequested && current()), nonce,
-                machineVersion == 2 ? combat : null).Status;
+                machineVersion == 2 ? combat : null, machineVersion == 2 ? combatRework : null).Status;
         }
         catch (Exception error) when (error is InvalidDataException or KeyNotFoundException or FileNotFoundException or FormatException or OverflowException)
         {

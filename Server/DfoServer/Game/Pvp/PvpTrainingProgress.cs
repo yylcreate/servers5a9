@@ -30,15 +30,14 @@ internal static class PvpTrainingProgress
 
     internal const int ManualItemId = 10158452;
     // 015C1D60先请求1269取得秘籍；015C23A0确认持有后推进通道2，015C2886完成时移除一个。
-    // 仅承认这份原始三目标及TP声明，不把其它sub reward泛化为奖励或纯展示。
+    // 任务、三通道、道具和TP共同识别秘籍流程，界面目标文字可以随物品名称调整。
     public static bool Manual(StoryQuest quest) => quest.Id==2674 && Matches(quest) &&
         DfoServer.Game.Quests.QuestCharacterReward.TryTp(quest,out var amount) && amount==2 &&
         quest.Definition!.Fields.Where(field=>field.Name=="sub reward").ToArray() is
             [{Children.Length:0,Values.Length:1} reward] && reward.Values[0] is {Type:0,Text:null,Value:ManualItemId} &&
         quest.Definition.Fields.Where(field=>field.Name=="substitutive names").ToArray() is
             [{Children.Length:0,Values.Length:3} names] &&
-        names.Values.Select(value=>value.Text?.Trim()).SequenceEqual(new[]{
-            "在道场中打开‘技能栏(K)’后， 点击‘自动加点’。","成功施展高级连续技。","风拳流秘笈。"});
+        names.Values.All(value => value.Type == 6 && !string.IsNullOrWhiteSpace(value.Text));
 
     public static uint Initial(StoryQuest quest)
     {

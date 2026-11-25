@@ -146,6 +146,33 @@ internal static class EpicExchangeTests
         };
         That(exchange.Exchange(exhausted, source, target, 9, now) is { Accepted: false, Error: 4, Plan: null },
             "count 4 is rejected as exhausted");
+        var rentalSource = current with
+        {
+            Inventory = new([sourceItem with { Core = sourceItem.Core with { IsRental = true } }], Gold: 5_000_000)
+                { AccountWallet = souls }
+        };
+        That(exchange.Exchange(rentalSource, source, target, 9, now) is { Accepted: false, Error: 4, Plan: null },
+            "rental source equipment is skipped by FindSource and rejected");
+        var srcTemplate = catalog.Get(source);
+        var tplBase = catalog.Get(target);
+        var blockedIds = new[] { 2786927, 90002, 90003, 90004, 90005, 90006 };
+        var blockedEquip = new Dictionary<int, string> { [source] = "src.equ" };
+        foreach (int id in blockedIds) blockedEquip[id] = $"bad{id}.equ";
+        var blockedCatalog = new ItemCatalog(null!, blockedEquip, new Dictionary<int, string>(), 0);
+        blockedCatalog.PrefillTemplates(new Dictionary<int, ItemTemplate>
+        {
+            [source] = srcTemplate,
+            [2786927] = tplBase with { Id = 2786927, Rarity = srcTemplate.Rarity },
+            [90002] = tplBase with { Id = 90002, Rarity = srcTemplate.Rarity, PvpFreeEquipment = true },
+            [90003] = tplBase with { Id = 90003, Rarity = srcTemplate.Rarity, UseForbidden = true },
+            [90004] = tplBase with { Id = 90004, Rarity = srcTemplate.Rarity, EquipmentSlot = 13 },
+            [90005] = tplBase with { Id = 90005, Rarity = srcTemplate.Rarity, EquipmentSlot = 30 },
+            [90006] = tplBase with { Id = 90006, Rarity = srcTemplate.Rarity, EquipmentSlot = 31 }
+        });
+        var blockedService = new EpicExchangeService(config, blockedCatalog, itemResources.EpicPieces, itemResources.GoldLimits, itemResources.Boosters);
+        foreach (int badTarget in blockedIds)
+            That(blockedService.Exchange(funded, source, badTarget, 9, now) is { Accepted: false, Error: 4, Plan: null },
+                "forbidden or non-combat slot target rejected: " + badTarget);
 
         var pair = current with
         {
@@ -254,6 +281,82 @@ internal static class EpicExchangeTests
             group3Weapon.Plan!.After.Find(Bag(65))?.Core.Count == 1 &&
             group3Weapon.Plan.After.Items.Any(item => item.Core.ItemId == selectableWeapon),
             "group 3 weapon box mode 0 exchanges for a selectable weapon from the box");
+
+        // 01488060 选中已发放源时目标写 0。mode0 且目标 0 必须原样保留，不能换成 48 个材料。
+        var stampedCore = group1Source.Core with
+        {
+            Attr = 7, Durability = 41, AmplifyType = 1, AmplifyValue = 12, GenuineUpgrade = 3,
+            EnchantUpgrade = 2, Extension119 = 0x15, EmblemSocketCount = 1, Emblem1 = 100, Rune = 3,
+            Random0 = new(1, 2, 3), DisjointForbidden = true, DestructionSoulForbidden = true,
+            EpicExchangeOrigin = new(1, 10308715)
+        };
+        stampedCore.Validate();
+        var stamped = group1Source with { Core = stampedCore };
+        var sibling = stamped with { Uid = 21, Position = Bag(10) };
+        var keepHolder = current with { Inventory = new([stamped, sibling]) };
+        var keep = exchange.ExchangeReward(keepHolder, 100050817, 0, 0, now);
+        That(keep is { Accepted: true, Error: 0, Plan: null } &&
+            keepHolder.Inventory.Items[0] == stamped && keepHolder.Inventory.Items[1] == sibling &&
+            keepHolder.Inventory.AccountWallet.Material(10306750).Balance == 0,
+            "mode0 target0 保留同一源实例和全部字段，不写计划也不发材料");
+        var keepAgain = exchange.ExchangeReward(keepHolder, 100050817, 0, 0, now);
+        That(keepAgain is { Accepted: true, Error: 0, Plan: null } && keepHolder.Inventory.Items[0] == stamped,
+            "重复保留仍不新建实例");
+
+        int otherEquipment = config.Groups[0].RewardItemIds.First(id => id != 100050817 && Template(id)?.Kind == ItemKind.Equipment);
+        var replaced = exchange.ExchangeReward(current with { Inventory = new([stamped]) }, 100050817, 0, otherEquipment, now);
+        That(replaced.Accepted && replaced.Plan!.After.Items.All(item => item.Uid != stamped.Uid) &&
+            replaced.Plan.After.Items.Any(item => item.Core.ItemId == otherEquipment && item.Core.Count == 1),
+            "mode0 的另一个正数装备目标仍删除源并新建目标");
+
+        var explicitMaterial = exchange.ExchangeReward(current with { Inventory = new([group1Source]) }, 100050817, 0, 10306750, now);
+        That(explicitMaterial.Accepted && explicitMaterial.Plan!.After.Items.All(item => item.Core.ItemId != 100050817) &&
+            explicitMaterial.Plan.After.AccountWallet.Material(10306750).Balance +
+                explicitMaterial.Plan.After.Items.Where(item => item.Core.ItemId == 10306750).Sum(item => item.Core.Count) == 48,
+            "mode0 但目标写成该组交换材料编号时仍兑换 48 个材料");
+
+        var crowded = current with
+        {
+            Inventory = new([.. Enumerable.Range(9, 56).Select(slot =>
+                new InventoryItem(300 + slot, Bag((short)slot), InventoryRewardGrantService.Create(catalog.Get(10400)))),
+                stamped with { Position = Bag(3) }])
+        };
+        That(exchange.ExchangeReward(crowded, 100050817, 0, 0, now) is { Accepted: true, Error: 0, Plan: null } &&
+            crowded.Inventory.Find(Bag(3)) == (stamped with { Position = Bag(3) }),
+            "装备页已满时保留仍成功且不挪动源实例");
+        That(exchange.ExchangeReward(crowded, 100050817, 0, otherEquipment, now) is { Accepted: false, Error: 17, Plan: null } &&
+            crowded.Inventory.Find(Bag(3))!.Uid == stamped.Uid,
+            "装备页已满时选择另一件装备拒绝且不消耗源");
+        var crowdedBox = current with
+        {
+            Inventory = new([.. Enumerable.Range(9, 56).Select(slot =>
+                new InventoryItem(400 + slot, Bag((short)slot), InventoryRewardGrantService.Create(catalog.Get(10400)))),
+                group3Box])
+        };
+        That(exchange.ExchangeReward(crowdedBox, 10308715, 0, selectableWeapon, now) is { Accepted: false, Error: 17, Plan: null } &&
+            crowdedBox.Inventory.Find(Bag(65))!.Core.Count == 2,
+            "武器页已满时礼盒选武器整笔拒绝，源数量保持 2");
+
+        InventoryItem Locked(InventoryItem item) => item with { Core = item.Core with { EquipmentLockId = 1 } };
+        InventoryItem Expired(InventoryItem item) => item with { Core = item.Core with { ExpireTime = 1 } };
+        foreach (var (name, input, sourceId, mode, targetId) in new (string, Character, int, byte, int)[]
+        {
+            ("未知奖励编号", keepHolder, 10400, 0, 0),
+            ("主背包没有该奖励", keepHolder, config.Groups[1].RewardItemIds[0], 0, 0),
+            ("锁定源", current with { Inventory = new([Locked(stamped)]) }, 100050817, 0, 0),
+            ("过期源", current with { Inventory = new([Expired(stamped)]) }, 100050817, 0, 0),
+            ("仓库源", current with { Inventory = new([stamped with { Position = new(InventoryListType.PersonalCargo, 0) }]) }, 100050817, 0, 0),
+            ("穿戴源", current with { Inventory = new([stamped with { Position = new(InventoryListType.Equipment, 0) }]) }, 100050817, 0, 0),
+            ("错误目标", keepHolder, 100050817, 0, 10400),
+            ("非法模式", keepHolder, 100050817, 2, 0),
+            ("负目标", keepHolder, 100050817, 0, -1)
+        })
+        {
+            var before = input.Inventory.Items.ToArray();
+            var rejected = exchange.ExchangeReward(input, sourceId, mode, targetId, now);
+            That(rejected is { Accepted: false, Error: 4, Plan: null } && input.Inventory.Items.SequenceEqual(before),
+                "奖励交换拒绝不改资产: " + name);
+        }
 
         That(EpicExchangeRequests.RewardExchange([0x81, 0xa7, 0xf6, 0x05, 0x01, 0xaf, 0x45, 0x9d, 0x00]) ==
             new RewardEpicExchangeRequest(100050817, 1, 10306991),

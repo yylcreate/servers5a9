@@ -43,6 +43,30 @@ internal static partial class CashShopTcpTests
                 That(PurchaseSnapshot(fixture) == unchanged, "真实19B券请求拒绝无券、uint越界及过期源，不改持久资产或断线");
             }
             string before = PurchaseSnapshot(fixture);
+            if (resources.ItemResources.CashShop.Product(commodity) is null)
+            {
+                // 最终资源已下架整组神选礼包；真实网络必须拒绝，不为旧成功夹具恢复销售。
+                var mappings = resources.ItemResources.CashShop.CouponMappings[54];
+                That(mappings.Count == 14 && Enumerable.Range(0, 14).All(index =>
+                    mappings[105276 + index] == 108628 + index &&
+                    resources.ItemResources.CashShop.Product(108628 + index) is null),
+                    "下架分支仅适用于明确保留映射但全部14商品下架的候选");
+                peer.Send(64, CouponBuy(490703365));
+                peer.Expect(1, 64, [0, 0, 0]); peer.Barrier();
+                That(PurchaseSnapshot(fixture) == before, "下架商品即使带有效券也不扣券扣款，连接可继续使用");
+                // 保留所有券购买与晚SQL回滚断言；合成销售目录只在领域夹具中使用，物品仍取本轮PVF。
+                Inventory.CashShopTests.VerifyMappedCoupons(resources.Towns, resources.ItemResources,
+                    Inventory.CashShopTests.RetiredMappedCouponShop(mappings));
+                Console.WriteLine("PASS retired mapped coupon TCP rejection plus isolated purchase/rollback contracts");
+                return Task.CompletedTask;
+            }
+            var couponRole = Read();
+            var purchaseService = new InventoryCashShopService(resources.ItemResources.Items, resources.ItemResources.CashShop,
+                resources.ItemResources.GoldLimits, resources.ItemResources.EpicPieces, resources.ItemResources.Cargo,
+                contracts: resources.ItemResources.Contracts);
+            var eligible = purchaseService.Buy(couponRole,
+                DfoServer.Network.Parsers.Inventory.CashShopRequests.Buy(CouponBuy(490703365)), out _);
+            That(eligible.Accepted, $"券回滚夹具必须先满足正常购买资格，error={eligible.Error}, reason={eligible.RejectReason}");
             fixture.Sql("CREATE TRIGGER fail_mapped_coupon_late BEFORE INSERT ON currency_audit_log " +
                 "WHEN NEW.action_name='cash_shop_buy' BEGIN SELECT RAISE(ABORT,'mapped coupon TCP rollback'); END");
             peer.Send(64, CouponBuy(490703365)); peer.Closed();
@@ -77,8 +101,10 @@ internal static partial class CashShopTcpTests
                 reward.Position.List == InventoryListType.Main &&
                 reward.Position.Index >= range.Start && reward.Position.Index <= range.End &&
                 (reward.Core with { ExpireTime = 0 }) == expected &&
-                reward.ExpireTime >= template.Expiration.Resolve(started, ignoreAbsoluteExpiration: true) &&
-                reward.ExpireTime <= template.Expiration.Resolve(ended, ignoreAbsoluteExpiration: true),
+                reward.ExpireTime >= template.Expiration.Resolve(started, ignoreAbsoluteExpiration: true,
+                    stackable: ItemCore.IsStackableKind(template.Kind)) &&
+                reward.ExpireTime <= template.Expiration.Resolve(ended, ignoreAbsoluteExpiration: true,
+                    stackable: ItemCore.IsStackableKind(template.Kind)),
                 "成功购买只消耗一次真实券并按真实分类创建完整新UID奖励");
             // 普通STK金样独立写基础14B，余109B为零，仅实例期限占+56，不调用生产Builder。
             row = new byte[123];

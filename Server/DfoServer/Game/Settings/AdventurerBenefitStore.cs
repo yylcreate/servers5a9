@@ -27,7 +27,7 @@ internal sealed class AdventurerBenefitStore(string directory)
                 JsonSerializer.Serialize(stream, value);
                 stream.Flush(flushToDisk: true);
             }
-            File.Move(temporary, path, overwrite: true);
+            AtomicFileReplace.Move(temporary, path);
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }

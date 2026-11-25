@@ -30,9 +30,9 @@ internal sealed class ConnectionContext(int id, IPAddress peer, Stream stream, C
         return LocalAddress.ToString();
     }
 
-    public async Task<byte[]> ReadAsync()
+    public async Task<byte[]> ReadAsync(TimeSpan? readTimeout = null)
     {
-        byte[] frame = await GameFrame.ReadAsync(Stream, channel, Stop);
+        byte[] frame = await GameFrame.ReadAsync(Stream, channel, Stop, readTimeout);
         capture?.Write(Id, channel, false, frame);
         return frame;
     }

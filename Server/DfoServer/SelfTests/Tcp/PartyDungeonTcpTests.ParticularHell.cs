@@ -81,11 +81,11 @@ internal static partial class PartyDungeonTcpTests
                 }
             }
             var report = DungeonSettlementProtocolTests.Report(group.Peers.Select(peer => (peer.Id, (byte)99)).ToArray());
-            foreach (var peer in group.Peers)
-            {
-                peer.Send(46, report);
-                That(Drain(peer).Any(packet => packet is { Kind: 0, Opcode: 34 }), "316组队F10前每名成员真实完成本轮结算");
-            }
+            group.Peers[0].Send(46, report);
+            group.All();
+            group.Peers[1].Send(46, report);
+            That(group.All(group.Peers[1]).All(rows => rows.Any(packet => packet is { Kind: 0, Opcode: 34 })),
+                "316组队F10前每名成员真实完成本轮结算");
             completedRounds++;
             That(fixture.Query("SELECT count(*) FROM character_dungeon_settlement_receipts WHERE character_id IN ($p0,$p1)",
                     group.Peers[0].Id, group.Peers[1].Id) is [[long count]] && count == completedRounds * group.Peers.Length,

@@ -151,7 +151,7 @@ internal static class ExpertJobCraft
         plan = null!;
         error = 19;
         if (character.ExpertJobType is not (1 or 2 or 4) || extractorSlot < 0 || targetSlot < 0 ||
-            !TryList(targetListByte, out var targetList))
+            !TryList(targetListByte, out var targetList) || targetList != InventoryListType.Main)
             return false;
         var extractor = character.Inventory.Find(new(InventoryListType.Main, extractorSlot));
         var target = character.Inventory.Find(new(targetList, targetSlot));
@@ -161,14 +161,17 @@ internal static class ExpertJobCraft
             extractor.IsExpired(now.ToUnixTimeSeconds()) || target.IsExpired(now.ToUnixTimeSeconds()) ||
             !ItemSlotBoundService.Allows(character.Inventory, extractor.Position, extractor.Core.Kind) ||
             !ItemSlotBoundService.Allows(character.Inventory, target.Position, target.Core.Kind) ||
-            target.Core.Kind != ItemKind.Equipment || target.Core.IsStackable)
+            target.Core.Kind != ItemKind.Equipment || target.Core.IsStackable ||
+            target.Core.IsRental || target.Core.DisjointForbidden)
             return false;
         if (!scripts.CanExtract(character.ExpertJobType, scripts.Level(character.ExpertJobType, character.ExpertJobExperience), extractor.Core.ItemId) ||
             !scripts.TryExtractExp(character.ExpertJobType, extractor.Core.ItemId, out int expMin, out int expMax))
             return false;
         var template = items.Get(target.Core.ItemId);
         var tool = items.Get(extractor.Core.ItemId);
-        if (template.Kind != target.Core.Kind || tool.Kind != extractor.Core.Kind || !tool.AllowsActivation(character.Level, character.Job))
+        if (template.Kind != target.Core.Kind || template.DisjointForbidden || template.PvpFreeEquipment ||
+            template.AttachType.Contains("[trade delete]", StringComparison.OrdinalIgnoreCase) ||
+            tool.Kind != extractor.Core.Kind || !tool.AllowsActivation(character.Level, character.Job))
             return false;
         int state = EquipmentState(target.Core);
         if (!scripts.TryExtractResult(character.ExpertJobType, extractor.Core.ItemId, template.Rarity, state, out var row))

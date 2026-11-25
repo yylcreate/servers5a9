@@ -43,6 +43,13 @@ internal static class PacketHttpServer
                 await capacity.WaitAsync(stop);
                 TcpClient client;
                 try { client = await listener.AcceptTcpClientAsync(stop); }
+                catch (SocketException) when (!stop.IsCancellationRequested)
+                {
+                    capacity.Release();
+                    try { await Task.Delay(50, stop); }
+                    catch (OperationCanceledException) when (stop.IsCancellationRequested) { break; }
+                    continue;
+                }
                 catch { capacity.Release(); throw; }
                 var task = Respond(client, authority, capture, options, onlineCharacters, startedAt, log, stop);
                 lock (clients) clients.Add(task);

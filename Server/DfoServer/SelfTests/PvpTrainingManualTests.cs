@@ -24,6 +24,14 @@ internal static class PvpTrainingManualTests
     {
         int before=Count;var quest=quests.Get(2674);
         That(PvpTrainingProgress.Manual(quest),"2674真实原声明识别实体秘籍链");
+        var definition = quest.Definition!;
+        var names = definition.Fields.Single(field => field.Name == "substitutive names");
+        var renamed = names with { Values = names.Values.SetItem(2, names.Values[2] with { Text = "新显示名称" }) };
+        var empty = names with { Values = names.Values.SetItem(2, names.Values[2] with { Text = " " }) };
+        That(PvpTrainingProgress.Manual(quest with { Definition = definition with
+            { Fields = definition.Fields.Replace(names, renamed) } }), "修改目标展示名不影响秘籍领取");
+        That(!PvpTrainingProgress.Manual(quest with { Definition = definition with
+            { Fields = definition.Fields.Replace(names, empty) } }), "缺少可显示的目标仍按不完整资源拒绝");
         foreach(string field in new[]{"sub reward","substitutive names"})
             That(!PvpTrainingProgress.Manual(quest with {Definition=quest.Definition! with
                 {Fields=quest.Definition.Fields.Where(row=>row.Name!=field).ToImmutableArray()}}),"缺失原目标或秘籍字段不能泛化放行");

@@ -1,4 +1,5 @@
 using static DfoServer.Testing.TestCheck;
+using System.IO.Compression;
 
 namespace DfoServer.Testing;
 
@@ -6,6 +7,20 @@ internal sealed partial class TcpPeer
 {
     internal byte[] PrivilegeSelectionRoster { get; private set; } = [];
     internal byte[] PrivilegeServiceInformation { get; private set; } = [];
+
+    internal void ReadPrivilegeSelectionEvent()
+    {
+        var packet = Expect(0, 108);
+        That(packet.Protected, "首次选角活动目录沿原生保护帧传输");
+        using var input = new MemoryStream(packet.Body, writable: false);
+        using var zlib = new ZLibStream(input, CompressionMode.Decompress);
+        byte[] plain = new byte[19];
+        int count = zlib.ReadAtLeast(plain, plain.Length, throwOnEndOfStream: false);
+        // 独立原生合同：u16条数1、u16事件2484、u32值1、两个空串、扩展0、数值段数0。
+        Bytes(plain.AsSpan(0, count), [1, 0, 0xB4, 9, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            "首份角色名册前启用礼遇框体目录，不提前投影角色活动或遗漏尾段");
+        That(zlib.ReadByte() == -1, "选角最小活动目录正文完整消费");
+    }
 
     void ReadPrivilegeServiceInitialization()
     {

@@ -380,10 +380,10 @@ internal static class DungeonCatalogTests
                     new("difficulty level", [new(0, 1), new(0, 1), new(0, 1), new(0, 1), new(0, 1)])],
                 DisjointForbiddenDropRarities = definition.DisjointForbiddenDropRarities.Add(3).Add(5)
             };
-            That(DungeonEntryPlan.TryCreate(activity, character, (uint)source.Key, 0, 0, out var unlocked, out reason) &&
-                unlocked!.DisjointForbiddenDropRarities.SetEquals([3, 5]) &&
+            That(DungeonEntryPlan.TryCreate(activity, character, (uint)source.Key, 0, 0, out var frozen, out reason) &&
+                frozen!.DisjointForbiddenDropRarities.SetEquals([3, 4, 5]) &&
                 activity.DisjointForbiddenDropRarities.SetEquals([3, 4, 5]),
-                "本服两图仅解除史诗来源限制，保留其它稀有度及原始资源集合：" + reason);
+                "两张活动图完整冻结原资源限制，保留其它稀有度及原始资源集合：" + reason);
             foreach (var control in new[]
             {
                 activity with { Path = "dungeon/other.dgn" },
@@ -392,7 +392,7 @@ internal static class DungeonCatalogTests
             })
                 That(DungeonEntryPlan.TryCreate(control, character, (uint)control.Id, 0, 0, out var restricted, out reason) &&
                     restricted!.DisjointForbiddenDropRarities.SetEquals([3, 4, 5]),
-                    "其它编号、其它路径及两图交叉配对不能解除来源限制：" + reason);
+                    "其它编号、其它路径及两图交叉配对同样沿原资源冻结限制：" + reason);
         }
         That(fixture.Parse(fixture.Maze()).DisjointForbiddenDropRarities.IsEmpty,
             "未声明的普通副本不附加禁止分解规则");

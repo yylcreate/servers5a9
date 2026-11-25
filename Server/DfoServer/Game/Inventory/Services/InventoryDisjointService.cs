@@ -19,19 +19,25 @@ internal sealed class InventoryDisjointService(ItemCatalog catalog, DisjointCata
         var now = utcNow ?? plannedAt;
         var source = before.Find(request.Position);
         if (!Enum.IsDefined(mode)) return InventoryResult.Reject(19);
-        bool playerMachine = mode is DisjointMode.OwnMachine or DisjointMode.OtherMachine;
+        bool helperMachine = mode == DisjointMode.HelperMachine;
+        bool playerMachine = helperMachine || mode is DisjointMode.OwnMachine or DisjointMode.OtherMachine;
         if (request.Position.List != InventoryListType.Main || request.ToolSlot < -1 || source is null)
             return InventoryResult.Reject(17);
-        if (source.Core.Kind != ItemKind.Equipment || source.Core.EquipmentLockId != 0 || source.Core.IsExpired(now.ToUnixTimeSeconds()))
+        if (source.Core.Kind != ItemKind.Equipment || source.Core.EquipmentLockId != 0 || source.Core.IsRental ||
+            (helperMachine && source.Core.SortLockFlag != 0) || source.Core.IsExpired(now.ToUnixTimeSeconds()))
             return InventoryResult.Reject(19);
         var template = catalog.Get(source.Core.ItemId);
+        if (helperMachine && !HelperSafetyPolicy.AllowsMachineDisjoint(source, template,
+            character.SkillSwitchInventory.Items.Any(binding => binding.ItemUid == source.Uid)))
+            return InventoryResult.Reject(19);
         if (mode == DisjointMode.HelperAuthorized && (request.ToolSlot != -1 ||
             HelperSafetyPolicy.Operations(source, template,
                 character.SkillSwitchInventory.Items.Any(binding => binding.ItemUid == source.Uid)) != 2))
             return InventoryResult.Reject(19);
-        if (source.Core.DisjointForbidden || template.DisjointForbidden || template.AttachType.Contains("[trade delete]", StringComparison.OrdinalIgnoreCase) ||
+        if (source.Core.DisjointForbidden || template.DisjointForbidden || template.PvpFreeEquipment ||
+            template.AttachType.Contains("[trade delete]", StringComparison.OrdinalIgnoreCase) ||
             mode == DisjointMode.Ordinary && (source.Core.AmplifyType & 0x80) != 0 ||
-            playerMachine && (character.ExpertJobType != 3 || expertJobs is null || request.ToolSlot != -1))
+            playerMachine && ((!helperMachine && character.ExpertJobType != 3) || expertJobs is null || request.ToolSlot != -1))
             return InventoryResult.Reject(19);
         if (disjoint.PieceResults.TryGetValue(template.Id, out int pieceId) &&
             (!pieces.ByPiece.TryGetValue(pieceId, out var piece) || piece.EquipmentId != template.Id))
@@ -48,8 +54,8 @@ internal sealed class InventoryDisjointService(ItemCatalog catalog, DisjointCata
         try
         {
             var rng = random ?? Random.Shared;
-            var machine = playerMachine ? DfoServer.Game.ExpertJob.ExpertJobCraft.DisjointProducts(character.ExpertMachineGrade,
-                expertJobs!.DisjointRules, template, source.Core, rng.Next, mode == DisjointMode.OwnMachine) : null;
+            var machine = playerMachine ? DfoServer.Game.ExpertJob.ExpertJobCraft.DisjointProducts(helperMachine ? 11 : character.ExpertMachineGrade,
+                expertJobs!.DisjointRules, template, source.Core, rng.Next, helperMachine || mode == DisjointMode.OwnMachine) : null;
             rewards = DisjointResultCalculator.Calculate(disjoint, template, rng, machine);
             rewards = rewards.Concat(InventoryEchonEquipmentService.DisjointRewards(source.Core, template))
                 .Where(row => template.Echon?.Rules.DisabledDisjointItems.Contains(row.ItemId) != true)

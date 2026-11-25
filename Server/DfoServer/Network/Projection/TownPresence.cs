@@ -70,17 +70,20 @@ internal sealed class TownPresence(TownCatalog towns, ChannelIdentity channel = 
                 recipient?.Invoke(source.Character, target.Character) != false;
     }
     readonly record struct Bodies(ReadOnlyMemory<byte> Actor, ReadOnlyMemory<byte> State, ReadOnlyMemory<byte> Position,
-        ReadOnlyMemory<byte> Area);
-    Bodies Capture(Member source)
+        ReadOnlyMemory<byte> Area, ReadOnlyMemory<byte> GuildAura, IReadOnlyList<byte[]> EchonSets);
+    Bodies Capture(Member source, bool clearGuildAura = false)
     {
         var c = source.Character;
+        ReadOnlyMemory<byte> guildAura = c.Guild?.Appearance.HasAura == true || clearGuildAura
+            ? TownPackets.GuildAura(c) : default;
         return new(TownPackets.Actor(c, source.PvpGrade, source.Channel, (clock ?? TimeProvider.System).GetUtcNow().ToUnixTimeSeconds(), source.AdventureName,
             premiumPcRoom: debugSettings?.PremiumPcRoom == true, returningAdventurerType: debugSettings?.AdventurerBenefits?.ReturningUntil(source.Owner.Account, (clock ?? TimeProvider.System).GetUtcNow().ToUnixTimeSeconds()) > 0 ? (ushort)1 : (ushort)0, marriage: marriage), TownPackets.ActorState(c.Id),
-            TownPackets.Position(c, false, source.ScaledSpeed), TownPackets.Position(c, true));
+            TownPackets.Position(c, false, source.ScaledSpeed), TownPackets.Position(c, true),
+            guildAura, DfoServer.Network.Builders.Inventory.EchonEquipmentPackets.Snapshot(c));
     }
     RemoteTownActor Projection(Member source, Member target, Bodies bodies) =>
         new(source.Character.Id, source.Serial, bodies.Actor, bodies.State, bodies.Position, CaptureVisibility(source, target))
-        { Area = bodies.Area, EchonSets = DfoServer.Network.Builders.Inventory.EchonEquipmentPackets.Snapshot(source.Character) };
+        { Area = bodies.Area, GuildAura = bodies.GuildAura, EchonSets = bodies.EchonSets };
 
     void PublishMarriage(Member source, Member target, bool clear = false)
     {
@@ -192,6 +195,7 @@ internal sealed class TownPresence(TownCatalog towns, ChannelIdentity channel = 
             if (AlignPhase(source, character, "外观刷新缺少当前场景成员", scope ?? source.Scope))
                 return true;
             bool clearMarriage = source.Character.Marriage?.Active == true && character.Marriage?.Active != true;
+            bool clearGuildAura = source.Character.Guild?.Appearance.HasAura == true && character.Guild?.Appearance.HasAura != true;
             source.Character = character;
             if (!broadcast) return true;
             var peers = Peers(source);
@@ -202,7 +206,7 @@ internal sealed class TownPresence(TownCatalog towns, ChannelIdentity channel = 
                 foreach (var target in peers) PublishMarriage(source, target, clearMarriage);
                 return true;
             }
-            var bodies = Capture(source);
+            var bodies = Capture(source, clearGuildAura);
             foreach (var target in peers)
             {
                 target.Sender.Refresh(Projection(source, target, bodies));

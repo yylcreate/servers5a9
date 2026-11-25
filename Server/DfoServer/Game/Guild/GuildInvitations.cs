@@ -3,7 +3,7 @@ using DfoServer.Game.Session;
 namespace DfoServer.Game.Guild;
 
 internal sealed record GuildInvitation(GuildManagementIdentity Inviter, GuildManagementIdentity Target,
-    GuildManagementState Guild, long Deadline, int Capacity)
+    GuildManagementState Guild, long Deadline, int Capacity, uint AttendanceCount = 0, uint Ranking = 0)
 {
     internal ITimer? Timer { get; set; }
     public bool Expired { get; internal set; }

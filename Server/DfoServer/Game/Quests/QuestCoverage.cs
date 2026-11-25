@@ -154,7 +154,7 @@ internal static class QuestCoverage
             "quest clear noti" => IsClearNotification(field),
             "solve video" => field.Children.Length == 0 && field.Values is [{ Type: 6, Text: not null }],
             // Full03 0419432B/04194789只读入QST+F8/+138文本，未改变接取、进度或奖励。
-            "male depend message" or "male solve message" => field.Children.Length == 0 && field.Values is [{ Type: 6, Text: not null }],
+            "male depend message" or "male solve message" => field.Children.Length == 0 && field.Values is [{ Type: 6 or 8, Text: not null }],
             // Full03 04193E9A保留QST+7A4有符号NPC id；负值在接受/完成消费者中跳过显示集合处理。
             "visible npc" => field.Children.Length == 0 && field.Values is [{ Type: 0, Text: null }],
             // Full03 0419A095写QST+6A0布尔；02025DD1据此更新已映射完成NPC的本地点击显示。
@@ -163,7 +163,7 @@ internal static class QuestCoverage
             "dialog show time" => field.Children.Length == 0 && field.Values is [{ Type: 0, Text: null }],
             // Full03 04199388复用八整数/单文本对话reader，仅改变客户端性别对话选择。
             "male dialog" => field.Children.Length == 0 && field.Values.Length == 9 &&
-                field.Values.Take(8).All(value => value is { Type: 0, Text: null }) && field.Values[8] is { Type: 6, Text: not null },
+                field.Values.Take(8).All(value => value is { Type: 0, Text: null }) && field.Values[8] is { Type: 6 or 8, Text: not null },
             "alternative npc index" => field.Children.Length == 0 && field.Values is
                 [{ Type: 0, Text: null }, { Type: 0, Text: null }, { Type: 6, Text: "[cleared quest]" }, { Type: 0, Text: null }],
             _ => false
@@ -177,7 +177,7 @@ internal static class QuestCoverage
         var image = field.Children.FirstOrDefault(child => child.Name == "image info");
         var message = field.Children.FirstOrDefault(child => child.Name == "noti message");
         return image is { Values: [{ Type: 6, Text: not null }, { Type: 0, Value: >= 0, Text: null }] } &&
-            message is { Values: [{ Type: 6, Text: not null }] };
+            message is { Values: [{ Type: 6 or 8, Text: not null }] };
     }
 
     public static bool IsTitleNotification(QuestField field)

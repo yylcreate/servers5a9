@@ -11,6 +11,7 @@ internal static class GuildManagementTcpTests
 {
     public static async Task RunAsync(ServerOptions source, string root, TcpTestResources resources)
     {
+        GuildManagementTests.RunCore();
         int before = Count;
         await using var fixture = new TcpTestFixture(source, Path.Combine(root, "guild-management"), resources: resources);
         var repository = new CharacterRepository(fixture.Database);
@@ -26,10 +27,11 @@ internal static class GuildManagementTcpTests
                 { Level = 60, AcceptedStoryLevel = 1, Skills = resources.Characters.Get(0).Skills, Inventory = starter }).Id;
         }
         fixture.Sql("""
-            INSERT INTO guilds(guild_id,name,address,master_character_id,created_at_unix)
-            VALUES(91,'管理测试','b-wire',$p0,1600000000);
+            INSERT INTO guilds(guild_id,name,address,master_character_id,level,tier,created_at_unix)
+            VALUES(91,'管理测试','b-wire',$p0,4,2,1600000000);
             INSERT INTO guild_members(guild_id,character_id,grade,joined_at_unix)
-            VALUES(91,$p0,0,1600000000)
+            VALUES(91,$p0,0,1600000000);
+            INSERT INTO guild_settings(guild_id,tags,promotion) VALUES(91,5,'招活跃伙伴')
             """, masterId);
         await fixture.StartAsync();
         using (var master = Open(fixture))
@@ -41,11 +43,13 @@ internal static class GuildManagementTcpTests
             master.Expect(1, 151, [1]);
             var invitation = target.Expect(0, 147).Body;
             using (var reader = new BinaryReader(new MemoryStream(invitation)))
-                That(Text(reader) == "管理测试" && Text(reader) == "BWireMaster" && Text(reader) == "" &&
-                    reader.ReadUInt32() == 1 && reader.ReadUInt16() == 1 && reader.ReadByte() == 0 &&
-                    reader.ReadUInt32() == 91 && Text(reader) == "BWireMaster" && reader.ReadUInt32() == 300 &&
-                    reader.BaseStream.Position == reader.BaseStream.Length,
-                    "真实151→147邀请窗口字段独立解码完整，末尾容量300");
+                That(Text(reader) == "管理测试" && Text(reader) == "BWireMaster" && Text(reader) == "招活跃伙伴" &&
+                    reader.ReadUInt32() == 1 && reader.ReadUInt16() == 1 && reader.ReadByte() == 2 &&
+                    reader.ReadByte() == 0 && reader.ReadByte() == 2 && reader.ReadUInt32() == 91 &&
+                    Text(reader) == "BWireMaster" && reader.ReadUInt32() == 0 && reader.ReadUInt32() == 0 &&
+                    reader.ReadUInt32() == 1600000000 && reader.ReadUInt32() == 300 && reader.ReadByte() == 2 &&
+                    reader.ReadByte() == 4 && reader.BaseStream.Position == reader.BaseStream.Length,
+                    "真实151→147邀请窗口按023DBE40读取完整14字段：出勤、标签、排名、创建时间、容量300、Tier=2与Level=4");
             target.Send(152, [0]);
             target.Send(156, Dstr("BRejectBar"));
             target.Expect(1, 156, [1]);

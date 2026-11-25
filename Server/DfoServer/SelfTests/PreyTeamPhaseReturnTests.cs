@@ -22,6 +22,9 @@ internal static class PreyTeamPhaseReturnTests
         That(actors.Length == 12, "普通阶段屏障覆盖完整十二人名册");
         var battle = new AntonRaidBattle(script, kind: RaidKind.Prey, completion: completion, preyGuide: false);
         foreach (var actor in actors) That(battle.JoinStart(actor), "阶段屏障登记当前普通成员");
+        var notices = new List<RaidClearAnnouncement>();
+        battle.ConfigureClearAnnouncement(new(1, 3, "Prey Team", "Prey Team"u8.ToArray(), actors[0].Channel,
+            actors[0].Character, actors.Select(actor => new RaidMember(actor, 0)).ToImmutableArray(), 12, 1), notices.Add);
         Prepare(battle);
         var sanctuary = script.Phases[0].Dungeons.Where(row => Type(row) == "sanctuary").ToArray();
         int tower = script.Phases[0].Dungeons.First(row => Type(row) == "magic tower").Id;
@@ -43,6 +46,8 @@ internal static class PreyTeamPhaseReturnTests
         That(!battle.RequiresLukeCompletedPhaseReturn(actors[11], battle.Instance, 0), "资格未提交前不自动退出其他队的原Run");
         long revision = battle.View.Revision;
         var accepted = CommitDomainOnly(battle, candidate);
+        battle.PublishClearAnnouncement();
+        That(notices.Count == 0, "十二人普通普雷一阶段不发完整通关公告");
         That(accepted is not null && battle.View.Revision > revision &&
             battle.RequiresLukeCompletedPhaseReturn(actors[11], battle.Instance, 0),
             "资格提交后发布新的退场view，进行中的其他小队可进入既有退出执行器");
@@ -72,10 +77,15 @@ internal static class PreyTeamPhaseReturnTests
         var final = battle.PendingLukeSettlement()!;
         That(final is { FinalPhase: true, Members.Length: 12 } &&
             !battle.RequiresLukeCompletedPhaseReturn(actors[0], battle.Instance, 1), "终局同样等待阶段资格提交");
+        battle.PublishClearAnnouncement();
+        That(notices.Count == 0, "普雷终局候选尚未确认时不公告");
         That(CommitDomainOnly(battle, final) is not null && actors.All(actor =>
                 battle.RequiresLukeCompletedPhaseReturn(actor, battle.Instance, 1) &&
                 battle.LukeEligibility(actor.Character, 1) is { Eligible: false }),
             "终局已提交后全体十二人均须返回，零贡献、奖励不合格及无Run成员不被过滤");
+        Parallel.For(0, 12, _ => battle.PublishClearAnnouncement());
+        That(notices is [{ Kind: RaidKind.Prey, GuideRecipient: null }] && notices[0].Event == final.Event,
+            "十二名成员重复触发仍只有一条最终公告，未领奖及旧Run未退出不延迟播报");
         battle.ReleaseDungeon(next.Actor, next.Identity.InstanceId);
         That(battle.HasPendingTransition && battle.RequiresLukeCompletedPhaseReturn(unfinished.Actor, battle.Instance, 1),
             "本体队退出不能跳过另一队未清图的支援Run");

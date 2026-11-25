@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Collections.Immutable;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Inventory.Models;
@@ -30,6 +31,7 @@ internal static class SkillSwitchInventoryTcpTests
             template,
             new(InventoryListType.Main, 9),
             InventoryRewardGrantService.Create(template));
+        DungeonInputLifetime(resources, support, profile.Job, profile.Grow, profile.Skill, item, template.EquipmentSlot);
         await using var fixture = new TcpTestFixture(
             source,
             Path.Combine(root, "skill-switch-inventory"),
@@ -384,8 +386,8 @@ internal static class SkillSwitchInventoryTcpTests
                 });
                 That(deltaCount == 1 && fixture.Snapshot("SELECT * FROM character_skill_switch_inventory_items WHERE character_id=$p0 ORDER BY equipment_part", created.Id) == bindings,
                     "穿脱只更新登记投影的位置，同一UID登记保持不变");
-                That(equipmentCount == 1 && actorCount == 1 && bagDeltas == (wear ? 1 : 2),
-                    "完整装备差量和外观声明各发布一次，包裹仅清源或清目标后回填，替代登记重建");
+                That(equipmentCount == 1 && actorCount == 1 && bagDeltas == (row.List == 1 ? 0 : wear ? 1 : 2),
+                    "完整装备差量和外观声明各发布一次，时装包裹复用ACK实例，其他容器保留权威回填");
                 if (!wear)
                 {
                     peer.Send(Command, Request(profile.Skill, 36, 47, ushort.MaxValue));
@@ -489,6 +491,66 @@ internal static class SkillSwitchInventoryTcpTests
             "穿脱和勾选只影响库存位置与偏好，不改变已学技能或等级");
         Console.WriteLine($"#802 avatar/pet wear/unwear: closing Player packets={closingPlayers}");
         That(closingPlayers == 0, "Buff窗口打开期间的时装/宠物穿脱不得发送重建登记并关闭窗口的本人Player");
+    }
+
+    static void DungeonInputLifetime(TcpTestResources resources, SwitchingSupportSkillCatalog support,
+        byte job, byte grow, ushort skill, InventoryItem item, byte part)
+    {
+        var clock = new EntryClock(DateTimeOffset.UtcNow);
+        int expires = checked((int)clock.GetUtcNow().ToUnixTimeSeconds() + 60);
+        var timed = item with { Core = item.Core with { ExpireTime = expires } };
+        using var fixture = new QuestSceneTests.Fixture(resources.Towns, resources.Characters, resources.Learning,
+            resources.Growth, resources.Quests, lost: false, level: 15, job: job, growType: grow, timeProvider: clock,
+            position: new(38, 2, 1085, 249, 0), itemCatalog: resources.ItemResources.Items,
+            inventorySetup: character => new(character.Inventory, character.Inventory with
+            {
+                Items = character.Inventory.Items.Where(existing => existing.Position != timed.Position).Append(timed).ToImmutableArray()
+            }, "skill_switch_entry_fixture"));
+        var session = fixture.Session;
+        var service = new SkillSwitchInventoryService(resources.ItemResources.Items, support, clock);
+        That(session.UpdateSkillSwitchInventory(new(SkillSwitchInventoryRequestKind.SetSkill, skill, 36, 47, ushort.MaxValue), service).Accepted &&
+             session.UpdateSkillSwitchInventory(new(SkillSwitchInventoryRequestKind.SetItem, skill, part, 0,
+                 checked((ushort)timed.Position.Index)), service).Accepted,
+            "角色在城镇登记副本入场测试装备");
+
+        var rooms = SelfTestCatalogs.Rooms(resources.Archive);
+        That(session.BeginDungeonSelection() is not null, "登记输入回归走真实选图");
+        var entry = session.EnterFormalDungeon(3, 0, 0, resources.Dungeons, rooms);
+        var frozen = entry?.SkillSwitchInput;
+        That(frozen is not null && frozen.CharacterId == fixture.Read().Id &&
+             frozen.InstanceId == entry!.Snapshot.Identity.InstanceId &&
+             frozen.RegisteredEquipment.Any(source => source.Binding.EquipmentPart == part && source.Item.Core.ItemId == item.Core.ItemId &&
+                 source.Item.ExpireTime == expires),
+            "首次真实入场捕获已登记限时装备");
+        That(ReferenceEquals(session.CompleteFormalDungeonLoading()?.SkillSwitchInput, frozen),
+            "加载确认保持同一副本的登记输入");
+
+        var learned = frozen!.LearnedSkills.First(row => row.Level < byte.MaxValue &&
+            entry!.Character.Learning.Trees.All(tree => tree.Skills.Any(bound => bound.Id == row.Id)));
+        int changedLevel = learned.Level + 1;
+        var changed = session.UpdateProgress(new(CharacterProgressField.Skill, fixture.Owner.Account,
+            entry!.Character.Name, learned.Id, changedLevel));
+        That(changed.Skills.Any(row => row.Id == learned.Id && row.Level == changedLevel) &&
+             session.CurrentFormalDungeonScene()?.SkillSwitchInput?.LearnedSkills.Contains(learned) == true,
+            "合法技能进度变化即时提交，原副本登记输入保留入场等级");
+
+        clock.Now = DateTimeOffset.FromUnixTimeSeconds(expires);
+        That(ReferenceEquals(session.CurrentFormalDungeonScene()?.SkillSwitchInput, frozen),
+            "副本中到期后仍可读取原入场登记输入");
+        That(session.ReturnFromFormalDungeon() is not null && session.CurrentFormalDungeonScene() is null &&
+             session.BeginDungeonSelection() is not null,
+            "回城清除副本输入并允许新一次入场");
+        var next = session.EnterFormalDungeon(3, 0, 0, resources.Dungeons, rooms)?.SkillSwitchInput;
+        That(next is not null && next.InstanceId != frozen.InstanceId &&
+             next.RegisteredEquipment.All(source => source.Item.ExpireTime != expires) &&
+             next.LearnedSkills.Any(row => row.Id == learned.Id && row.Level == changedLevel),
+            "新副本重新捕获当前技能并排除已经到期的登记装备");
+    }
+
+    sealed class EntryClock(DateTimeOffset now) : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = now;
+        public override DateTimeOffset GetUtcNow() => Now;
     }
 
     static (byte Job, byte Grow, ushort Skill, ushort Second) FindProfile(SwitchingSupportSkillCatalog support)

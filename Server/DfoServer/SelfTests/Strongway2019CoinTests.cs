@@ -34,7 +34,7 @@ internal static class Strongway2019CoinTests
         var drops = DungeonMonsterDropCatalog.Load(pvf);
         foreach (var (id, maximum) in new[] { (5359u, 12), (5363u, 4) })
         {
-            using var f = new Strongway2019MatchingTests.Fixture(towns, activity, growth);
+            using var f = new Strongway2019MatchingTests.Fixture(towns, activity, growth, rewardItems: items.Items);
             var team = f.Team(reviveCoins: 30);
             var service = new PartyDungeonService(f.Parties, f.Repository);
             That(service.BeginSelection(team[0]).Length == 4 && service.Enter(team[0], id, 2, dungeons, rooms,

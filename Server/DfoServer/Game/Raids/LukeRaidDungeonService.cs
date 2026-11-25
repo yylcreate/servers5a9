@@ -15,47 +15,52 @@ internal sealed class LukeRaidDungeonService(RaidRegistry registry, PartyService
         (policy.CardRoute is { } cards && !cards.MatchesObjects(objects) ? "luke-card-route-object-catalog-changed" : null) ??
         (policy.FixedRoute is { } route && !route.MatchesObjects(objects) ? "luke-fixed-route-object-catalog-changed" : null);
 
-    public PartyDungeonNotice[] Select(GameSession leader, int dungeon, PartySnapshot? party) => SelectCore(leader, dungeon, party);
+    public PartyDungeonNotice[] Select(GameSession leader, int dungeon, PartySnapshot? party) => SelectCore(leader, dungeon, party).Notices;
 
-    public PartyDungeonNotice[] OpenSelection(GameSession leader, PartySnapshot? party) => SelectCore(leader, null, party);
+    public (PartyDungeonNotice[] Notices, string? Rejection) OpenSelection(GameSession leader, PartySnapshot party) =>
+        SelectCore(leader, null, party);
 
-    PartyDungeonNotice[] SelectCore(GameSession leader, int? dungeon, PartySnapshot? party)
+    (PartyDungeonNotice[] Notices, string? Rejection) SelectCore(GameSession leader, int? dungeon, PartySnapshot? party)
     {
         var raid = registry.FindCurrent(leader, leader.SelectionEpoch);
-        if (party is null || !parties.IsCurrent(party) || raid is not { Type: 1, Started: { } start } || UnavailableReason is not null ||
-            !party.Members.Any(member => member.Slot == party.Leader && ReferenceEquals(member.Actor.Session, leader))) return [];
+        if (party is null || !parties.IsCurrent(party)) return ([], "luke-party-stale");
+        if (raid is not { Type: 1, Started: { } start }) return ([], "luke-raid-not-started");
+        if (UnavailableReason is { } unavailable) return ([], unavailable);
+        if (!party.Members.Any(member => member.Slot == party.Leader && ReferenceEquals(member.Actor.Session, leader)))
+            return ([], "luke-not-party-leader");
         var anchor = raid.Members.SingleOrDefault(member => ReferenceEquals(member.Actor.Session, leader));
-        if (anchor is null || anchor.Squad is not (1 or 2)) return [];
+        if (anchor is null || anchor.Squad is not (1 or 2)) return ([], "luke-squad-unassigned");
         var members = raid.Members.Where(member => member.Squad == anchor.Squad).OrderBy(member => member.Slot).ToArray();
         if (members.Length is < 1 or > 4 || members.Length != party.Members.Length ||
             members.Any(member => !party.Members.Any(other => ReferenceEquals(member.Actor.Session, other.Actor.Session) &&
-                ReferenceEquals(member.Actor.Owner, other.Actor.Owner) && member.Actor.Character == other.Actor.Character.Id))) return [];
-        return AccountOwners.Lease.ExecuteGroup(members.Select(member => (member.Actor.Owner, member.Actor.Character)).ToArray(), () =>
+                ReferenceEquals(member.Actor.Owner, other.Actor.Owner) && member.Actor.Character == other.Actor.Character.Id))) return ([], "luke-squad-party-mismatch");
+        return AccountOwners.Lease.ExecuteGroup<(PartyDungeonNotice[], string?)>(members.Select(member => (member.Actor.Owner, member.Actor.Character)).ToArray(), () =>
         {
-            if (!parties.IsCurrent(party) || members.Any(member => !MemberCurrent(member))) return [];
+            if (!parties.IsCurrent(party) || members.Any(member => !MemberCurrent(member))) return ([], "luke-member-stale");
             var battle = leader.CurrentRaidBattle(anchor.Actor);
-            if (battle is not { Kind: RaidKind.Luke } || battle.HasPendingTransition || battle.Instance != start.InstanceId) return [];
+            if (battle is not { Kind: RaidKind.Luke } || battle.Instance != start.InstanceId) return ([], "luke-battle-stale");
+            if (battle.HasPendingTransition) return ([], "luke-phase-transition-pending");
             var view = battle.View;
-            if (!battle.LukePhaseOpen(view.Phase)) return [];
+            if (!battle.LukePhaseOpen(view.Phase)) return ([], "luke-phase-not-open");
             var route = dungeon is { } target ? battle.CaptureLukeRoute(view.Phase, target, policy.FixedRoute, policy.CardRoute) : null;
             int? selectedMaze = dungeon is { } mazeDungeon ? battle.UsesLukeRoute(view.Phase) ? route?.MazeOrdinal : policy.Maze(view.Phase, mazeDungeon) : null;
             if (dungeon is { } chosen && (battle.UsesLukeRoute(view.Phase) !=
                 (view.Phase == 0 && (policy.FixedRoute is not null || policy.CardRoute is not null)) || selectedMaze is null ||
                 !view.Dungeons.TryGetValue(chosen, out var state) || state != RaidDungeonState.Open ||
-                members.Any(member => !battle.AllowsLukeMemberRoute(member.Actor, view.Phase, chosen)))) return [];
+                members.Any(member => !battle.AllowsLukeMemberRoute(member.Actor, view.Phase, chosen)))) return ([], "luke-dungeon-not-open");
             var admissions = members.Select(member => new RaidDungeonAdmission(start.InstanceId, member.Actor, view.Phase,
                 member.Squad, catalog, () => MemberCurrent(member), id => Allows(battle, view.Phase, id) &&
                     battle.AllowsLukeMemberRoute(member.Actor, view.Phase, id), RaidKind.Luke)
                 { LukePolicy = policy, Battle = battle, LukeObjects = objects }).ToArray();
             if (admissions.Any(admission => !ReferenceEquals(admission.Actor.Session.CurrentRaidBattle(admission.Actor), battle) ||
-                !admission.Actor.Session.CanBeginRaidDungeonSelection(admission))) return [];
+                !admission.Actor.Session.CanBeginRaidDungeonSelection(admission))) return ([], "luke-member-scene-unavailable");
             // 空15只建立全分队的原生选图上下文，不预选地图或预留Run；直入同样必须先建立scene2。
             var fromTown = admissions.Select(admission => admission.Actor.Session.Phase == SessionPhase.Town).ToArray();
-            return admissions.Select((admission, index) => new PartyDungeonNotice(PartyDungeonNoticeKind.RaidSelection,
+            return (admissions.Select((admission, index) => new PartyDungeonNotice(PartyDungeonNoticeKind.RaidSelection,
                 party.Members.Single(member => ReferenceEquals(member.Actor.Session, admission.Actor.Session)), party.Members,
                 Selection: dungeon is { } selected ? admission.Actor.Session.InstallRaidDungeonSelection(
                     new(admission, selected, selectedMaze!.Value) { Route = route }) : admission.Actor.Session.InstallRaidDungeonMenu(admission),
-                SceneTransition: fromTown[index])).ToArray();
+                SceneTransition: fromTown[index])).ToArray(), null);
         });
 
         bool MemberCurrent(RaidMember member)

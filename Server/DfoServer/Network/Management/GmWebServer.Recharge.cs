@@ -23,15 +23,18 @@ internal static partial class GmWebServer
 
     static async Task<IResult> RechargeRequest(HttpContext context, IGmWebData data, SemaphoreSlim requests, bool writing)
     {
-        if (!requests.Wait(0)) return Results.Json(new { ok = false, error = "充值请求繁忙，请稍后查询" }, statusCode: 429);
+        bool acquired = false;
+        using var readDeadline = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
         try
         {
             if (!context.Request.HasJsonContentType())
                 return Results.Json(new { ok = false, error = "请求必须是JSON" }, statusCode: 415);
             if (context.Request.ContentLength is not (> 0 and <= 2048))
                 return Results.Json(new { ok = false, error = "请求正文长度无效" }, statusCode: 413);
+            // 解析与基本字段校验在信号量之外限时完成，避免慢速未认证请求体耗尽全部并发槽位。
+            readDeadline.CancelAfter(TimeSpan.FromSeconds(5));
             using var body = await JsonDocument.ParseAsync(context.Request.Body,
-                new JsonDocumentOptions { MaxDepth = 8 }, context.RequestAborted);
+                new JsonDocumentOptions { MaxDepth = 8 }, readDeadline.Token);
             var value = body.RootElement;
             if (value.ValueKind != JsonValueKind.Object) throw new InvalidDataException("请求必须是JSON对象");
             string[] allowed = writing ? ["ticket", "ticketKey", "kind", "amount"] : ["ticket", "ticketKey"];
@@ -53,6 +56,9 @@ internal static partial class GmWebServer
                 command = "recharge-ticket " + token + " " + key.ToString(CultureInfo.InvariantCulture) + " " +
                     kindValue.GetString() + " " + amount.ToString(CultureInfo.InvariantCulture);
             }
+            if (!requests.Wait(0))
+                return Results.Json(new { ok = false, error = "充值请求繁忙，请稍后查询" }, statusCode: 429);
+            acquired = true;
             // 仅转发已验证的两类固定票据命令，复用原owner、资产事务及错误合同。
             string reply = data.Command(command);
             if (reply.StartsWith("ERR ", StringComparison.Ordinal))
@@ -63,6 +69,10 @@ internal static partial class GmWebServer
             if (receipt.GetProperty("account").GetString() != account) throw new IOException("充值账号回执不匹配");
             return Results.Json(new { ok = true, result = receipt.Clone() });
         }
+        catch (OperationCanceledException) when (readDeadline.IsCancellationRequested && !context.RequestAborted.IsCancellationRequested)
+        {
+            return Results.Json(new { ok = false, error = "充值请求超时，请重试" }, statusCode: 408);
+        }
         catch (Exception error) when (error is InvalidDataException or JsonException)
         {
             return Results.Json(new { ok = false, error = "充值请求无效，请从游戏内重新打开充值页" }, statusCode: 400);
@@ -71,6 +81,9 @@ internal static partial class GmWebServer
         {
             return Results.Json(new { ok = false, uncertain = writing, error = "结果未确认，请查询余额核对，不要重复提交" }, statusCode: 502);
         }
-        finally { requests.Release(); }
+        finally
+        {
+            if (acquired) requests.Release();
+        }
     }
 }

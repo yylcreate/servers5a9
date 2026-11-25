@@ -20,11 +20,12 @@ internal static class DevelopmentGmExtendedTests
     public static void RunResources(TownCatalog towns, ItemResources resources, PvfArchive pvf, QuestCatalog quests, DfoServer.GameWorld.Characters.CharacterCatalog characters)
     {
         int before = TestCheck.Count;
-        using var f = new MailboxPersistenceTests.Fixture();
+        using var f = new MailboxPersistenceTests.Fixture(quests: quests);
         f.OtherOwner.Dispose();
         var mailbox = new MailboxService(f.Repository, resources.Items, resources.GoldLimits, resources.EpicPieces);
         var catalog = new DevelopmentCatalog(pvf, resources, quests) { Stats = new DfoServer.Game.Characters.CharacterStatComputer(characters), NpcFavor = new NpcFavorCatalog(pvf) };
         MarriagePersistenceTests.RunDirectResources(catalog);
+        DevelopmentEquipmentSlotTests.Run(catalog);
         string Answer(string line, GameSession? session = null) => DevelopmentGm.Answer(line, "other", f.Repository, f.Owners,
             _ => session, mailbox, resources.Items, catalog: catalog);
         JsonElement Json(string text)

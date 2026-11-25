@@ -56,14 +56,20 @@ internal static class InventoryMoveService
         bool cargoStackTargetEcho = IsCargo(request.Source.List) && request.Destination.List == InventoryListType.Main &&
             request.DestinationItemId == 0 && source is { Core.IsStackable: true } &&
             destination is { Core.IsStackable: true } && source.Core.ItemId == destination.Core.ItemId;
+        // 取出发送器与存入共用029E10D0→029CA9D0源容器回显：拖到已占用背包格时写0或源仓库同号格模板。
+        // 与反向存入一致接受该回显，随后按同一规则并入同模板堆或改投第一个可用背包格，不覆盖目标物品。
+        bool cargoTakeoutTargetEcho = IsCargo(request.Source.List) && request.Destination.List == InventoryListType.Main &&
+            destination is not null && (request.DestinationItemId == 0 || sourceContainerEcho);
         bool destinationMatches = destination is null && (CargoCell(request.Destination, request.DestinationItemId) || sourceContainerEcho) ||
             (destination?.Core.ItemId ?? 0) == request.DestinationItemId || avatarEmptyTargetEcho || cargoStackTargetEcho ||
+            cargoTakeoutTargetEcho ||
             destination is not null && IsCargo(request.Destination.List) &&
             (request.DestinationItemId == 0 || CargoCell(request.Destination, request.DestinationItemId) || sourceContainerEcho);
         bool throwOntoOccupied = source is not null && destination is not null && destinationMatches &&
-            IsCargo(request.Destination.List) &&
             destination.Core.ItemId != request.DestinationItemId &&
-            (request.DestinationItemId == 0 || CargoCell(request.Destination, request.DestinationItemId) || sourceContainerEcho);
+            (IsCargo(request.Destination.List) &&
+                (request.DestinationItemId == 0 || CargoCell(request.Destination, request.DestinationItemId) || sourceContainerEcho) ||
+                cargoTakeoutTargetEcho);
         // 空源格与真实卸装无法区分，必须执行真实移动，不能按入城时间吞掉玩家操作。
         // 只保留实际源格已占用、源编号却为0的登录复述兼容；这种请求无法合法卸入该格。
         if (loginWearRestatement && source is not null && IsLoginWearRestatement(request, destination))
@@ -102,6 +108,9 @@ internal static class InventoryMoveService
             destination = null;
         }
         bool movesCreatureSkin = IsCreatureSkin(sourceSlot) || IsCreatureSkin(destinationSlot);
+        if (Game.Creatures.CreatureResourceSafety.Blocks(destinationSlot, source.Core.ItemId) ||
+            destination is not null && Game.Creatures.CreatureResourceSafety.Blocks(sourceSlot, destination.Core.ItemId))
+            return InventoryResult.Reject(CannotMoveItem) with { RejectReason = Game.Creatures.CreatureResourceSafety.UnavailableReason };
         if (movesCreatureSkin)
         {
             if (!ValidCreatureSkinItem(source) || destination is not null && !ValidCreatureSkinItem(destination))
@@ -249,11 +258,7 @@ internal static class InventoryMoveService
 
         // 护石槽 vacated 时仍留有任一枚已装符文：三孔按装备槽连续编号，符文本体留在原槽。
         bool VacatesOccupiedSockets(InventorySlot from, InventorySlot to) =>
-            from != to && from.List == InventoryListType.Equipment &&
-            from.Index is ItemSlotBoundService.TalismanEquipmentStart or ItemSlotBoundService.TalismanEquipmentEnd &&
-            Enumerable.Range(0, 3).Any(offset => before.Find(new(InventoryListType.Talisman,
-                (short)(ItemSlotBoundService.EquippedRuneStart +
-                    (from.Index - ItemSlotBoundService.TalismanEquipmentStart) * 3 + offset))) is not null);
+            from != to && ItemSlotBoundService.HasEquippedTalismanRunes(before, from);
 
         void DecreaseSource()
         {
@@ -308,6 +313,7 @@ internal static class InventoryMoveService
             return false;
         if (position.List != InventoryListType.Equipment)
             return true;
+        if (Game.Creatures.CreatureResourceSafety.Blocks(position, core.ItemId)) return false;
         var template = catalog.Get(core.ItemId);
         if (template.PvpFreeEquipment && !character.IsPvpPrivate) return false;
         if (core.Kind == ItemKind.Talisman)
@@ -335,9 +341,10 @@ internal static class InventoryMoveService
         bool matchesSlot = template.EquipmentSlot == position.Index ||
             core.Kind == ItemKind.Avatar && template.EquipmentSlot == 9 && position.Index == 11 ||
             template.EquipmentSlot == 12 && position.Index == 24 && character.Job == 11 && (character.GrowType & 0x0f) == 4;
-        // 宠物容器先核对物品部位；角色等级、职业和技能不能代替宠物成长系统的规则。
+        // 宠物蛋不能进入穿戴槽；旧实例的 SealFlag 可能为 0，仍以模板判断。
+        // 角色等级、职业和技能不能代替宠物成长系统的规则。
         if (core.Kind is ItemKind.Creature or ItemKind.CreatureEquipment)
-            return matchesSlot;
+            return matchesSlot && (core.Kind != ItemKind.Creature || template.CreatureSubType != 1);
         return matchesSlot && WearLevelSatisfied(character, template, utcSeconds ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds(), contracts, core) &&
             (template.Jobs & (1 << character.Job)) != 0 &&
             RequiredSkillSatisfied(character, template);

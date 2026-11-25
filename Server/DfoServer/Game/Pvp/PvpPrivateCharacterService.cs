@@ -1,4 +1,6 @@
+using System.Collections.Immutable;
 using DfoServer.Game.Characters;
+using DfoServer.Game.Inventory.Models;
 using DfoServer.GameWorld.Characters;
 using DfoServer.GameWorld.Items;
 using DfoServer.GameWorld.Towns;
@@ -23,5 +25,24 @@ internal sealed class PvpPrivateCharacterService(CharacterCatalog characters,Pvp
         }
         catch(Exception error) when(error is InvalidDataException or NotSupportedException or KeyNotFoundException or OverflowException)
         {reason=error.Message;return false;}
+    }
+
+    public static InventoryPlan? StripPvpFreeEquipmentPlan(Character expected, ItemCatalog items)
+    {
+        var remaining = ImmutableArray.CreateBuilder<InventoryItem>(expected.Inventory.Items.Length);
+        bool changed = false;
+        foreach (var item in expected.Inventory.Items)
+        {
+            if (item.Position.List != InventoryListType.AccountCargo && items.Get(item.Core.ItemId).PvpFreeEquipment)
+            {
+                changed = true;
+                continue;
+            }
+            remaining.Add(item);
+        }
+        return changed
+            ? new(expected.Inventory, expected.Inventory with { Items = remaining.ToImmutable() },
+                "pvp_private_convert_strip", new(expected))
+            : null;
     }
 }

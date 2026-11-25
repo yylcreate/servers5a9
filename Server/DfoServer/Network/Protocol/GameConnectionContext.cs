@@ -6,9 +6,8 @@ using DfoServer.Network.Builders;
 
 namespace DfoServer.Network.Protocol;
 
-internal sealed record PartyCardTemplate(DfoServer.Game.Dungeons.PartyDungeonInstance Instance,
-    DfoServer.Game.Dungeons.FormalDungeonReceipt Receipt, byte[] Body);
-internal sealed record DungeonSupportScene(DfoServer.Game.Dungeons.FormalDungeonReceipt Receipt, uint Serial);
+internal sealed record PartyCardScene(DfoServer.Game.Dungeons.PartyDungeonInstance Instance,
+    DfoServer.Game.Dungeons.FormalDungeonReceipt Receipt);
 
 internal sealed class GameConnectionContext(ConnectionContext connection, AccountOwners.Lease owner, GameSession session, GameConnectionSender sender,
     IGameConnectionActivity? activity = null, ChannelIdentity channel = default)
@@ -20,7 +19,7 @@ internal sealed class GameConnectionContext(ConnectionContext connection, Accoun
     internal (long Epoch, int Week)? Strongway2019EventDisplay { get; set; }
     // 本连接当前目录的账号材料显示槽；余额仍只取Selected的钱包，不进入实体库存。
     internal (long Epoch, int[] ItemIds)? ActivityCalendarItems { get; set; }
-    internal PartyCardTemplate? PartyCardTemplate { get; set; }
+    internal PartyCardScene? PartyCardScene { get; set; }
     internal DfoServer.Network.Projection.FiendwarCounterRoom? FiendwarCounterRoom { get; set; }
     internal DfoServer.Game.Dungeons.FiendwarKeyLeaseMessage? FiendwarWrittenOffer { get; set; }
     internal DfoServer.Network.Projection.AntonNativeRoom? AntonNativeRoom { get; set; }
@@ -28,6 +27,10 @@ internal sealed class GameConnectionContext(ConnectionContext connection, Accoun
     internal volatile DungeonSupportScene? SupportPartyScene;
     internal uint SupportCommandSequence { get; set; }
     internal Func<Task>? AfterDispatch { get; set; }
+    internal (long Epoch, int Version)? EpicCollectionDisplay { get; set; }
+    internal (long Epoch, string Nonce, long RequestedAt)? EpicCollectionSubscription { get; set; }
+    internal (long Epoch, int Version, string Nonce)? EpicCollectionGalleryDisplay { get; set; }
+    internal Func<Task>? RefreshEpicCollection { get; set; }
     internal DfoServer.Network.Projection.ServerEventProjection? ServerEvents { get; set; }
     internal DfoServer.Network.Projection.DailyAttendanceProjection? DailyAttendance { get; set; }
     internal DfoServer.Network.Projection.MonsterMockBattleProjection? MonsterMockBattle { get; set; }
@@ -98,6 +101,7 @@ internal sealed class GameConnectionContext(ConnectionContext connection, Accoun
     internal Dictionary<DfoServer.GameWorld.Raids.RaidTimer, DfoServer.Network.Projection.LukeTimerDisplay> LukeTimerDisplays { get; } = [];
     internal Dictionary<byte, (Guid Instance, int Phase, int Target)> PreyMarkerDisplays { get; } = [];
     internal DfoServer.Network.Projection.PreyBoardingProjection? PreyBoarding { get; set; }
+    internal DfoServer.Network.Projection.FiendwarResidentEntryProjection? FiendwarResidentEntry { get; set; }
     internal DfoServer.Network.Projection.LukePhaseExitProjection? LukePhaseExit { get; set; }
     // 只重试本连接已经开过窗的引导终局回候战。断线后的新连接没有这份槽。
     internal DfoServer.Network.Projection.PreyGuideWaitingRetry PreyGuideWaiting { get; } = new();

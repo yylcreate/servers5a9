@@ -53,7 +53,8 @@ internal static class SqliteWriteGate
             int high = Volatile.Read(ref peak);
             while (running > high && Interlocked.CompareExchange(ref peak, running, high) != high)
                 high = Volatile.Read(ref peak);
-            SqliteDbDiagnostics.Report("gate_wait", action, ElapsedMilliseconds(requested), sql);
+            try { SqliteDbDiagnostics.Report("gate_wait", action, ElapsedMilliseconds(requested), sql); }
+            catch { }
         }
         else
         {
@@ -68,7 +69,8 @@ internal static class SqliteWriteGate
         catch
         {
             // BEGIN 失败（外部 writer 占满忙等上限等）：闸门必须立刻归还，否则整个进程再也写不进去。
-            SqliteDbDiagnostics.Report("begin_transaction", action, ElapsedMilliseconds(entered), sql);
+            try { SqliteDbDiagnostics.Report("begin_transaction", action, ElapsedMilliseconds(entered), sql); }
+            catch { }
             Release(acquired);
             throw;
         }
@@ -146,8 +148,11 @@ internal sealed class SqliteWriteLease : IDisposable
         disposed = true;
         try
         {
+            try { Transaction.Dispose(); }
+            catch { }
             // 先按"准入→释放"计时：这段就是本次写事务占用 writer 的完整时长，超阈值即记录持有者。
-            SqliteDbDiagnostics.Report("write_transaction", action, SqliteWriteGate.ElapsedMilliseconds(entered), sql);
+            try { SqliteDbDiagnostics.Report("write_transaction", action, SqliteWriteGate.ElapsedMilliseconds(entered), sql); }
+            catch { }
         }
         finally
         {

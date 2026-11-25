@@ -705,12 +705,12 @@ internal static class MailboxPersistenceTests
         public Character Receiver { get; set; }
         public Character Other { get; }
         public long Now { get; } = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        public Fixture(TimeProvider? clock = null)
+        public Fixture(TimeProvider? clock = null, DfoServer.GameWorld.Quests.QuestCatalog? quests = null)
         {
             SenderOwner = Owners.Acquire("sender", () => { });
             ReceiverOwner = Owners.Acquire("receiver", () => { });
             OtherOwner = Owners.Acquire("other", () => { });
-            Repository = new(Path, promotionClock: clock);
+            Repository = new(Path, quests, promotionClock: clock);
             Sender = Repository.Create(SenderOwner, new("Sender", new(38, 1, 450, 234, 0), null) { Level = 95,
                 Inventory = new([
                     new(0, new(InventoryListType.Main, 9), new(50002, ItemKind.Equipment, 999999998) { Rune = 4, Random0 = new(1, 2, 3),

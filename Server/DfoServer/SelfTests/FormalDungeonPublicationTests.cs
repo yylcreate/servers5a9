@@ -955,7 +955,8 @@ internal static class FormalDungeonPublicationTests
         public System.Collections.Immutable.ImmutableArray<DfoServer.Game.Raids.RaidClearCount> ReadRaidClearCounts(AccountOwners.Lease owner, ushort character,
             System.Collections.Immutable.ImmutableArray<DfoServer.Game.Raids.RaidClearPeriod> periods) => inner.ReadRaidClearCounts(owner, character, periods);
         public System.Collections.Immutable.ImmutableArray<DfoServer.Game.Adventure.AdventureWeeklyCharacter> ReadAdventureWeeklyRoster(
-            AccountOwners.Lease owner, int week) => inner.ReadAdventureWeeklyRoster(owner, week);
+            AccountOwners.Lease owner, DateTimeOffset now, DfoServer.GameWorld.Dungeons.DungeonIncountCatalog? incounts = null,
+            DfoServer.Game.Raids.RaidWeeklyCycle? lukeCycle = null) => inner.ReadAdventureWeeklyRoster(owner, now, incounts, lukeCycle);
         public System.Collections.Immutable.ImmutableArray<byte> ReadAdventureWeeklyConfig(AccountOwners.Lease owner) => inner.ReadAdventureWeeklyConfig(owner);
         public void WriteAdventureWeeklyConfig(AccountOwners.Lease owner, System.Collections.Immutable.ImmutableArray<byte> slots) => inner.WriteAdventureWeeklyConfig(owner, slots);
         public void InitializeAdventure(AccountOwners.Lease owner, DfoServer.GameWorld.Adventure.AdventureCatalog catalog, DateTimeOffset now) => inner.InitializeAdventure(owner, catalog, now);
@@ -1079,6 +1080,13 @@ internal static class FormalDungeonPublicationTests
         public DfoServer.Game.Dungeons.PreyNormalProgress LoadPreyNormalProgress(AccountOwners.Lease owner, ushort characterId) => inner.LoadPreyNormalProgress(owner, characterId);
         public DfoServer.Game.Dungeons.AntonNormalProgress LoadAntonNormalProgress(AccountOwners.Lease owner, ushort characterId) => inner.LoadAntonNormalProgress(owner, characterId);
         public DfoServer.Game.Dungeons.DazzlementTowerState LoadDazzlementTower(AccountOwners.Lease owner) => inner.LoadDazzlementTower(owner);
+        public DfoServer.Game.Dungeons.DazzlementTowerProgress LoadDazzlementTowerProgress(AccountOwners.Lease owner, ushort characterId) => inner.LoadDazzlementTowerProgress(owner, characterId);
+        public (DfoServer.Game.Dungeons.DazzlementTowerState State, DfoServer.Game.Dungeons.DazzlementTowerProgress Progress) LoadDazzlementTowerSnapshot(AccountOwners.Lease owner, ushort characterId) => inner.LoadDazzlementTowerSnapshot(owner, characterId);
+        public DfoServer.Game.Dungeons.DazzlementClaimResult ClaimDazzlementTowerRewards(AccountOwners.Lease owner, Character expected,
+            DfoServer.Game.Dungeons.DazzlementTowerAdmission period, DfoServer.GameWorld.Dungeons.DazzlementTowerCatalog catalog,
+            IReadOnlyList<DfoServer.Game.Dungeons.DazzlementRewardSelection> selections, DfoServer.GameWorld.Items.ItemCatalog items,
+            DfoServer.GameWorld.Items.GoldLimitCatalog goldLimits, DfoServer.GameWorld.Items.EpicPieceCatalog pieces,
+            DateTimeOffset utcNow) => inner.ClaimDazzlementTowerRewards(owner, expected, period, catalog, selections, items, goldLimits, pieces, utcNow);
         public DfoServer.Game.Dungeons.GriefTowerProgress ReadGriefTower(AccountOwners.Lease owner, ushort characterId) => inner.ReadGriefTower(owner, characterId);
         public DfoServer.Game.Dungeons.DungeonSpecialEntryUsage LoadSpecialEntryUsage(AccountOwners.Lease owner, Character expected, int day, DfoServer.Game.Dungeons.DungeonSpecialEntryKind kind) => inner.LoadSpecialEntryUsage(owner, expected, day, kind);
         public DfoServer.Game.Dungeons.DungeonDespairProgress LoadDespairProgress(AccountOwners.Lease owner, Character expected) => inner.LoadDespairProgress(owner, expected);
@@ -1091,6 +1099,8 @@ internal static class FormalDungeonPublicationTests
         public QuestLifecycleCommit CommitQuestLifecycle(AccountOwners.Lease owner, QuestLifecyclePlan plan) => inner.CommitQuestLifecycle(owner, plan);
         public QuestQuickClearCommit CommitQuestQuickClear(AccountOwners.Lease owner, QuestQuickClearPlan plan) => inner.CommitQuestQuickClear(owner, plan);
 
+        internal void ArmSettlementLoss() { loseSettlement = true; settlementCalls = 0; }
+        internal void DisarmSettlementLoss() => loseSettlement = false;
         public DungeonSettlementCommit CommitDungeonSettlement(AccountOwners.Lease owner, Character expected, SinglePlayerDungeonRun run,
             PreparedDungeonSettlement prepared, CharacterGrowthCatalog catalog, InventoryPlan? cardInventory = null, bool mailCardItem = false,DungeonCardDelivery? premiumDelivery = null,
             bool grantLuckyStar = false, int luckyStarLimit = 0, bool recommendedClear = false)

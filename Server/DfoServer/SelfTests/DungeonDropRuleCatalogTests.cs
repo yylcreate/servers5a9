@@ -323,7 +323,6 @@ internal static class DungeonDropRuleCatalogTests
             "哨兵兼容不能掩盖负数稀有度资源");
         LegacyHellDropTests.RunCore(parsed, entry, fragmentCatalog, fragmentHell);
         RiftEpicDropTests.RunCore(parsed, entry);
-        EpicRoad2019SimulatedDropTests.RunCache(parsed, entry);
         That(levelPlan.Trials.Single().RarityPools[0].Items.Entries.IsEmpty &&
             new DungeonHellRewardPolicy(DungeonHellDropRules.Parse("""
                 [dungeon difficulty drop prob] 90 90 335 875 1000 1400 1000

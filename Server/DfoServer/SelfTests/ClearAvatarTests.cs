@@ -206,6 +206,39 @@ internal static class ClearAvatarTests
         }
         That(InventoryCloneAppearanceService.PlanCleanup(Role([originalSource, duplicate, linked]), catalog).Plan is { Changed: false },
             "重选时原件仍存在则保留克隆效果与全部详情");
+        var savedParts = Enumerable.Range(0, 5).Select(slot => AvatarSocket.Empty((byte)slot)).ToImmutableArray();
+        var saved = new AvatarPreset(0, "城镇搭配", [new(3, duplicate.Uid, (uint)duplicate.Core.ItemId, 0, 5, 6, savedParts)]);
+        var cleanupRole = Role([duplicate, linked]);
+        cleanupRole = cleanupRole with { Inventory = cleanupRole.Inventory with { AvatarPresets = new(1, [saved], 0) } };
+        var cleanedOnLogin = InventoryCloneAppearanceService.PlanCleanup(cleanupRole, catalog).Plan!.After;
+        That(cleanedOnLogin.Find(linked.Position)?.Avatar?.ClearAvatarId == 0 &&
+             cleanedOnLogin.AvatarPresets.Find(0) == saved,
+            "重登清理当前穿戴的克隆引用时保留另一套已经保存的城镇搭配");
+        var savedRelated = saved with
+        {
+            Parts = [new(3, linked.Uid, (uint)linked.Core.ItemId, 103, 7, 8, savedParts, originalSource.Uid)]
+        };
+        cleanupRole = cleanupRole with
+        {
+            Inventory = cleanupRole.Inventory with { AvatarPresets = new(1, [savedRelated], 0) }
+        };
+        var cleanedPreset = InventoryCloneAppearanceService.PlanCleanup(cleanupRole, catalog).Plan!.After.AvatarPresets.Find(0);
+        That(cleanedPreset?.Parts is [{ ItemUid: 33, ClearAvatarId: 0, ClearAvatarSourceUid: 0,
+            Color1: 0, Color2: 0 } part] && part.Sockets == savedParts,
+            "同一预设部位只清理失效克隆引用和染色，保留装扮实例及孔位");
+        var inactive = savedRelated with { Slot = 1 };
+        var unwornClone = linked with { Position = new(InventoryListType.Avatar, 3) };
+        var anotherSource = duplicate with { Position = new(InventoryListType.Avatar, 2) };
+        unwornClone = unwornClone with { Avatar = unwornClone.Avatar! with { ClearAvatarSourceUid = anotherSource.Uid } };
+        var olderPreset = inactive with { Slot = 2, Parts = [inactive.Parts[0] with { ClearAvatarSourceUid = 0 }] };
+        var multiPreset = Role([unwornClone, anotherSource]);
+        multiPreset = multiPreset with { Inventory = multiPreset.Inventory with { AvatarPresets = new(3, [saved, inactive, olderPreset], 0) } };
+        var cleanInactive = InventoryCloneAppearanceService.PlanCleanup(multiPreset, catalog).Plan!.After;
+        That(cleanInactive.AvatarPresets.Find(0) == saved && cleanInactive.AvatarPresets.ActiveSlot == 0 &&
+             cleanInactive.AvatarPresets.Find(1)?.Parts.Single().ClearAvatarId == 0 &&
+             cleanInactive.AvatarPresets.Find(2) == olderPreset &&
+             cleanInactive.Find(unwornClone.Position) == unwornClone,
+            "逐个清理未穿戴预设的失效原件，保留同一装扮的有效克隆和旧档回退来源");
         var legacy = linked with { Avatar = linked.Avatar! with { ClearAvatarSourceUid = 0 } };
         That(InventoryCloneAppearanceService.PlanCleanup(Role([originalSource, legacy]), catalog).Plan!.After.Find(linked.Position)!.Avatar!.ClearAvatarId == 0,
             "历史无来源UID的克隆清理外观，不猜测同模板原件");

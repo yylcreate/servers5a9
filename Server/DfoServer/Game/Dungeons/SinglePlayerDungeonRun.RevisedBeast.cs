@@ -58,10 +58,13 @@ internal sealed partial class SinglePlayerDungeonRun
         if (RevisedBeastTerminal is { Success:true }) FreezeRevisedBeastTerminal(true);
     }
 
+    internal bool CanFinishRevisedBeastOnDeathTimeout => entry.IsRevisedBeast && entry.RevisedBeastEncounter is not null &&
+        RevisedBeastAnneStage is not null && RevisedBeastTerminal is null && !HasPendingDeath && !HasPendingSettlement &&
+        Phase == SinglePlayerDungeonPhase.Dungeon;
+
     internal bool FinishRevisedBeastOnDeathTimeout()
     {
-        if (!entry.IsRevisedBeast || entry.RevisedBeastEncounter is null || RevisedBeastAnneStage is null || RevisedBeastTerminal is not null ||
-            HasPendingDeath || HasPendingSettlement || Phase != SinglePlayerDungeonPhase.Dungeon) return false;
+        if (!CanFinishRevisedBeastOnDeathTimeout) return false;
         identity=identity with { Epoch=checked(identity.Epoch+1) };
         Phase=SinglePlayerDungeonPhase.Settlement;
         FreezeRevisedBeastTerminal(false);

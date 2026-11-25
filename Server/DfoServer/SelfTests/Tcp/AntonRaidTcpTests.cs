@@ -9,7 +9,7 @@ using static DfoServer.Testing.TcpPeer;
 
 namespace DfoServer.Testing;
 
-// 独立按客户端读宽解码；覆盖最低十人与满团五个分队，未闭合成功链时仍不得假开战。
+// 独立按客户端读宽解码；覆盖编队门槛与满团五个分队。
 internal static partial class AntonRaidTcpTests
 {
     public static async Task RunAsync(ServerOptions source, string root, TcpTestResources resources)
@@ -57,7 +57,7 @@ internal static partial class AntonRaidTcpTests
             uint key = U32(list, 4);
             That((key >> 16 & 255) == 19, "招募key属于实际频道19");
             Until(leader, 0, 591); Bytes(Until(leader, 1, 664).Body, Build(w => { w.Write((byte)1); w.Write(key); }), "创建成功key");
-            leader.Send(666); Bytes(Until(leader, 1, 666).Body, [0, 22, 0], "未配置覆盖时单人按真实PVF十人门槛拒绝");
+            leader.Send(666); Bytes(Until(leader, 1, 666).Body, [0, 19, 0], "未配置文件时单人达到人数门槛，未编队仍拒绝");
             observer.Send(667, [0, 0]); Bytes(Until(observer, 1, 667).Body, [1], "候战登记");
             bool listed = false;
             Drain(observer, packet => { if (packet.Opcode == 590) listed |= U32(packet.Body) == 1 && U32(packet.Body, 4) == key; });
@@ -85,7 +85,7 @@ internal static partial class AntonRaidTcpTests
                 That(complete && removed, "新成员收到完整成员表，候战订阅者收到移除");
                 if (index == 8)
                 {
-                    leader.Send(666); Bytes(Until(leader, 1, 666).Body, [0, 22, 0], "九人不足十人门槛");
+                    leader.Send(666); Bytes(Until(leader, 1, 666).Body, [0, 19, 0], "九人达到人数门槛，未编队仍拒绝");
                     peers[1].Send(666); Bytes(Until(peers[1], 1, 666).Body, [0, 8, 0], "非队长优先拒绝，不被人数或资源原因覆盖");
                 }
                 if (index == 9)
@@ -337,8 +337,8 @@ internal static partial class AntonRaidTcpTests
         await fixture.StopAsync();
         var starts = fixture.Events().Where(e => e.GetProperty("Kind").GetString() == "raid_start_request")
             .Select(e => e.GetProperty("Detail")).Where(e => e.GetProperty("Reason").GetString() == "squads-unassigned").ToArray();
-        That(starts.Length == 5 && starts.Count(e => e.GetProperty("Members").GetInt32() == 10) == 2 &&
-            starts.Count(e => e.GetProperty("Members").GetInt32() == 20) == 3 && starts.All(e => e.GetProperty("Error").GetInt32() == 19 &&
+        That(starts.Select(e => e.GetProperty("Members").GetInt32()).SequenceEqual([1, 9, 10, 10, 20, 20, 20]) &&
+            starts.All(e => e.GetProperty("Error").GetInt32() == 19 &&
             e.GetProperty("MissingDungeons").GetInt32() == 0 && e.GetProperty("MissingMaps").GetInt32() == 0 &&
             e.GetProperty("MissingFormalDungeons").GetInt32() == 14 && e.GetProperty("MissingFormalMaps").GetInt32() == 0 &&
             e.GetProperty("TutorialScripts").GetInt32() == 14 && e.GetProperty("MissingItems").GetInt32() == 0 &&

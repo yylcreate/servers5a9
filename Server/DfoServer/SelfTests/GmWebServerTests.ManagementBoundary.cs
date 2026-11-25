@@ -81,6 +81,43 @@ internal static partial class GmWebServerTests
         foreach (string path in new[] { "/api/status", "/api/packets", "/api/packets/sessions", "/api/packets/status" })
             await BoundaryResult(disabled, ManagementRequest(path, "GET", server, server, clientPort), 404, false,
                 "关闭管理后共同边界也不执行管理或包handler：" + path);
+
+        // 动态网卡快照短周期刷新与失败收紧：被收回的本地IP在TTL到期后必须失效，失败时清空旧集合。
+        var dynamicClock = new ConsumableUseSessionTests.FakeClock();
+        var dynamicIps = new List<IPAddress> { IPAddress.Parse(otherLocal) };
+        bool failDynamicSnapshot = false;
+        int dynamicReads = 0;
+        var dynamicFailures = new List<string>();
+        var dynamicBoundary = GmWebServer.CreateRequestBoundary(gmPort, true, () =>
+        {
+            dynamicReads++;
+            if (failDynamicSnapshot) throw new NetworkInformationException();
+            return dynamicIps;
+        }, dynamicFailures.Add, dynamicClock, TimeSpan.FromSeconds(30));
+        await BoundaryResult(dynamicBoundary, ManagementRequest("/api/accounts", "GET", otherLocal, server, gmPort), 200, true,
+            "动态网卡初始包含本地IP时放行");
+        dynamicIps.Clear();
+        dynamicClock.Advance(TimeSpan.FromSeconds(29));
+        await BoundaryResult(dynamicBoundary, ManagementRequest("/api/accounts", "GET", otherLocal, server, gmPort), 200, true,
+            "刷新周期内保持缓存，未频繁枚举网卡");
+        That(dynamicReads == 1, "刷新周期内只读一次快照");
+        dynamicClock.Advance(TimeSpan.FromSeconds(1));
+        await BoundaryResult(dynamicBoundary, ManagementRequest("/api/accounts", "GET", otherLocal, server, gmPort), 403, false,
+            "30秒刷新后已移除的网卡IP立即失效");
+        That(dynamicReads == 2, "达到刷新周期重新读取活动网卡");
+        dynamicIps.Add(IPAddress.Parse(otherLocal));
+        dynamicClock.Advance(TimeSpan.FromSeconds(30));
+        await BoundaryResult(dynamicBoundary, ManagementRequest("/api/accounts", "GET", otherLocal, server, gmPort), 200, true,
+            "恢复网卡IP并在下一周期刷新后重新放行");
+        failDynamicSnapshot = true;
+        dynamicClock.Advance(TimeSpan.FromSeconds(30));
+        await BoundaryResult(dynamicBoundary, ManagementRequest("/api/accounts", "GET", otherLocal, server, gmPort), 403, false,
+            "刷新异常fail-closed清空旧本地网卡IP");
+        await BoundaryResult(dynamicBoundary, ManagementRequest("/api/accounts", "GET", server, server, gmPort), 200, true,
+            "刷新异常后真实本机监听IP仍放行");
+        await BoundaryResult(dynamicBoundary, ManagementRequest("/api/accounts", "GET", "127.0.0.1", server, gmPort), 200, true,
+            "刷新异常后回环仍放行");
+
         await ManagementBoundaryHostsAsync();
     }
 

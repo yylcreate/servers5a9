@@ -22,7 +22,7 @@ internal static class AvatarDyeTcpTests
         using (var owner = new AccountOwners().Acquire(fixture.Options.DevelopmentAccount, () => { }))
             repository.Create(owner, new("DyeTcp", resources.Towns.Room, resources.Towns.InitialReturn)
             {
-                Job = 3, Level = 16, AcceptedStoryLevel = 1, Skills = resources.Characters.Get(3).Skills,
+                Job = 3, Level = 30, AcceptedStoryLevel = 1, Skills = resources.Characters.Get(3).Skills,
                 Inventory = new([avatar,
                     new(0, new(InventoryListType.Main, 74), InventoryRewardGrantService.Create(items.Get(490704677), 2)),
                     new(0, new(InventoryListType.Main, 75), InventoryRewardGrantService.Create(items.Get(2660674)))], Gold: 4321)
@@ -74,9 +74,49 @@ internal static class AvatarDyeTcpTests
             peer.Send(498, [74, 0, 0, 0]); peer.Expect(1, 498, [0, 0, 0]); peer.Barrier();
             That(before == Snapshot(), "末瓶后源槽清空，重放请求不继续染色或增加revision");
         }
+        using (var peer = Open(fixture))
+        {
+            peer.Select(); peer.Barrier();
+            peer.Send(19, Build(writer =>
+            {
+                writer.Write((byte)1);
+                writer.Write((short)0);
+                writer.Write(406560053);
+                writer.Write(1);
+                writer.Write((byte)3);
+                writer.Write((short)1);
+                writer.Write(0);
+                writer.Write(0);
+                writer.Write(-1);
+                writer.Write((ushort)0);
+            }));
+            Bytes(peer.Expect(1, 19).Body, [1, 1, 0, 0, 1, 0, 0, 0, 3, 1, 0], "漂染后的普通发型以原实例穿戴");
+            peer.Expect(0, 0x063F);
+            CheckWornColor(peer.Expect(0, 2).Body, peer.Expect(0, 2).Body);
+            peer.Barrier();
+        }
+        using (var peer = Open(fixture))
+        {
+            var packets = peer.Select();
+            CheckWornColor(packets[2].Body, packets[3].Body);
+            peer.Barrier();
+            That(Colors() is [[1L, 0L]] && TargetIdentity() == identities,
+                "真实穿戴和重连使用漂染后的同一实例，保持颜色与其余属性");
+        }
         await fixture.StopAsync();
         That(fixture.Query("PRAGMA integrity_check") is [["ok"]] && fixture.Query("PRAGMA foreign_key_check").Length == 0,
             "漂染无新增UID、孤立详情或外键损坏");
+
+        static void CheckWornColor(byte[] actor, byte[] player)
+        {
+            int actorSlot = 134 + NameWidth("DyeTcp");
+            That(actor[actorSlot] == 1 && U32(actor, actorSlot + 1) == 406560053 &&
+                U32(actor, actorSlot + 5) == 4 && U16(actor, actorSlot + 9) == 1 && U16(actor, actorSlot + 11) == 0,
+                "场景外观发布真实发型以及漂染提交的颜色");
+            That(player[127] == 1 && U32(player, 128) == 406560053 &&
+                U32(player, 187) == 4 && U16(player, 191) == 1 && U16(player, 193) == 0,
+                "本人穿戴发布真实发型以及漂染提交的颜色");
+        }
 
         object[][] Colors() => fixture.Query("SELECT json_extract(detail,'$.Color1'),json_extract(detail,'$.Color2') FROM inventory_avatar_details");
         string TargetIdentity() => fixture.Snapshot("SELECT item_uid,item_core FROM character_inventory_items WHERE json_extract(item_core,'$.ItemId')=406560053") +

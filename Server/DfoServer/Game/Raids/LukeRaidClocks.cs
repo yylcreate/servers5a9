@@ -154,6 +154,7 @@ internal sealed class LukeRaidClocks(TimeProvider clock, ILukeRaidLifecycleStore
                     try { changed |= Battle.AcceptLukeSettlement(candidate, receipt) is not null; }
                     catch (Exception error)
                     { Battle.FaultLukeClock(this); Report("receipt", error); Dispose(); return; }
+                    Battle.PublishClearAnnouncement();
                 }
                 if (!IsStopped && Battle.PendingAntonSettlement() is not null)
                 {

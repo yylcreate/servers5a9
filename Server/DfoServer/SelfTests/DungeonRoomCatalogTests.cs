@@ -356,10 +356,11 @@ internal static partial class DungeonRoomCatalogTests
             merman.Monsters.Skip(1).All(monster => monster.NpcParameter is null && monster.PlacementKind == "[fixed]" &&
                 monster.RankKind == "[normal]" && monster.Modifiers.Count == 0),
             "Q3487真实91548保留完整五怪原序、首NPC0/dummy/Boss及后续四行，不吞参数或下一怪物");
+        // 可选支援兵名单随资源版本增减；只核对原APC55430唯一保留、全部按原阵营/等级解析且不重复，独立NPC1000不被monster内NPC参数替代。
         That(merman.AiCharacters.Count(actor => actor.Id == 55430) == 1 &&
-            merman.AiCharacters.All(actor => actor.Id is 55430 or 20900 or 5409 or 9986 or 74990 or 19973 &&
-                actor.Faction == "[character]" && actor.RankKind == "[normal]") &&
+            merman.AiCharacters.All(actor => actor.Faction == "[character]" && actor.RankKind == "[normal]") &&
             merman.AiCharacters.Select(actor => actor.Id).Distinct().Count() == merman.AiCharacters.Count &&
+            merman.AiCharacters.All(actor => actor.Id != merman.Monsters[0].MonsterId) &&
             merman.NpcMetadataError is null && merman.Npcs is [{ Id: 1000 }],
             "91548保留原APC55430、可选支援兵和独立NPC1000，不被monster内NPC参数替代");
         var mermanPlan = DungeonMonsterPlan.FromRoom(merman,1,100,mermanDungeon.BasisLevel);

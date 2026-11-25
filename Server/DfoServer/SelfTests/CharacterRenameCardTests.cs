@@ -41,8 +41,8 @@ internal static class CharacterRenameCardTests
         var body = Body(2, "旧名字", "新名字");
         That(CharacterRenameRequests.Complete(body) == new CharacterRenameRequest(2, "旧名字", "新名字", 1),
             "135依次保留名册行、旧名、新名及原因");
-        foreach (byte[] invalid in new byte[][] { [], [1], body[..^1], [.. body, 0] })
-            Reject<InvalidDataException>(() => CharacterRenameRequests.Complete(invalid), "改名正文截断和多余尾部拒绝");
+        foreach (byte[] invalid in new byte[][] { [], [1], body[..^1], [.. body, 0], [2, 1, 0, 0, 0, 0x81, 1, 0, 0, 0, 0x41, 1] })
+            Reject<InvalidDataException>(() => CharacterRenameRequests.Complete(invalid), "改名正文截断、多余尾部和非法CP936编码拒绝");
         foreach (byte[] invalid in new byte[][] { [], [1], [1, 0, 0] })
             Reject<InvalidDataException>(() => CharacterRenameRequests.Use(invalid), "更名卡不猜测额外容器或模板");
         string root = Path.Combine(Path.GetTempPath(), "S5A9-rename-" + Guid.NewGuid().ToString("N"));

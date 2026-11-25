@@ -125,8 +125,10 @@ internal static class LegacyHellDropTests
                         Enumerable.Range(range.Minimum, range.Maximum - range.Minimum + 1).Where(level => level % 5 == 0).Select(level => (byte)level)),
                     id + "每条真实迷宫的史诗池包含完整地区等级，不混入邻区装备");
                 var boosted = plan.WithEpicDropBonus(100).Trials[0];
-                That(boosted.RarityPools[4].Threshold - boosted.RarityPools[3].Threshold == 14000,
-                    id + "真实奖励七档分布接受史诗药剂");
+                int epicWidth = plan.Trials[0].RarityPools[4].Threshold - plan.Trials[0].RarityPools[3].Threshold;
+                That(epicWidth > 0 && boosted.RarityPools[^1].Threshold == DungeonRarityThresholds.Denominator &&
+                    boosted.RarityPools[4].Threshold - boosted.RarityPools[3].Threshold == Math.Min(2 * epicWidth, DungeonRarityThresholds.Denominator),
+                    id + "真实奖励七档分布接受史诗药剂，史诗区间按当前资源翻倍");
                 if (dungeon.IsInfernoDungeon)
                 {
                     if (maze.IsInfernoSpecial) specialMazes++;

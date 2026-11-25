@@ -10,6 +10,7 @@ internal static partial class GuildAppearanceTcpTests
 {
     public static async Task RunAsync(ServerOptions source, string root, TcpTestResources resources)
     {
+        GuildAppearanceTests.RunCore();
         int before = Count;
         await using var fixture = new TcpTestFixture(source, Path.Combine(root, "guild-appearance"), resources: resources);
         var repository = new CharacterRepository(fixture.Database);
@@ -77,12 +78,13 @@ internal static partial class GuildAppearanceTcpTests
             Drain(master); Drain(member);
             That(fixture.Query("SELECT public_funds FROM guilds WHERE guild_id=96") is [[2000L]],
                 "同值网络重试不重复收费");
+            fixture.Sql("UPDATE guilds SET tier=2 WHERE guild_id=96");
             master.Send(834, Aura(1, 0));
-            var masterPackets = Drain(master, 7);
-            var memberPackets = Drain(member, 7);
+            var masterPackets = Drain(master, 7, expectedAura: (masterId, 1u, 0u, (byte)2));
+            var memberPackets = Drain(member, 7, expectedAura: (memberId, 1u, 0u, (byte)2));
             That(!masterPackets.Contains((1, 834)) && masterPackets.Contains((0, 70)) && memberPackets.Contains((0, 70)) &&
                 fixture.Query("SELECT mark,aura_mark,aura_frame FROM guild_appearance WHERE guild_id=96") is [[7L, 1L, 0L]],
-                "真实834保存后发送权威信息，不伪造同号成功ACK");
+                "真实834保存后发送权威信息及USERINFO subtype=6光环包，不伪造同号成功ACK");
             master.Send(834, Aura(uint.MaxValue, 0));
             That(!Drain(master).Contains((1, 834)) &&
                 fixture.Query("SELECT aura_mark,aura_frame FROM guild_appearance WHERE guild_id=96") is [[1L, 0L]],
@@ -103,14 +105,23 @@ internal static partial class GuildAppearanceTcpTests
         using (var master = Open(fixture))
         using (var member = Open(fixture, "20001"))
         {
-            Enter(master, 7); Enter(member, 7);
-            Drain(master); Drain(member);
+            Enter(master, 7, expectedAura: (masterId, 1u, 0u, (byte)2));
+            Enter(member, 7, expectedAura: (memberId, 1u, 0u, (byte)2));
+            master.Send(1426);
+            Drain(master);
+            member.Send(1426);
+            Drain(member, expectedPeerAura: (masterId, 1u, 0u, (byte)2));
+            Drain(master, expectedPeerAura: (memberId, 1u, 0u, (byte)2));
             master.Send(8, Build(writer => { writer.Write(memberId); writer.Write((byte)3); }));
             byte[] peerActor = master.Expect(0, 2).Body;
             That(U16(peerActor, 121) == memberId, "重启重登后公开资料返回目标成员Actor");
             GuildAppearanceTests.AssertActorMark(peerActor, 7);
             That(master.Expect(0, 2).Body[0] == 3, "目标公会会标与公开资料一起返回");
             Drain(master);
+            master.Send(834, Aura(uint.MaxValue, uint.MaxValue));
+            Drain(master, 7, expectedAura: (masterId, uint.MaxValue, uint.MaxValue, (byte)2));
+            Drain(member, 7, expectedAura: (memberId, uint.MaxValue, uint.MaxValue, (byte)2),
+                expectedPeerAura: (masterId, uint.MaxValue, uint.MaxValue, (byte)2));
         }
         await fixture.StopAsync();
         That(fixture.Query("PRAGMA integrity_check") is [["ok"]] &&
@@ -155,11 +166,13 @@ internal static partial class GuildAppearanceTcpTests
     }
     static byte[] Aura(uint mark, uint frame) => Build(writer => { writer.Write(mark); writer.Write(frame); });
     static byte[] Text(string value) => GuildApplicationTests.Text(value);
-    static HashSet<(byte Kind, ushort Opcode)> Drain(TcpPeer peer, uint? expectedMark = null)
+    static HashSet<(byte Kind, ushort Opcode)> Drain(TcpPeer peer, uint? expectedMark = null,
+        (ushort CharacterId, uint Mark, uint Frame, byte Tier)? expectedAura = null,
+        (ushort CharacterId, uint Mark, uint Frame, byte Tier)? expectedPeerAura = null)
     {
         peer.Send(156, Text("GLookBarrier"));
         var packets = new HashSet<(byte Kind, ushort Opcode)>();
-        int actors = 0;
+        int actors = 0, selfAuras = 0, peerAuras = 0;
         for (int guard = 0; guard < 128; guard++)
         {
             var packet = peer.Read();
@@ -168,22 +181,40 @@ internal static partial class GuildAppearanceTcpTests
                 GuildAppearanceTests.AssertActorMark(packet.Body, mark);
                 actors++;
             }
+            if (packet is { Kind: 0, Opcode: 2 } && packet.Body[0] == 6)
+            {
+                ushort targetId = U16(packet.Body, 5);
+                if (expectedAura is { } self && targetId == self.CharacterId)
+                {
+                    GuildAppearanceTests.AssertGuildAura(packet.Body, self.CharacterId, self.Mark, self.Frame, self.Tier);
+                    selfAuras++;
+                }
+                if (expectedPeerAura is { } other && targetId == other.CharacterId)
+                {
+                    GuildAppearanceTests.AssertGuildAura(packet.Body, other.CharacterId, other.Mark, other.Frame, other.Tier);
+                    peerAuras++;
+                }
+            }
             if (packet is { Kind: 0, Opcode: 487 }) peer.CheckGuildPassiveBuffs(packet);
             if (packet.Kind == 1 && packet.Opcode == 156)
             {
                 Bytes(packet.Body, [1], "外观请求后的查重哨兵成功");
                 That(expectedMark is null || actors > 0, "公会会标刷新实际重发Actor，不能只验证数据库或70通知");
+                That(expectedAura is null || selfAuras > 0, "本人收到USERINFO subtype=6公会装饰光环包");
+                That(expectedPeerAura is null || peerAuras > 0, "同场景同伴收到USERINFO subtype=6公会装饰光环包");
                 return packets;
             }
             packets.Add((packet.Kind, packet.Opcode));
         }
         throw new InvalidOperationException("Guild appearance reply did not reach request barrier");
     }
-    static void Enter(TcpPeer peer, uint? expectedMark = null)
+    static void Enter(TcpPeer peer, uint? expectedMark = null,
+        (ushort CharacterId, uint Mark, uint Frame, byte Tier)? expectedAura = null,
+        (ushort CharacterId, uint Mark, uint Frame, byte Tier)? expectedPeerAura = null)
     {
         peer.Send(8, [255, 255, 2]);
         peer.Send(4, Build(writer => writer.Write((ushort)0)));
-        int actors = 0;
+        int actors = 0, selfAuras = 0, peerAuras = 0;
         for (int guard = 0; guard < 256; guard++)
         {
             var packet = peer.Read();
@@ -192,10 +223,27 @@ internal static partial class GuildAppearanceTcpTests
                 GuildAppearanceTests.AssertActorMark(packet.Body, mark);
                 actors++;
             }
+            if (packet is { Kind: 0, Opcode: 2 } && packet.Body[0] == 6)
+            {
+                ushort targetId = U16(packet.Body, 5);
+                if (expectedAura is { } self && targetId == self.CharacterId)
+                {
+                    GuildAppearanceTests.AssertGuildAura(packet.Body, self.CharacterId, self.Mark, self.Frame, self.Tier);
+                    selfAuras++;
+                }
+                if (expectedPeerAura is { } other && targetId == other.CharacterId)
+                {
+                    GuildAppearanceTests.AssertGuildAura(packet.Body, other.CharacterId, other.Mark, other.Frame, other.Tier);
+                    peerAuras++;
+                }
+            }
             if (packet is { Kind: 0, Opcode: 124 })
             {
                 That(expectedMark is null || actors > 0, "重启重登实际接收带持久会标的Actor");
-                peer.ReadWeeklyDungeon(); Drain(peer); return;
+                That(expectedAura is null || selfAuras > 0, "重启重登本人实际接收USERINFO subtype=6光环包");
+                peer.ReadWeeklyDungeon();
+                var drained = Drain(peer, expectedAura: expectedPeerAura is not null && peerAuras == 0 ? expectedPeerAura : null);
+                return;
             }
         }
         throw new InvalidOperationException("Guild appearance TCP did not enter town");

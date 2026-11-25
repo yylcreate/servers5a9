@@ -1,4 +1,7 @@
+using DfoServer.Game.Inventory.Models;
+using DfoServer.GameWorld.Items;
 using DfoServer.Network.Builders;
+using DfoServer.Network.Builders.Inventory;
 using static DfoServer.Testing.TestCheck;
 
 namespace DfoServer;
@@ -14,9 +17,13 @@ internal static class TradePacketTests
         Bytes(TradePackets.MoveAck(0, 9, 1, 4, 3), Convert.FromHexString("0100090001000000040300"), "放入物品ACK");
         Bytes(TradePackets.MoveAck(4, 3, 1, 0, 9), Convert.FromHexString("0104030001000000000900"), "取回物品ACK");
         Bytes(TradePackets.MoveAck(4, 0, 1111, 0, 0), Convert.FromHexString("0104000057040000000000"), "取回金币ACK");
-        var item = TradePackets.ChangedItem(3, 27800, 0x047ddcef, 45);
-        That(item.Length == 123 && item.AsSpan(0, 12).SequenceEqual(Convert.FromHexString("0300986C0000EFDC7D04002D")) &&
-            !item.AsSpan(12).ContainsAnyExcept((byte)0), "交易物品展示行保留大端耐久和固定宽度");
+        Bytes(InventoryPackets.MoveRejected(0, 4, 1), [0, 1, 0, 0, 4], "放入拒绝ACK保留两端列表，不让客户端越读");
+        var item = TradePackets.ChangedItem(3, new ItemCore(27800, ItemKind.Equipment, 1) { Durability = 45 }, 1);
+        That(item.Length == 123 && item.AsSpan(0, 12).SequenceEqual(Convert.FromHexString("0300986C0000FEC99A3B002D")) &&
+            !item.AsSpan(12).ContainsAnyExcept((byte)0), "非堆叠装备保留既有预览、耐久和固定宽度");
+        var stack = TradePackets.ChangedItem(3, new ItemCore(490712248, ItemKind.Consumable, 5) { Extension120 = 1 }, 2);
+        That(stack.Length == 123 && stack.AsSpan(0, 10).SequenceEqual(Convert.FromHexString("0300B8AC3F1D02000000")) &&
+            stack[120] == 1, "交易限次堆叠按报价量2预览，不发送库存总量5或装备标记，并保留原次数状态");
         var gold = TradePackets.ChangedGold(100);
         That(gold.Length == 123 && gold.AsSpan(0, 10).SequenceEqual(Convert.FromHexString("00000000000064000000")) &&
             !gold.AsSpan(10).ContainsAnyExcept((byte)0), "交易金币行编码金额");

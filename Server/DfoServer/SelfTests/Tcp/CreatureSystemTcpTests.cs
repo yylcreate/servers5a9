@@ -14,6 +14,8 @@ internal static class CreatureSystemTcpTests
 {
     public static async Task RunAsync(ServerOptions options, string root, TcpTestResources resources)
     {
+        CreatureResourceSafetyTests.Run(resources);
+        await CreatureResourceSafetyTests.RunTcpAsync(options, root, resources);
         CreatureSessionTests.Run(resources.Towns, resources.Characters);
         DungeonSettlementTests.RunCreatures(resources.Archive, resources.ItemResources);
         CreatureQuestTests.Run(resources);

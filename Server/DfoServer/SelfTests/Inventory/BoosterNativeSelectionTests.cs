@@ -136,7 +136,7 @@ internal static class BoosterNativeSelectionTests
         foreach (var core in new[] { new ItemCore(10007740, ItemKind.Consumable, 1) { EquipmentLockId = 1 },
             new ItemCore(10007740, ItemKind.Consumable, 1) { ExpireTime = 2_000_000_000 } })
             Reject(fixture, fixture.Role() with { Inventory = new([new(10000, new(InventoryListType.Main, 65), core)]) }, "源锁与源过期拒绝无消耗");
-        foreach (var (expiration, expected) in new[] { (new ItemExpiration(), 0), (new ItemExpiration(Days: 2), 2_000_172_800),
+        foreach (var (expiration, expected) in new[] { (new ItemExpiration(), 0), (new ItemExpiration(Days: 2), 2_000_239_200),
             (new ItemExpiration(DailyDelete: 1), 2_000_066_400) })
         {
             fixture.Put(Template(10007742) with { Expiration = expiration });

@@ -32,7 +32,18 @@ internal readonly record struct LocatedSkillSwitchItem(
     SkillSwitchItemBinding Binding,
     byte ListType,
     ushort Slot,
-    InventoryItem Item);
+    InventoryItem Item)
+{
+    public bool CanRestoreFromCharacterInfo => Item.Position.List switch
+    {
+        InventoryListType.Main => true,
+        InventoryListType.Avatar => Binding.EquipmentPart <= 11 && Item.Avatar is not null,
+        InventoryListType.Equipment => Slot == Binding.EquipmentPart && (Binding.EquipmentPart > 11 || Item.Avatar is not null),
+        InventoryListType.Pet => Binding.EquipmentPart is >= 26 and <= 29,
+        InventoryListType.GuildMedal => Binding.EquipmentPart == 32,
+        _ => false
+    };
+}
 
 internal sealed record SkillSwitchInventoryState(ushort SkillId, ImmutableArray<SkillSwitchItemBinding> Items)
 {
@@ -88,30 +99,71 @@ internal sealed record SkillSwitchInventoryState(ushort SkillId, ImmutableArray<
     {
         Validate();
         if (Items.IsEmpty) return this;
-        var byUid = inventory.Items.Where(item => item.Uid > 0 && (IsCarriedContainer(item.Position.List) || item.Position.List == InventoryListType.PersonalCargo))
-            .GroupBy(item => item.Uid).ToDictionary(group => group.Key, group => group.ToArray());
-        var retained = Items.Where(binding => byUid.TryGetValue(binding.ItemUid, out InventoryItem[]? matches) &&
-            matches.Length == 1 && matches[0].Core.ItemId == binding.ItemId)
+        var byUid = FindBoundItems(inventory, includePersonalCargo: true);
+        var retained = Items.Where(binding => byUid.TryGetValue(binding.ItemUid, out InventoryItem? item) &&
+            item?.Core.ItemId == binding.ItemId)
             .ToImmutableArray();
         return retained.Length == Items.Length ? this : this with { Items = retained };
+    }
+
+    public bool TouchesAnyBinding(
+        IReadOnlyList<InventorySlot> changedSlots,
+        InventoryIndex before,
+        InventoryIndex after)
+    {
+        Validate();
+        if (Items.IsEmpty || changedSlots.Count == 0)
+            return false;
+        foreach (InventorySlot slot in changedSlots)
+        {
+            if (before.Find(slot) is { } prev && prev.Uid > 0 && ContainsUid(prev.Uid))
+                return true;
+            if (after.Find(slot) is { } curr && curr.Uid > 0 && ContainsUid(curr.Uid))
+                return true;
+        }
+        return false;
+    }
+
+    bool ContainsUid(long uid)
+    {
+        foreach (var binding in Items)
+            if (binding.ItemUid == uid)
+                return true;
+        return false;
     }
 
     public ImmutableArray<LocatedSkillSwitchItem> Locate(InventorySnapshot inventory)
     {
         Validate();
         if (Items.IsEmpty) return [];
-        var byUid = inventory.Items.Where(item => item.Uid > 0 && IsCarriedContainer(item.Position.List))
-            .GroupBy(item => item.Uid).ToDictionary(group => group.Key, group => group.ToArray());
+        var byUid = FindBoundItems(inventory, includePersonalCargo: false);
         var located = ImmutableArray.CreateBuilder<LocatedSkillSwitchItem>();
         foreach (var binding in Items)
         {
-            if (!byUid.TryGetValue(binding.ItemUid, out InventoryItem[]? matches) || matches.Length != 1 ||
-                matches[0].Core.ItemId != binding.ItemId || matches[0].Position.Index < 0)
+            if (!byUid.TryGetValue(binding.ItemUid, out InventoryItem? item) ||
+                item is null || item.Core.ItemId != binding.ItemId || item.Position.Index < 0)
                 continue;
-            var item = matches[0];
             located.Add(new(binding, (byte)item.Position.List, checked((ushort)item.Position.Index), item));
         }
         return located.ToImmutable();
+    }
+
+    Dictionary<long, InventoryItem?> FindBoundItems(InventorySnapshot inventory, bool includePersonalCargo)
+    {
+        var bound = Items.Select(binding => binding.ItemUid).ToHashSet();
+        var matches = new Dictionary<long, InventoryItem?>(bound.Count);
+        foreach (var item in inventory.Items)
+        {
+            InventoryListType list = item.Position.List;
+            if (!bound.Contains(item.Uid) ||
+                !(IsCarriedContainer(list) || includePersonalCargo && list == InventoryListType.PersonalCargo))
+                continue;
+
+            // 同一作用范围内重复出现的 UID 无法确认物品归属。
+            if (!matches.TryAdd(item.Uid, item))
+                matches[item.Uid] = null;
+        }
+        return matches;
     }
 
     public static bool IsCarriedContainer(InventoryListType list) => list is

@@ -16,7 +16,7 @@ internal sealed class GmAccountDirectory(string path)
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
             SELECT a.account_id,a.disabled,a.revision,(SELECT count(*) FROM characters c WHERE c.account=a.account_id)
-            FROM accounts a ORDER BY a.account_id
+            FROM accounts a WHERE NOT EXISTS (SELECT 1 FROM retired_accounts r WHERE r.account_id=a.account_id) ORDER BY a.account_id
             """;
         using var reader = cmd.ExecuteReader();
         var rows = new List<GmAccountRow>();
@@ -29,7 +29,7 @@ internal sealed class GmAccountDirectory(string path)
     {
         using var db = database.Open();
         using var exists = db.CreateCommand();
-        exists.CommandText = "SELECT 1 FROM accounts WHERE account_id=$account";
+        exists.CommandText = "SELECT 1 FROM accounts WHERE account_id=$account AND NOT EXISTS (SELECT 1 FROM retired_accounts WHERE account_id=$account)";
         exists.Parameters.AddWithValue("$account", account);
         if (exists.ExecuteScalar() is null)
             return null;

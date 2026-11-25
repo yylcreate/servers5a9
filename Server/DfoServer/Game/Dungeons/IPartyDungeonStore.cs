@@ -20,6 +20,7 @@ internal sealed record PartyDungeonIncount(int Dungeon, DungeonIncountPeriod Per
 internal sealed record PartyDungeonEntryCommit(Character Character, ImmutableArray<DungeonEnterCount> EnterCounts)
 {
     public ImmutableArray<DfoServer.Game.Guild.GuildDungeonMembership> GuildMemberships { get; init; } = [];
+    public long EnteredAt { get; init; }
 }
 internal sealed record PartyDungeonExitReservation(AccountOwners.Lease Owner, Character Expected, Location Position, InventoryPlan? Inventory)
 {

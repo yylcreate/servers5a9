@@ -19,7 +19,7 @@ internal static class QuestQuestionProgress
             quest.Definition is not { Diagnostics.Length: 0 } definition) return false;
         var info = definition.Fields.Where(field => field.Name == "question info").ToArray();
         if (info is not [{ Children.Length: 0 }] || info[0].Values.Length is < 3 or > 129 ||
-            info[0].Values.Any(value => value.Type != 6 || value.Text is null)) return false;
+            info[0].Values.Any(value => value.Type is not (6 or 8) || value.Text is null)) return false;
         count = info[0].Values.Length-2;
         return true;
     }

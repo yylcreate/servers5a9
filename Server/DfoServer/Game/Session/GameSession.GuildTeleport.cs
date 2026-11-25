@@ -1,5 +1,7 @@
 using DfoServer.Game.Characters;
 using DfoServer.Game.Guild;
+using DfoServer.Game.Inventory.Models;
+using DfoServer.Game.Inventory.Services;
 using DfoServer.Game.Town;
 
 namespace DfoServer.Game.Session;
@@ -7,7 +9,7 @@ namespace DfoServer.Game.Session;
 internal sealed partial class GameSession
 {
     public Action<GuildTeleportStatus>? GuildTeleportStatusArrived { private get; set; }
-    public Func<TownTravelReceipt, Task>? GuildTeleportTravelArrived { private get; set; }
+    public Func<TownTravelReceipt, InventoryResult?, Task>? GuildTeleportTravelArrived { private get; set; }
     public Func<bool>? GuildTeleportBlocked { private get; set; }
 
     public GuildTeleportPeer? CaptureGuildTeleport(byte slot)

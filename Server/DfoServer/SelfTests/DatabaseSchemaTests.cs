@@ -240,6 +240,7 @@ internal static partial class DatabaseSchemaTests
         Directory.CreateDirectory(root);
         try
         {
+            DungeonBestClearTimeUpgrade(Path.Combine(root, "dungeon-best-clear-time"));
             ClearRewardResetUpgrade(root);
             InventoryItemRevisionUpgrade(root);
             GuildExtensionsUpgrade(root);
@@ -2695,6 +2696,9 @@ internal static partial class DatabaseSchemaTests
         // 正式战令186..189、197及在线活动191与周签到196追加这些表；按子表先行移除旧版本尚未发布的空结构。
         (int Version, string Table)[] tables =
         [
+            (217, "character_dazzlement_tower_clears"),
+            (217, "character_dazzlement_tower_progress"),
+            (216, "character_dungeon_best_clear_times"),
             (197, "account_battle_pass_deluxe_orders"),
             (196, "account_weekly_attendance"),
             (196, "weekly_attendance_season"),

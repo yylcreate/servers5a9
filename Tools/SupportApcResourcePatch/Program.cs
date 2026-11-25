@@ -3,12 +3,6 @@ using System.Text.Json;
 using PvfLib;
 
 Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-if(args is ["prepare-account-support",var accountPvf,var accountOutput])
-{
-    using var source=PvfArchive.Open(accountPvf);
-    AccountSupportDelta.Write(source,accountOutput);
-    return;
-}
 if (args is ["prepare-nen-emperor-utilities", var nenUtilityPvf, var nenUtilityOutput])
 {
     using var source = PvfArchive.Open(nenUtilityPvf);

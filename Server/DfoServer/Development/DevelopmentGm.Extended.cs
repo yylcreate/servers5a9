@@ -410,8 +410,13 @@ internal static partial class DevelopmentGm
             case DevelopmentAction.CharDelete:
             {
                 if (!string.Equals(args[0], request.Name, StringComparison.Ordinal)) throw new InvalidDataException("确认角色名与目标角色名不一致");
+                ushort? expectedId = args.Length > 1
+                    ? ushort.TryParse(args[1], out var id) && id != 0 ? id : throw new InvalidDataException("角色身份无效")
+                    : null;
                 Func<AccountOwners.Lease, Character, CharacterDeletion> delete = (lease, character) =>
                 {
+                    if (expectedId.HasValue && character.Id != expectedId.Value)
+                        throw new InvalidOperationException("角色名册已变化，请重新读取");
                     var target = repository.LoadDeletionTarget(lease, character.Slot);
                     if (target.Id != character.Id || target.Name != character.Name) throw new InvalidOperationException("角色名册已变化，请重试");
                     if (target.AdventureBusy) throw new InvalidDataException("角色正在冒险团远征中，无法删除");
@@ -500,13 +505,7 @@ internal static partial class DevelopmentGm
                 int seed = (int)Number(args[0], 29999);
                 if (!catalog.Quests.TryGet(seed, out _)) throw new InvalidDataException("任务目录没有这个任务: " + seed);
                 var character = Target(live, owners, repository, request, false, (_, value) => value);
-                var closure = new SortedSet<int>();
-                var queue = new Queue<int>([seed]);
-                while (queue.TryDequeue(out int current))
-                    if (closure.Add(current) && catalog.Quests.TryGet(current, out var quest))
-                        foreach (int pre in PrerequisiteGroup(catalog, quest, character.Job))
-                            if (pre is >= 1 and <= 29999 && catalog.Quests.TryGet(pre, out _)) queue.Enqueue(pre);
-                return CompleteQuests(repository, owners, live, request, [.. closure], character.CompletedQuests, catalog);
+                return CompleteQuests(repository, owners, live, request, QuestChainIds(catalog, [seed], character.Job), character.CompletedQuests, catalog);
             }
             case DevelopmentAction.QuestBatch:
             {
@@ -732,6 +731,17 @@ internal static partial class DevelopmentGm
             templates.Select(template => template.EquipmentSlot).Distinct().Count() != templates.Length)
             throw new InvalidDataException("套装成员、职业或部位与当前资源不符，整套未发放");
         return templates.OrderBy(template => template.EquipmentSlot).ToArray();
+    }
+
+    static ImmutableArray<int> QuestChainIds(DevelopmentCatalog catalog, IEnumerable<int> seeds, byte job)
+    {
+        var closure = new SortedSet<int>();
+        var queue = new Queue<int>(seeds);
+        while (queue.TryDequeue(out int current))
+            if (closure.Add(current) && catalog.Quests.TryGet(current, out var quest))
+                foreach (int pre in PrerequisiteGroup(catalog, quest, job))
+                    if (pre is >= 1 and <= 29999 && catalog.Quests.TryGet(pre, out _)) queue.Enqueue(pre);
+        return [.. closure];
     }
 
     static IReadOnlyList<int> PrerequisiteGroup(DevelopmentCatalog catalog, StoryQuest quest, byte job)

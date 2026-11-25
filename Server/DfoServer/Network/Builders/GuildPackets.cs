@@ -24,6 +24,13 @@ internal static class GuildPackets
         return stream.ToArray();
     }
 
+    public static byte[] HallWaitDeadline(uint nextCreditUnix)
+    {
+        byte[] body = new byte[4];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(body, nextCreditUnix);
+        return body;
+    }
+
     public static byte[] Entered(uint guildId, ushort characterId, string guildName, string characterName)
     {
         using var stream = new MemoryStream();

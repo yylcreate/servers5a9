@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Security.Cryptography;
+using DfoServer.Game.Characters;
 using DfoServer.Game.Currency;
 using DfoServer.Game.Dungeons;
 using DfoServer.Game.Inventory.Models;
@@ -42,6 +43,11 @@ internal sealed partial class DungeonHandler
         {
             context.Death?.ConfigurePartyDungeons(partyDungeons, parties);
             context.LukePhaseExit = new(context, partyDungeons, town, log, lukeLifecycle, raidStart, rooms);
+            if (fiendwarRaid is not null)
+                context.FiendwarResidentEntry = new(context, fiendwarRaid,
+                    encounter => PrepareFiendwarResidentAsync(context, encounter), PublishFiendwarKeyOffersAsync,
+                    error => log.Write("fiendwar_entry", new { Connection = context.Id,
+                        WaitingForKeys = false, Reason = "fiendwar-resident-dispatch-failed", Error = error.GetType().Name }));
             if (preyRaid is not null)
                 context.PreyBoarding = new(context,
                     (view, actor) => EnterPreyLandingAsync(context, view, actor),
@@ -120,6 +126,11 @@ internal sealed partial class DungeonHandler
                 "evildom_war_info", () => context.Session.CanPublishEvildomWar(view));
             if (warReward is not null)
             {
+                if (context.Session.TryClaimEvildomWarClearAnnouncement(warReward) &&
+                    context.Session.CaptureServerBroadcastGuard(context.Channel.ServerIndex) is { } announcementCurrent)
+                    context.Sender.Post(0, (ushort)NotiPacketType.SERVER_NOTICE_MESSAGE,
+                        ServerNoticePackets.Chat($"恭喜{notice.Recipient.Actor.Character.Name}成功通关魔界大战！"),
+                        "evildom_war_clear_announcement", announcementCurrent);
                 bool sent = false;
                 bool Guard() => sent = notice.Recipient.Actor.IsCurrent() && context.Session.CanPublishEvildomWar(view) &&
                     context.Session.CanPublishEvildomWarReward(warReward) && RewardRosterCurrent();
@@ -234,6 +245,14 @@ internal sealed partial class DungeonHandler
             foreach (var member in notice.Members)
                 await context.Notify(NotiPacketType.USER_STATE, DungeonPackets.DungeonPlayerState(member.Actor.Character.Id), "party_selection_state", Guard);
             await PublishPartyHostAsync(context, notice.Members, Guard);
+            if (BeastChannel.IsEntry(context.Session.ChannelEntry))
+            {
+                await town.RefreshRevisedBeastCountsAsync(context, Guard);
+                int dailyDungeon = RevisedBeastSelection.DailyDungeon(context.Session.DungeonBusinessNow);
+                await context.Notify(NotiPacketType.ENTER_SELECT_DUNGEON, DungeonPackets.RevisedBeastSelectNotice([dailyDungeon]),
+                    "party_revised_beast_selection", Guard);
+                return;
+            }
             RaidCombatProjection.Selection(context, Guard);
             // 与修炼场指定直入、TAG/帝国15相同：城镇直入先发42B空27建立scene2，585之后、28/29之前；已在选图的不重复打开。
             if (notice.Kind == PartyDungeonNoticeKind.RaidSelection && notice.SceneTransition)
@@ -253,6 +272,13 @@ internal sealed partial class DungeonHandler
         if (notice.Kind == PartyDungeonNoticeKind.Death && notice.Death is { } death)
         {
             await PublishDeathAsync(context, death, notice.Previous, death.MonsterKey, new { Party = true });
+            return;
+        }
+        if (notice.Kind == PartyDungeonNoticeKind.RevisedBeastDefeat && notice.Scene is { } defeat)
+        {
+            if (items is not null && goldLimits is not null && pieces is not null &&
+                context.Session.CanPublishFormalDungeon(defeat))
+                await RevisedBeastProjection.PublishAsync(context, items, goldLimits, pieces, log, rooms);
             return;
         }
         if (notice.Kind == PartyDungeonNoticeKind.Pickup)
@@ -297,7 +323,7 @@ internal sealed partial class DungeonHandler
         {
             await context.Notify(NotiPacketType.DUNGEON_EVENT_STORY_PAUSE, DungeonPackets.StoryPause(notice.Peer, notice.State, notice.Option),
                 "party_story_pause", Current);
-            if (notice.State == 1)
+            if (notice.State == 1 && notice.Members.Any(member => member.Actor.Character.Id == notice.Peer))
                 await context.Notify(NotiPacketType.USER_STATE, DungeonPackets.DungeonPlayerState(notice.Peer), "party_story_player_state", Current);
             return;
         }
@@ -331,20 +357,22 @@ internal sealed partial class DungeonHandler
                 GuildDungeonPartyBuffProjection.Post(context, clear: true);
                 if (notice.SceneTransition)
                     await context.Notify(NotiPacketType.ENTER_SELECT_DUNGEON, DungeonPackets.SelectionNotice(), "anton_hatchery_transition", Current);
-                if (scene.Entry.Hope is { } hope)
-                    await context.Reply(CmdPacketType.ACCEPT_QUEST, QuestPackets.Accepted(hope.Acceptance.QuestId,1,[]),
-                        "party_operation_hope_quest_assigned",Current);
                 if (notice.State == 1)
                 {
                     await context.Reply(CmdPacketType.EPLP_COMMAND, DungeonSettlementPackets.ResultCommand(1, (byte)DungeonResultOption.Retry), "party_result_retry", Current);
                     await PublishPartyHostAsync(context, notice.Members, Current);
                     await context.Notify(NotiPacketType.ENTER_SELECT_DUNGEON, DungeonPackets.SelectionNotice(), "party_retry_transition", Current);
                 }
+                // 希望再次挑战的任务31必须晚于27送达，否则27切换场景时OperationHopeManager清理会把新任务一并抹掉。
+                if (scene.Entry.Hope is { } hope)
+                    await context.Reply(CmdPacketType.ACCEPT_QUEST, QuestPackets.Accepted(hope.Acceptance.QuestId,1,[]),
+                        "party_operation_hope_quest_assigned",Current);
                 if (scene.Entry.RaidEntry?.Kind is DfoServer.Game.Raids.RaidKind.Anton or DfoServer.Game.Raids.RaidKind.Luke or DfoServer.Game.Raids.RaidKind.Prey)
                     await context.Notify(NotiPacketType.EPLP_RECHALLENGE, DungeonSettlementPackets.RetryEligibility(false),
                         "raid_entry_retry_disabled", Current);
                 await PublishPartyRosterAsync(context, notice.Members, Current);
                 await PublishPartyHostAsync(context, notice.Members, Current);
+                if (scene.Entry.IsRevisedBeast) await RevisedBeastCountProjection.RefreshAsync(context, rooms, Current);
                 await context.Notify(NotiPacketType.DUNGEON_INFO, DungeonPackets.Information(objectPlan), "party_dungeon_information", Current);
                 if (OrdinaryLukeProgress.Applies(scene.Entry)) await OrdinaryLukeSequenceProjection.RefreshAsync(context, Current);
                 if (PreyNormalProgress.Applies(scene.Entry)) await PreyNormalSequenceProjection.RefreshAsync(context, Current);
@@ -550,5 +578,7 @@ internal sealed partial class DungeonHandler
             await context.Reply(CmdPacketType.GET_ITEM, DungeonPickupPackets.Accepted(), "party_pickup_ack", Guard);
         if (result.PreviousQuests is { } previousQuests)
             await QuestProjection.ProgressAsync(context,previousQuests,picked.Character,Guard,"party_pickup_quests");
+        if (context.RefreshEpicCollection is { } refresh)
+            await refresh();
     }
 }

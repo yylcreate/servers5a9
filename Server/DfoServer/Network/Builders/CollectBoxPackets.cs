@@ -9,8 +9,10 @@ internal static class CollectBoxPackets
     {
         if (!result.Accepted)
             return Failure(result.Error);
-        return [box, box];
+        return Selected(box);
     }
+
+    internal static byte[] Selected(byte box) => [box, box];
 
     public static byte[] Mutation(CollectBoxResult result)
     {

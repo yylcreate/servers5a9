@@ -301,7 +301,8 @@ internal static class CargoTests
             That(!InventoryCargoService.AllowsInsert(source.Core, InventoryListType.AccountCargo, denied),
                 "缺少有效账号声明、禁入标记、PK专用装备及显式角色绑定仍拒绝入库");
         That(!InventoryCargoService.AllowsInsert(source.Core with { EquipmentLockId = 1 }, InventoryListType.AccountCargo, accountBead) &&
-            !InventoryCargoService.AllowsInsert(source.Core with { TradeRestriction = 1 }, InventoryListType.AccountCargo, accountBead),
+            !InventoryCargoService.AllowsInsert(source.Core with { TradeRestriction = 1 }, InventoryListType.AccountCargo, accountBead) &&
+            !InventoryCargoService.AllowsInsert(source.Core with { TradeRestriction = 2 }, InventoryListType.AccountCargo, accountBead),
             "新交易限制声明不绕过实例安全锁和交易限制");
         var limited = template with { AttachType = "[trade limit]" };
         catalog.PrefillTemplates(new Dictionary<int, DfoServer.GameWorld.Items.ItemTemplate> { [50] = limited });
@@ -315,6 +316,7 @@ internal static class CargoTests
                 "限次交易物品只在剩余次数大于0时可存账号仓库，低五位强化不冒充次数，存入不消费次数或改核心");
         }
         That(!InventoryCargoService.AllowsInsert(source.Core with { Attr = 32, TradeRestriction = 1 }, InventoryListType.AccountCargo, limited) &&
+            !InventoryCargoService.AllowsInsert(source.Core with { Attr = 32, TradeRestriction = 2 }, InventoryListType.AccountCargo, limited) &&
             !InventoryCargoService.AllowsInsert(source.Core with { Attr = 32, EquipmentLockId = 1 }, InventoryListType.AccountCargo, limited) &&
             !InventoryCargoService.AllowsInsert(source.Core with { Attr = 32 }, InventoryListType.AccountCargo, limited with { AccountCargoForbidden = true }),
             "限次交易资格不绕过实例限制、安全锁或账号仓库禁入");
@@ -458,10 +460,15 @@ internal static class CargoTests
                     result.Plan.After.Find(target.Position) == actualTarget with { Core = actualTarget.Core with { Value = 6 } },
                     "两仓自动取出兼容0及真实模板回显，完整合堆保原UID、目标排序锁和源余量 " + list);
             }
-            That(!InventoryMoveService.Plan(role, request with { DestinationItemId = 202 }, catalog, 0).Accepted &&
-                !InventoryMoveService.Plan(role with { Inventory = role.Inventory with
-                    { Items = [source, target with { Core = new(202, template.Kind, 4) }] } }, request, catalog, 0).Accepted,
-                "自动取出零回显不放宽未知非零编号或不同模板 " + list);
+            That(!InventoryMoveService.Plan(role, request with { DestinationItemId = 202 }, catalog, 0).Accepted,
+                "自动取出回显不放宽既非0也非源仓库同号格模板的未知编号 " + list);
+            // 零回显拖到不同模板占用格与存入同规则改投可用背包格，不覆盖目标。
+            var zeroOntoOther = InventoryMoveService.Plan(role with { Inventory = role.Inventory with
+                    { Items = [source, target with { Core = new(202, template.Kind, 4) }] } }, request, catalog, 0);
+            That(zeroOntoOther.Accepted && zeroOntoOther.Plan!.After.Find(target.Position) is { Core.ItemId: 202, Core.Value: 4 } &&
+                zeroOntoOther.Plan.After.Items.Single(item => item.Position.List == InventoryListType.Main && item.Position != target.Position)
+                    is { Core.ItemId: 201, Core.Value: 2 } && zeroOntoOther.Plan.After.Find(source.Position) is { Core.Value: 4 },
+                "零回显取出拖到不同模板占用格改投可用背包格，目标保持、源剩余正确 " + list);
             foreach (var blockedCore in new[] { target.Core with { Value = 100 }, target.Core with { Attr = 1 } })
             {
                 var blocked = target with { Core = blockedCore };
@@ -484,10 +491,34 @@ internal static class CargoTests
                 { Items = [source with { Core = source.Core with { ExpireTime = 1 } }, target] } }, request, catalog, 2).Accepted,
                 "自动取出回显兼容不绕过源期限 " + list);
             var equipment = source with { Core = new(203, GameWorld.Items.ItemKind.Equipment, 0) };
-            That(!InventoryMoveService.Plan(role with { Inventory = role.Inventory with
-                { Items = [equipment, target with { Position = new(InventoryListType.Main, 9), Core = equipment.Core }] } },
-                request with { Destination = new(InventoryListType.Main, 9) }, catalog, 0).Accepted,
-                "非堆叠装备不取得仓库自动合堆的零目标兼容 " + list);
+            var equipmentHolder = role with { Inventory = role.Inventory with
+                { Items = [equipment, target with { Position = new(InventoryListType.Main, 9), Core = equipment.Core }] } };
+            var equipmentRelocated = InventoryMoveService.Plan(equipmentHolder,
+                request with { Destination = new(InventoryListType.Main, 9) }, catalog, 0);
+            That(equipmentRelocated.Accepted && equipmentRelocated.Plan!.After.Find(new(InventoryListType.Main, 9))?.Uid == target.Uid &&
+                equipmentRelocated.Plan.After.Find(new(InventoryListType.Main, 3)) is { Core.ItemId: 203 } &&
+                equipmentRelocated.Plan.After.Find(equipment.Position) is null,
+                "非堆叠装备取出拖到已占用格与存入同规则改投第一个可用背包格，不覆盖目标 " + list);
+            // #1308：取出发送器与存入共用029E10D0→029CA9D0源容器回显；拖到已占用背包格时写0或源仓库同号格模板。
+            var quickStack = new InventoryItem(3, new(InventoryListType.Main, 5), source.Core with { Value = 4 });
+            var cargoMirrorItem = new InventoryItem(4, new(list, 5), new(202, template.Kind, 2));
+            var echoHolder = role with { Inventory = role.Inventory with { Items = [source, quickStack, cargoMirrorItem] } };
+            var ontoSame = new InventoryMoveRequest(source.Position, 1, 2, quickStack.Position, cargoMirrorItem.Core.ItemId, 0, -1, 0, 0);
+            var mergedEcho = InventoryMoveService.Plan(echoHolder, ontoSame, catalog, 0);
+            That(mergedEcho.Accepted && mergedEcho.Plan!.After.Find(quickStack.Position) is { Core.Value: 6 } &&
+                mergedEcho.Plan.After.Find(source.Position) is { Core.Value: 4 } &&
+                mergedEcho.Plan.After.Find(cargoMirrorItem.Position) == cargoMirrorItem,
+                "取出拖到同模板已占用格接受源仓库同号格模板回显并完整合堆 " + list);
+            var occupiedOther = new InventoryItem(5, new(InventoryListType.Main, 6), new(203, GameWorld.Items.ItemKind.Equipment, 1));
+            var blockedEcho = echoHolder with { Inventory = echoHolder.Inventory with { Items = [source, occupiedOther, cargoMirrorItem] } };
+            var relocatedEcho = InventoryMoveService.Plan(blockedEcho,
+                ontoSame with { Destination = new(InventoryListType.Main, 6), DestinationItemId = 0 }, catalog, 0);
+            That(relocatedEcho.Accepted && relocatedEcho.Plan!.After.Find(occupiedOther.Position) == occupiedOther &&
+                relocatedEcho.Plan.After.Find(new(InventoryListType.Main, 3)) is { Core.ItemId: 201, Core.Value: 2 } &&
+                relocatedEcho.Plan.After.Find(source.Position) is { Core.Value: 4 },
+                "取出拖到不同物品占用格改投第一个可用背包格，不覆盖目标 " + list);
+            That(!InventoryMoveService.Plan(echoHolder, ontoSame with { DestinationItemId = 999 }, catalog, 0).Accepted,
+                "取出目标回显仍拒绝既非0也非源仓库同号格模板的编号 " + list);
         }
     }
 

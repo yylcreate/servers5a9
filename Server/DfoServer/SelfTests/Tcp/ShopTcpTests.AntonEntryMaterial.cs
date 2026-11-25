@@ -12,7 +12,7 @@ internal static partial class ShopTcpTests
 {
     public static async Task RunAntonEntryMaterialAsync(ServerOptions source, string root, TcpTestResources resources)
     {
-        const int item = 10096296, material = 10093971, goldCube = 3262;
+        const int item = 10096296, material = 3341, oldMaterial = 10093971, goldCube = 3262;
         var items = resources.ItemResources;
         That(items.Shops.Shops[257].Raid && items.Shops.Shops[257].Items.Contains(item) &&
             !items.Shops.Shops[108].Items.Contains(item), "阻断装置仅在迁移后的安徒恩商店售卖，奈恩已移除");
@@ -23,7 +23,7 @@ internal static partial class ShopTcpTests
         var price = items.Items.Get(item).ShopPrice;
         That(price.Gold == 200_000 && price.Materials.Length == 2 &&
             price.Materials.Any(row => row.ItemId == material && row.Count == 50) &&
-            price.Materials.Any(row => row.ItemId == goldCube && row.Count == 100), "保留20万金币及原生50/100双材料价格");
+            price.Materials.Any(row => row.ItemId == goldCube && row.Count == 100), "门票收取50魔刹石，保留20万金币及100金色小晶块");
         await using var fixture = new TcpTestFixture(source, Path.Combine(root, "anton-entry-material"), resources: resources);
         var repo = new CharacterRepository(fixture.Database);
         using (var owner = new AccountOwners().Acquire(fixture.Options.DevelopmentAccount, () => { }))
@@ -32,7 +32,7 @@ internal static partial class ShopTcpTests
             { Level = 95, AcceptedStoryLevel = 1, Skills = resources.Characters.Get(0).Skills,
                 Inventory = InventorySnapshot.Empty with { Gold = 1_000_000 } });
             InventoryService.Commit(repo, owner, role, new InventoryService(items.Items, items.GoldLimits, items.EpicPieces)
-                .Grant(role, [new(material, 99), new(goldCube, 200)]));
+                .Grant(role, [new(material, 99), new(oldMaterial, 100), new(goldCube, 200)]));
         }
         await fixture.StartAsync();
         using (var peer = Open(fixture))
@@ -50,7 +50,7 @@ internal static partial class ShopTcpTests
             string paid = State();
             Buy(peer, item, 1, 257, 328);
             peer.Expect(1, 21, [0, 10, 0]);peer.Barrier();
-            That(State() == paid, "第二次材料不足时金币、双材料、装置与审计全部不变");
+            That(State() == paid, "魔刹石不足时不以充足魔能石替代，金币、材料、装置与审计全部不变");
         }
         using (var peer = Open(fixture)) { peer.Select();peer.Barrier();CheckCommitted(); }
         await fixture.StopAsync();
@@ -65,7 +65,8 @@ internal static partial class ShopTcpTests
                 fixture.Query("SELECT json_extract(i.item_core,'$.ItemId'),json_extract(i.item_core,'$.Value') " +
                     "FROM character_inventory_slots s JOIN character_inventory_items i ON i.item_uid=s.item_uid " +
                     "WHERE s.character_id=1 AND s.list_type=0 ORDER BY json_extract(i.item_core,'$.ItemId')")
-                is [[10093971L, 49L], [10096296L, 1L]], "购买和重连持久化准确扣20万、50材料和100金色小晶块，只发一件装置");
+                is [[3341L, 49L], [10093971L, 100L], [10096296L, 1L]],
+                "购买及重连准确扣20万、50魔刹石、100金色小晶块，保留魔能石，只发一件装置");
         }
         string State() => fixture.Snapshot("SELECT * FROM characters ORDER BY id") +
             fixture.Snapshot("SELECT * FROM account_wallets ORDER BY account") +

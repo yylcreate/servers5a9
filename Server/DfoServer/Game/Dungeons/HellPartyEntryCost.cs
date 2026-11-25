@@ -3,6 +3,7 @@ using DfoServer.Game.Inventory.Models;
 using DfoServer.Game.Inventory.Services;
 using DfoServer.GameWorld.Dungeons;
 using DfoServer.GameWorld.Items;
+using DfoServer.GameWorld.Towns;
 
 namespace DfoServer.Game.Dungeons;
 
@@ -48,6 +49,17 @@ internal static class HellPartyEntryCost
             .OrderBy(item => item.Position.Index).Select(item => passes.FirstOrDefault(row => row.ItemId == item.Core.ItemId))
             .OfType<LegendHellPassCost>().Distinct();
         foreach (var candidate in candidates)
+        {
+            var pass = Plan(inventory, [candidate.ItemId], candidate.Count, pieces, utcNow);
+            if (pass.Plan is not null) return pass;
+        }
+        return (null, null);
+    }
+
+    public static (HellPartyTicket? Ticket, InventoryPlan? Plan) InfernoPass(InventorySnapshot inventory,
+        IReadOnlyList<InfernoFreePassCost> passes, EpicPieceCatalog pieces, DateTimeOffset utcNow)
+    {
+        foreach (var candidate in passes)
         {
             var pass = Plan(inventory, [candidate.ItemId], candidate.Count, pieces, utcNow);
             if (pass.Plan is not null) return pass;

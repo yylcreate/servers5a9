@@ -72,7 +72,8 @@ internal static class SpringTreasureDropTests
         That(gated.Generate(character, entry, boss, _ => { gateCalls++; return 0; }, Now, true, false).Count == 1 && gateCalls == 1,
             "仅同活动目录有效Active身份放行");
         var relative = new SpringTreasureDropPolicy(catalog, historical with { Expiration = new(0, 3) });
-        That(relative.Generate(character, entry, boss, _ => 0, Now, true, false).Single().Item!.ExpireTime == Now.AddDays(3).ToUnixTimeSeconds(), "仅忽略绝对日期不抹相对三天");
+        That(relative.Generate(character, entry, boss, _ => 0, Now, true, false).Single().Item!.ExpireTime ==
+            new DateTimeOffset(2026, 11, 4, 6, 0, 0, TimeSpan.FromHours(8)).ToUnixTimeSeconds(), "仅忽略绝对日期不抹相对三天");
         That(relative.Generate(character, entry, boss, _ => 0, Now, true, true).Single().Item!.ExpireTime == ItemExpiration.MaximumUnixTime,
             "相对期限仅由原独立usable-period开关明确控制");
         var daily = new SpringTreasureDropPolicy(catalog, historical with { Expiration = new(0, 3, 1) });

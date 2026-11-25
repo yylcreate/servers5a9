@@ -19,6 +19,7 @@ internal static class GuildTeleportPackets
             if (slot > 7) throw new InvalidDataException("公会传送队伍槽越界");
             BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(5 + slot * 3), id); body[7 + slot * 3] = answer;
         }
+        body[29] = notice.Offer.Request.Source;
         return body;
     }
 }

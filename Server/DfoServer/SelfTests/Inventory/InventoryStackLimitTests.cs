@@ -104,6 +104,15 @@ internal static class InventoryStackLimitTests
             "manual same-container splitting remains available");
         check(Move(Role(splitSource), Request(splitSource, Bag(3), 0, 2)).Plan!.After.Items.Length == 2,
             "manual quickbar splitting remains available");
+        var fragmented = Role(
+            new InventoryItem(501, Bag(65), core with { Value = potion.StackLimit - 2 }),
+            new InventoryItem(502, Bag(67), core with { Value = 5 }));
+        var coalesced = InventorySortService.Plan(fragmented.Inventory, ItemKind.Consumable, 0, catalog, now.ToUnixTimeSeconds());
+        check(coalesced.Accepted &&
+            coalesced.Plan!.After.Find(Bag(65)) is { Uid: 501, Core.Count: var cappedCount } && cappedCount == potion.StackLimit &&
+            coalesced.Plan.After.Find(Bag(66)) is { Uid: 502, Core.Count: 3 } &&
+            coalesced.Plan.After.Find(Bag(67)) is null,
+            "sort coalesces fragmented real stacks up to template stack limit and compacts remainder");
 
         Character Role(params InventoryItem[] items) => character with
         { Inventory = new([.. items]) { AccountCargo = new(Capacity: 8) } };

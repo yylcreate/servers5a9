@@ -38,7 +38,13 @@ internal sealed record BattlePassDefaultConfiguration(string SeasonKey, DateTime
         string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            File.WriteAllText(temporary, JsonSerializer.Serialize(selected));
+            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var writer = new StreamWriter(stream))
+            {
+                writer.Write(JsonSerializer.Serialize(selected));
+                writer.Flush();
+                stream.Flush(flushToDisk: true);
+            }
             try { File.Move(temporary, path, overwrite: false); }
             catch (IOException) when (File.Exists(path)) { return Read(path); }
             return selected;
@@ -48,12 +54,30 @@ internal sealed record BattlePassDefaultConfiguration(string SeasonKey, DateTime
 
     static BattlePassDefaultConfiguration Read(string path)
     {
-        var result = JsonSerializer.Deserialize<BattlePassDefaultConfiguration>(File.ReadAllText(path));
+        var result = JsonSerializer.Deserialize<BattlePassDefaultConfiguration>(ReadTextShared(path));
         if (result is null || string.IsNullOrWhiteSpace(result.SeasonKey) || result.SeasonKey != result.SeasonKey.Trim())
             throw new InvalidDataException("探险记默认赛季配置无效");
         var local = result.Start.ToOffset(TimeSpan.FromHours(8));
         if (local.DayOfWeek != DayOfWeek.Thursday || local.TimeOfDay != TimeSpan.FromHours(6))
             throw new InvalidDataException("探险记赛季起点必须为北京时间周四06:00");
         return result;
+    }
+
+    static string ReadTextShared(string path)
+    {
+        // 并发首次创建时，Windows 上的 MoveFileEx 与只读句柄或短暂扫描可能触发共享冲突（ERROR_SHARING_VIOLATION=32）。
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var reader = new StreamReader(stream);
+                return reader.ReadToEnd();
+            }
+            catch (IOException error) when (OperatingSystem.IsWindows() && (error.HResult & 0xFFFF) == 32 && attempt < 20)
+            {
+                Thread.Sleep(10);
+            }
+        }
     }
 }

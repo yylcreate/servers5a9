@@ -58,8 +58,12 @@ internal static partial class DevelopmentGm
             if (request.Action == DevelopmentAction.Adventure) return Adventure(repository, owners, find, request);
             if (request.Action is DevelopmentAction.LuckyProfession or DevelopmentAction.ReturningAdventurer)
                 return SetAdventurerBenefit(repository, owners, find, request, debugSettings);
+            if (request.Action == DevelopmentAction.BenefitStatus)
+                return ReadBenefitStatus(repository, owners, find, request, catalog, debugSettings);
             if (request.Action == DevelopmentAction.DirectMarriage)
                 return DirectMarriage(repository, owners, find, request, catalog);
+            if (request.Action == DevelopmentAction.MarriageReplace)
+                return ReplaceMarriage(repository, owners, find, request, catalog);
             if (request.Action is DevelopmentAction.GuildCreateInfo or DevelopmentAction.GuildCreate)
                 return CreateGuild(repository, owners, find, request, catalog);
             if (request.Action == DevelopmentAction.ProfessionOptions)
@@ -105,7 +109,7 @@ internal static partial class DevelopmentGm
             if (request.Action == DevelopmentAction.Notice)
                 return SendNotice(request, noticeSender, log);
             if (request.Action == DevelopmentAction.EquipSlots)
-                return ExecuteEquipmentSlots(repository, owners, find(request.Account), request);
+                return ExecuteEquipmentSlots(repository, owners, find(request.Account), request, catalog);
             if (request.Action == DevelopmentAction.Appearance)
                 return DescribeAppearance(repository, owners, find(request.Account), request);
             if (request.Action == DevelopmentAction.FatigueBatteryFill)

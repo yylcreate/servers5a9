@@ -80,6 +80,8 @@ internal sealed record DungeonMaze(
     // 资源池已核验的同层唯一MAP；静态拓扑必须继续匹配它，不能只凭模式布尔值放宽BB。
     public DungeonMap? GriefRoom { get; init; }
     public bool IsDespairTower { get; init; }
+    // 眩惑中层是 1×1 的 BB 单房，唯一 MAP 为 [normal]。标记只由该资源池设置。
+    public bool IsDazzlementTowerRoom { get; init; }
     public bool IsUltimateAltar { get; init; }
     public bool IsDimensionHiddenBoss { get; init; }
     public bool IsAncientInfiniteVariant { get; init; }
@@ -466,6 +468,7 @@ internal sealed class DungeonCatalog
     private readonly Lazy<DungeonMapPool> mapPool;
     private readonly Lazy<IReadOnlyDictionary<(int Dungeon, byte Difficulty), DungeonMap>> revisedBeastBossMaps;
     private readonly Lazy<GriefTowerCatalog> griefTower;
+    private readonly Lazy<DazzlementTowerCatalog> dazzlementTower;
     private readonly Lazy<StackableDungeonLimitCatalog> stackableLimits;
     internal StackableDungeonLimitCatalog StackableLimits => stackableLimits.Value;
     private readonly Lazy<BossRushCatalog> bossRush;
@@ -489,6 +492,7 @@ internal sealed class DungeonCatalog
         mapPool = new(() => DungeonMapPool.Load(archive,maps),LazyThreadSafetyMode.ExecutionAndPublication);
         revisedBeastBossMaps = new(() => RevisedBeastLayout.ReadBossMaps(archive, maps),LazyThreadSafetyMode.ExecutionAndPublication);
         griefTower = new(() => new GriefTowerCatalog(archive),LazyThreadSafetyMode.ExecutionAndPublication);
+        dazzlementTower = new(() => new DazzlementTowerCatalog(archive), LazyThreadSafetyMode.ExecutionAndPublication);
         stackableLimits = new(() => new StackableDungeonLimitCatalog(archive), LazyThreadSafetyMode.ExecutionAndPublication);
         bossRush = new(() => new BossRushCatalog(archive),LazyThreadSafetyMode.ExecutionAndPublication);
         altarAdmission = new(() => DungeonAltarAdmissionCatalog.Load(archive),LazyThreadSafetyMode.ExecutionAndPublication);
@@ -525,6 +529,7 @@ internal sealed class DungeonCatalog
         return maze with { MapSpecification = selected };
     }
     public GriefTowerCatalog GriefTower => griefTower.Value;
+    public DazzlementTowerCatalog DazzlementTower => dazzlementTower.Value;
     public BossRushCatalog BossRush => bossRush.Value;
 
     public static DungeonCatalog Load(PvfArchive pvf, IReadOnlyDictionary<int, string>? supplementalDungeons = null,

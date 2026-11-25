@@ -17,6 +17,11 @@ internal static class CharacterSelection
     {
         if (BeastChannel.IsEntry(channel) && !BeastChannel.Eligible(character.Level, completed.Contains(BeastChannel.EntryQuest)))
             throw new InvalidDataException("魔兽频道要求90级并完成5927");
+        if (character.IsPvpPrivate && channel?.Type is not (8 or 24))
+            throw new InvalidDataException("专用角色不能在非决斗频道选角");
+        var creatureRecovery = Game.Creatures.CreatureResourceSafety.Recover(character);
+        if (!creatureRecovery.Accepted) throw new Game.Creatures.CreatureResourceCapacityException();
+        character = InventoryService.Commit(repository, owner, character, creatureRecovery);
         bool leavingRetiredTown = ChannelAreaLanding.LeavesRetiredTown(character.Position);
         bool leavingRaidInstance = ChannelAreaLanding.IsRaidInstanceArea(character.Position);
         // 同城普通/团队入口按来源频道区分；重启丢失频道历史时，保留已经独立记住的普通地区。
@@ -43,7 +48,6 @@ internal static class CharacterSelection
         if (character.IsPvpPrivate)
         {
             // 专用角色没有普通城镇入口；重登仍使用决斗地区，不能先落共享赛丽亚房间。
-            if (channel?.Type is not (8 or 24)) throw new InvalidDataException("专用角色不能在非决斗频道选角");
             var decision=ChannelAreaLanding.DecideArea(towns,10,0,character.Level,completed);
             var landing=decision.Spot ?? throw new InvalidDataException("专用角色决斗落点不可用");
             if (resumeTown && character.Position.Town==10 && towns.Areas.TryGetValue((10,character.Position.Area),out var pvpArea) &&

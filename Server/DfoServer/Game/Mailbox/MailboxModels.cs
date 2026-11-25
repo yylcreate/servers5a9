@@ -41,6 +41,8 @@ internal sealed record MailboxClaimPlan(InventoryPlan Inventory, ImmutableArray<
     ImmutableArray<InventoryItem> Items, ImmutableArray<uint> GoldMails, long Now, ImmutableArray<MailboxClaimChange> Results)
 {
     public int GoldChunkLimit { get; init; }
+    public bool IncludePendingCount { get; init; }
+    public bool AllPending { get; init; }
 }
 // 邮件仅投影当前封；剩余本金由稳定来源保存，不在一次领取中预建全部封数。
 internal sealed record AuctionGoldMailSource(string Key, long Revision, long Total, long Claimed, long Pending, long Remaining);
@@ -74,7 +76,12 @@ internal sealed record MailboxDelivery(string Key, MailboxRecipient Recipient, s
     }
 }
 
-internal sealed record MailboxReceipt(Character Character, long Generation, long SelectionEpoch);
+internal sealed record MailboxReceipt(Character Character, long Generation, long SelectionEpoch)
+{
+    // 99与169都覆盖同一个客户端到达提示状态；沿用既有单次到达信号，不冒充邮箱总数。
+    public const short ArrivalSignal = 1;
+    public DfoServer.Game.Auction.AuctionMailNotice? AuctionNotice { get; init; }
+}
 internal sealed record MailboxResult(MailboxError Error = MailboxError.None, Character? Character = null, uint MailId = 0)
 {
     public bool Accepted => Error == MailboxError.None;
@@ -83,5 +90,6 @@ internal sealed record MailboxResult(MailboxError Error = MailboxError.None, Cha
     public MailboxRecipient? Recipient { get; init; }
     public ImmutableArray<MailboxStateChange> Changes { get; init; } = [];
     public ImmutableArray<MailboxClaimChange> Claimed { get; init; } = [];
+    public int? PendingCount { get; init; }
     public static MailboxResult Reject(MailboxError error) => new(error);
 }

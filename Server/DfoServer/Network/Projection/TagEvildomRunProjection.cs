@@ -31,6 +31,7 @@ internal sealed class TagEvildomRunProjection(TagEvildomRewardCatalog rewards, I
     public async Task ClearAsync(GameConnectionContext context, TagEvildomClearReceipt receipt)
     {
         if (!context.Session.CanPublishTagEvildomClear(receipt)) return;
+        DungeonClearAnnouncementProjection.Personal(context, receipt.Dungeon, "魔界会盟");
         bool Guard() => context.Session.CanPublishTagEvildomClear(receipt);
         bool sent = false;
         bool ResultGuard()

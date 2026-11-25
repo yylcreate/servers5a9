@@ -14,6 +14,11 @@ internal static partial class CollectBoxTcpTests
     public static async Task RunAsync(ServerOptions source, string root, TcpTestResources resources)
     {
         var itemResources = resources.ItemResources;
+        if (itemResources.EpicCollection is not null && itemResources.EpicCollectionNativeBox is null)
+        {
+            await CollectBoxTests.RunEpicAsync(source, root, resources);
+            return;
+        }
         var box = itemResources.CollectBoxes.Entries.FirstOrDefault(entry =>
             entry.BaseExpiration is { } baseline &&
             (entry.MaximumExpiration is null || entry.MaximumExpiration > baseline) &&

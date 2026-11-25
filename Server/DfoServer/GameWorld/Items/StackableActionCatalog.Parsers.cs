@@ -44,7 +44,7 @@ internal static partial class StackableActionCatalog
                     or "[rent point]" or "[repair coupon]" or "[repair equipment]" or "[change creature random]" or "[creature effect]"
                     or "[creature use item]" or "[extend item period]" or "[creature transport stone]" or "[add mileage]" or "[add avatar socket]" or "[charm charging]"
                     or "[add guildmileage]" or "[increase guild exp fund]" or "[guild dungeon clear count]" or "[add dungeon incount item limit count]"
-                    or "[riding]" or "[arad title change]"
+                    or "[riding]" or "[move map]" or "[arad title change]" or ItemChangeDefinition.Label
                     => StackableActionBusinessStatus.ExistingVariants,
                 _ => StackableActionBusinessStatus.Pending
             };

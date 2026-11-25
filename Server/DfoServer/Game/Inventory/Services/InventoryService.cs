@@ -44,10 +44,12 @@ internal sealed class InventoryService(ItemCatalog catalog, GoldLimitCatalog gol
     }
 
     public InventoryResult Move(Character character, InventoryMoveRequest request, bool loginWearRestatement = false,
-        bool allowQuickSlotEquipmentChange = true) =>
-        // 已选中装扮预设时，穿戴/卸下在同一事务内实时回写该预设。
-        AvatarPresetService.SyncActive(InventoryMoveService.Plan(character, request, catalog,
-            DateTimeOffset.UtcNow.ToUnixTimeSeconds(), contracts, loginWearRestatement, allowQuickSlotEquipmentChange));
+        bool allowQuickSlotEquipmentChange = true, bool saveAvatarPreset = true)
+    {
+        var result = InventoryMoveService.Plan(character, request, catalog,
+            DateTimeOffset.UtcNow.ToUnixTimeSeconds(), contracts, loginWearRestatement, allowQuickSlotEquipmentChange);
+        return saveAvatarPreset ? AvatarPresetService.SyncActive(result) : result;
+    }
     public InventoryResult Sort(Character character, ItemKind kind, byte condition) => InventorySortService.Plan(character.Inventory, kind, condition, catalog, time.GetUtcNow().ToUnixTimeSeconds());
     public InventoryResult Sort(Character character, InventorySortRequest request) => InventorySortService.Plan(character.Inventory,
         request.Kind, request.Condition, catalog, time.GetUtcNow().ToUnixTimeSeconds(), request.List);

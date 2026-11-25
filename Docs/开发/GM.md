@@ -12,14 +12,21 @@
 
 | 接口 | 合同 |
 |---|---|
+| `GET /api/status` | 回报本服务进程 PID、启动时间、端口、资源路径和在线人数；可选 `memoryBytes` 为本进程工作集字节数，读取失败为 `null`。不接受其他 PID，也不授予进程控制权限 |
 | `POST /api/accounts/{register|password|status}` | 注册、改密及封禁；修改附账号 `revision`，拒绝接管在线账号。密码不进入审计或工具持久设置 |
 | `GET /api/characters/{account}/{name}/management-progress`、`POST /api/characters/progress` | 荣誉和决斗。携角色编号/revision，决斗另携独立 `pvpRevision`；拒绝未结算战绩，保留胜负和历史最高，荣誉改级清空本级经验 |
 | `GET /api/characters/{account}/{name}/management-social`、`POST /api/characters/social` | 公会数值、名称、NPC及婚戒婚房。携角色及公会/婚姻双身份版本；婚姻取得双方离线账号 owner，同账号复用同一 owner。家具先保留到储物格，容量不足整笔拒绝 |
+| `GET /api/characters/{account}/{name}/management-benefits` | 真实蓄电池可用量/充能池/等级上限、黄金牌账号期限与角色06点业务日次数、回归账号期限。在线复用原owner快照，离线拒绝接管；查询不充能、日切、续期或写库 |
+| `POST /api/marriage/replace` | 当前角色、原关系、新对象均携身份与revision；本人、原伴侣及新对象全部账号离线。原关系解除、新关系、有效成员索引与原婚礼退款同事务；带未分配共享或胶囊资产的关系明确拒绝 |
 | `GET /api/characters/{account}/{name}/management-appearance`、`POST /api/characters/appearance` | 幻化、武器装扮、字体插画、扩容、永久边框与表情。本地只规划候选，服务端复验真实资源、职业、已有资产与角色 revision；重置保留当前幻化，提交后重登生效 |
-| `GET /api/configurations/{monster-ai|drop-control|raid-start}` 及相应 `POST` | 携 `expectedRevision` 原子保存配置。团本人数同时回报当前生效值与保存值，明确重启生效，保留原安徒恩开关并按真实团本容量校验 |
-| `GET /api/accounts/{account}/support`、`POST /api/account-support` | 通过服务端账号支援命令读取及保存最多三个有序角色编号，携读取版本；能力和准入由支援核心校验 |
+| `POST /api/mails/claim` | 携账号、角色名及编号，传不重复的 `ids`（最多100个）或单独传 `all=true`。全部领取覆盖未显示的邮箱页；沿原邮件领取规划和事务，回报实际成功附件/金币项数、`partial`、`failures` 及同次事务内的剩余可领取邮件数 `remaining` |
+| `POST /api/items/unequip` | 携穿戴 `slot`、`itemId` 和字符串 `uidText`，校验同一实例后沿真实 Move 卸到所属背包首个合法空格；满包拒绝，保留 UID、附魔、完整核心和原穿戴状态 |
+| `POST /api/items/sort` | 按真实 `container`、可选 `kind`、`condition` 整理；默认主包，复用原分类、排序锁和到期规则。全容器多页规划仅提交一次，任一页失败不保存前面临时结果 |
+| `GET /api/configurations/{monster-ai|drop-control|raid-start}` 及相应 `POST` | 携 `expectedRevision` 原子保存配置。团本开战人数固定为 1，读取与保存回报相同；旧客户端写入 1 或空值时保留安徒恩开关 |
 
 技能、复制角色、冒险团、建会和直接婚姻使用各自窄 HTTP 入口，沿既有管理业务执行器；复制附源角色编号/revision，冒险团附当前版本，建会附读取时实际费用。数值留空表示保持的字段不会由工具补零覆盖。对在线 owner、过期版本、关系变化或资源不合法的拒绝均不得显示成功。
+
+邮件领取、卸下和整理仅在选角阶段或拒绝接管的离线租约下提交。游戏中的目标须另外明确 `returnFirst=true`，经原连接命令闸门重验角色编号及选角纪元，再走正式返回选角流程；不传则拒绝，不隐式踢人。回执的 `returned` 表示本次实际小退。规划在账号锁外，提交复验原 owner、选角阶段与库存版本；切角色、登录接管或迟到确认均不得修改后来会话。存储忙或结果不明不能自动重复领取。
 
 ## Debug 副本秒杀
 
@@ -37,6 +44,10 @@ Debug Runtime还为普通及引导普雷省略角色周通关及各阶段奖励�
 
 运行中的GM端口支持 `account <当前账号> direct-marriage <当前角色名> <对方账号> <对方角色名>`。双方须为没有有效婚姻关系的异性角色，允许同账号；先退出双方账号，完成后重新登录角色生效。GM直接建立已婚关系，不扣婚礼费用、不补造婚礼请柬、礼金或奖励，婚房与婚戒仍使用原有功能。
 
+更换已有伴侣使用`POST /api/marriage/replace`，正文为`account/name/characterId/revision/marriageId/marriageRevision/partnerAccount/partnerName/partnerId/partnerRevision/confirm`。双方角色凭据与原婚姻凭据必须来自最新读态；原关系不是直接改成员，而是按原结束规则解除并在同事务建立新GUID/context。新对象已有有效关系、同一原伴侣、任一账号在线、角色或关系版本过期均拒绝。同账号参与角色复用同一租约，跨账号按ordinal锁序固定组合，退款晚期失败也恢复原关系。
+
+带家具、储物、夫妻树，或任一成员`CapsulesOwned/CapsulesPending`非零的关系目前不能安全分配旧资产，替换整体拒绝且原记录保持。未声明家具邮件或资产转移成功；空关系的婚戒和心意点按原解除规则重置，预约本金与未结礼金按原收件人、稳定退款键托管。该管理操作不额外扣普通离婚费，也不补造新婚奖励。
+
 服务端按当前PVF的角色名册与职业身份确认性别；无法确认则拒绝。账号正在使用时不接管、不踢线；同账号复用一个owner，跨账号按顺序取得两把owner，关系与双方有效成员索引同一事务提交。重复请求、已有婚姻、角色版本或owner变化均拒绝。存储兼容需要v175迁移，普通玩家的求婚和婚礼规则不变。
 
 ## 翻牌会员资格
@@ -50,7 +61,7 @@ Debug Runtime还为普通及引导普雷省略角色周通关及各阶段奖励�
 ./dist/win-x64/DfoServer.exe --gm-port 23102 --gm gold-card 角色名 0
 ```
 
-`black-diamond`设置统一账号契约类型56；`gold-card`是58魔王契约的兼容GM入口，当前启用其免费黄金牌子服务0，不启用其他七项服务，也不自动打开双倍活动。二者复用上游 `AccountWallet.PremiumContracts` 与库存/钱包事务，保留其他契约和余额，仅实际改变才推进账号与提交角色revision。0天删除该类型的正式期限，旧历史字段不能重新激活。设置不补发旧通关奖励、不修改金币或物品，不重置本角色当天已用次数；原子领取及每日限额见[副本翻牌](../模块/单人副本实例.md#通关经验与翻牌奖励)。
+`black-diamond`设置统一账号契约类型56；`gold-card`是58魔王契约的兼容GM入口，当前启用其免费黄金牌子服务0，不启用其他七项服务，也不自动打开双倍活动。二者复用上游 `AccountWallet.PremiumContracts` 与库存/钱包事务，保留其他契约和余额，仅实际改变才推进账号与提交角色revision。黄金牌按指定天数绝对设置58，并在同一事务撤销购买账本580的同项期限，避免旧较长期限覆盖缩短或清零；581至587的其他服务保持原值。0天删除该类型的正式期限，旧历史字段不能重新激活。设置不补发旧通关奖励、不修改金币或物品，不重置本角色当天已用次数；原子领取及每日限额见[副本翻牌](../模块/单人副本实例.md#通关经验与翻牌奖励)。
 
 回归玩家只保留客户端分析，不提供开通或标记命令；不能用回归资格代替活动64的双倍开关。
 
@@ -110,7 +121,7 @@ HTTP复用站点Host/Origin检查，写请求带`X-Recharge-Request: 1`，正文
 | `cash-shop-expiration [on\|off]` | 运行状态 | 不带参数查询`ignoreAbsoluteExpiration`；on只忽略固定`[expiration date]`，off保留，默认on。不改变相对期限 |
 | `cash-shop-usable-period [on\|off]` | 运行状态 | 不带参数查询`ignoreUsablePeriod`；on忽略`[usable period]`及装扮所选相对天数，off保留，默认off。不改变绝对日期开关 |
 | `infinite-fatigue [on\|off]` | 运行状态 | 指定账号的开关，缺省关闭；不带参数查询，`account <账号>`指定目标。on显示满疲劳且不扣余额，服务端照常累计应耗疲劳；off恢复真实疲劳显示、准入和扣点。写开关先保存到数据目录`account-fatigue.json`，成功后只刷新该账号已选角色；同账号换角沿用，重启保留，不改写实际余额或其他账号。计数规则见[单人副本实例](../模块/单人副本实例.md#普通图疲劳owner) |
-| `pc-room [on\|off]` | 运行状态 | 当前服务实例的全局网吧身份，默认off，数据目录`pc-room.json`显式写`{"enabled":true}`才默认on（缺文件即off，重启按此恢复）；不带参数查询。on独立发送网吧index2并豁免本次退图虚弱，off恢复普通判断；不授予或撤销账号黑钻index3，不改已有虚弱、疲劳余额或会员期限。下一客户端请求完成后刷新本人及同屏外观，Loading延后至37完成；其他网吧业务不因此自动实现。on/off只改当前进程、不写角色数据，account前缀不缩小作用范围 |
+| `pc-room [on\|off]` | 运行状态（落盘） | 当前服务实例的全局网吧身份，默认on；on/off先落盘数据目录`pc-room.json`（`{"enabled":true\|false}`）再发布，重启沿上次选择，缺文件或未写`enabled`时按on处理；不带参数查询。on独立发送网吧index2并豁免本次退图虚弱，off恢复普通判断；不授予或撤销账号黑钻index3，不改已有虚弱、疲劳余额或会员期限。下一客户端请求完成后刷新本人及同屏外观，Loading延后至37完成；其他网吧业务不因此自动实现。on/off不写角色数据，account前缀不缩小作用范围 |
 | `show <角色>` | 否 | 单个角色的 id、槽位、job、grow、等级、剧情接受等级、revision、位置、返回点、任务数、技能数和金币余额 |
 | `quests <角色>` | 否 | 已完成任务编号，按编号升序 |
 | `skills <角色>` | 否 | `技能:等级`，按技能编号升序 |
@@ -397,5 +408,7 @@ GM通过`GET /api/events/catalog`读取服务端`ServerEventDefinition.Registere
 `account <账号> adventure status`返回`scope=account-adventure`、账号、持久名字、等级、真实maximumLevel、experience、revision和text。`adventure level <1至资源上限> <revision>`及`adventure name <原生名称> <revision>`为账号级修改；账号必须离线，先读取版本后提交。修改等级将本级经验归零并同步精确账本，不发结晶/胶囊；改名复验原生格式与重名。不改玩家角色等级或其他账号，成功下次登录生效。返回实际提交后的同一完整状态，拒绝与回滚不能回通用成功。
 
 ## 一键填满账号疲劳蓄电池
+
+`GET /api/characters/{account}/{name}/management-benefits`返回实际角色`account/name/characterId/revision`与服务端Unix秒`now`。`battery`含`current/maximum/charging/chargingMaximum/eligible`，分别表示可用祝福、当前资源等级上限、独立充能池、资源充能上限和等级资格；不从普通剩余疲劳推算。`goldCard`含`expires/active/used/dailyLimit/remaining/serviceDay/walletRevision`，合并正式契约58与580的免费黄金牌服务期限，次数属于当前角色和中国时间06:00业务日。`returning`含`expires/active`，只读当前账号实际活动配置，不借用旧会员历史字段或幸运status的默认值。设置后重新读取本接口；读取本身不产生充能、日切、资格续期或持久化。
 
 `account <账号> fatigue-battery-fill` 按资源等级上限一次填满该账号全部角色的可用电量，包含未选中与满级角色。所有角色在同一账号租约和写事务中提交，失败整批回滚；已满重复执行不增加版本。普通疲劳、充能池、日戳和其他账号保留。在线当前角色同步安装提交电量与revision，随后发送真实NOTI36；存在待提交业务时拒绝。后续按原规则扣电，等级经验奖励资格保持原规则。HTTP使用`POST /api/fatigue-battery-fill`，显式账号且`confirm=true`，启动器角色页提供一键按钮。

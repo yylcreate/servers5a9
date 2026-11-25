@@ -42,6 +42,7 @@ internal sealed record DungeonEntryCharge(InventoryPlan? Items, ushort Fatigue, 
     }
     public DungeonSpecialEntry? Special { get; init; }
     public DazzlementTowerAdmission? Dazzlement { get; init; }
+    public DfoServer.GameWorld.Dungeons.DazzlementTowerCatalog? DazzlementCatalog { get; init; }
     public int DungeonId { get; init; }
     public DungeonEntryPlan? OrdinaryLukeEntry { get; init; }
     public DungeonEntryPlan? PreyNormalEntry { get; init; }

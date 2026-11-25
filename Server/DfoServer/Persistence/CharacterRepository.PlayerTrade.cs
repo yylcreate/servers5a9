@@ -19,8 +19,10 @@ internal sealed partial class CharacterRepository
         IReadOnlySet<long>? firstTransfers = null, IReadOnlySet<long>? secondTransfers = null, TradeTicket? ticket = null, ItemCatalog? items = null) =>
         AccountOwners.Lease.ExecuteTogether(firstOwner, secondOwner, () =>
         {
+            long fee = ticket is null ? 0 :
+                (long)TradeSettlement.GoldFee(ticket.FirstOffer.Gold) + TradeSettlement.GoldFee(ticket.SecondOffer.Gold);
             if (first.Id == second.Id || firstPlan.Reason != "player_trade" || secondPlan.Reason != "player_trade" ||
-                (long)firstPlan.Before.Gold + secondPlan.Before.Gold != (long)firstPlan.After.Gold + secondPlan.After.Gold ||
+                (long)firstPlan.Before.Gold + secondPlan.Before.Gold != (long)firstPlan.After.Gold + secondPlan.After.Gold + fee ||
                 HasSideEffects(firstPlan) || HasSideEffects(secondPlan) ||
                 !firstPlan.After.AvatarPresets.Same(firstPlan.Before.AvatarPresets) ||
                 !secondPlan.After.AvatarPresets.Same(secondPlan.Before.AvatarPresets) ||

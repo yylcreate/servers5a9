@@ -16,6 +16,7 @@ internal static class GuildCargoTcpTests
 {
     public static async Task RunAsync(ServerOptions source, string root, TcpTestResources resources)
     {
+        GuildHallWaitTests.RunCore();
         int before = Count;
         var equipment = PvfScript.List(resources.Archive.ReadText("equipment/equipment.lst"));
         var stackable = PvfScript.List(resources.Archive.ReadText("stackable/stackable.lst"));
@@ -93,7 +94,7 @@ internal static class GuildCargoTcpTests
         That(fixture.Query("SELECT count(*) FROM guild_cargo_receipts") is [[0L]], "未加载261不得提前存入，也不生成成功回执");
         master.Send(261);
         var initial = Decode(master.Expect(1, 261).Body);
-        That(initial.Capacity == 8 && initial.Items.Length == 0, "真实261首次打开初始化8格并返回空快照");
+        That(initial.Capacity == 56 && initial.Items.Length == 0, "真实261首次打开按资源上限初始化56格并返回空快照");
         peer.Send(261);
         Decode(peer.Expect(1, 261).Body);
         master.Send(247, Deposit(5));
@@ -157,6 +158,14 @@ internal static class GuildCargoTcpTests
             peer.CheckGuildPassiveBuffs(packet);
             return;
         }
+        // 入驻公会大厅尾部下发当前公会祝福倒计时时间戳（NOTI 1775）。
+        if (packet is { Kind: 0, Opcode: 1775, Body.Length: 4 })
+        {
+            uint deadline = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(packet.Body);
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            That(deadline >= now && deadline <= now + 310, "公会大厅入驻下发5分钟祝福倒计时时间戳");
+            return;
+        }
         That(IsActor(packet, id) ||
             packet is { Kind: 0, Opcode: 3, Body.Length: 4 } && packet.Body[0] == 1 &&
                 U16(packet.Body, 1) == id && packet.Body[3] == 0 ||
@@ -187,6 +196,7 @@ internal static class GuildCargoTcpTests
                         writer.Write(checked((byte)ids.Length));
                         foreach (ushort id in ids) { writer.Write(id); writer.Write((byte)5); }
                     }));
+                peer.Expect(0, 440, [0]);
                 peer.Expect(0, 1737, [0,0,0,0]);
                 if (fixture.ExpectedChatEmoticons(peer.Id) is { } expectedChatEmoticons)
                 {

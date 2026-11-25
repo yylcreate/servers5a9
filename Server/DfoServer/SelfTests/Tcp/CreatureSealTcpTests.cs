@@ -87,10 +87,12 @@ internal static class CreatureSealTcpTests
                 That(packet.Kind == 0 && packet.Opcode is 14 or 105, "开封仅发布库存及宠物详情");
                 if (packet.Opcode == 14 && packet.Body[0] == 7)
                     for (int at = 3; at < packet.Body.Length; at += 123)
-                        if (U32(packet.Body, at + 2) == 63022) eggSeen = true;
+                        if (U32(packet.Body, at + 2) == 63022)
+                            eggSeen = packet.Body[at + 13] == 1;
             });
-            That(eggSeen && Read().Inventory.Items.Any(item => item.Core.ItemId == 63022 && item.Creature is not null) &&
-                Read().Inventory.Items.All(item => item.Core.ItemId != 10002402), "实际518消费胶囊并创建资源指定波比蛋，详情与UID合法");
+            saved = Read();
+            That(eggSeen && saved.Inventory.Items.Any(item => item.Core is { ItemId: 63022, SealFlag: 1 } && item.Creature is not null) &&
+                saved.Inventory.Items.All(item => item.Core.ItemId != 10002402), "实际518消费胶囊，落库并下发波比蛋的封装标志及详情");
         }
         That(fixture.Query("PRAGMA integrity_check") is [["ok"]] && fixture.Query("PRAGMA foreign_key_check").Length == 0,
             "封印成功及回滚后数据库完整");

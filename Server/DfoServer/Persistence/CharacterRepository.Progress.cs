@@ -2,6 +2,7 @@ using DfoServer.Game.Accounts;
 using Microsoft.Data.Sqlite;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Inventory.Models;
+using DfoServer.Game.Quests;
 
 namespace DfoServer.Persistence;
 
@@ -72,6 +73,7 @@ internal sealed partial class CharacterRepository
                 // daily_period=0 是永久完成，跨日 AdvanceQuestCycle 不会清掉；每日/重复必须由调用方写入当天周期。
                 var quest = cmd.Parameters.Add("$quest", SqliteType.Integer);
                 cmd.Parameters.AddWithValue("$period", request.DailyPeriod);
+                byte equipmentSlots = current.EquipmentSlotFlags;
                 foreach (int id in request.QuestIds)
                 {
                     quest.Value = id;
@@ -84,6 +86,16 @@ internal sealed partial class CharacterRepository
                         cmd.CommandText = "UPDATE character_completed_quests SET daily_period=$period WHERE character_id=$id AND quest_id=$quest AND daily_period=0";
                         cmd.ExecuteNonQuery();
                     }
+                    // 已标记完成的旧记录也可以重跑，补齐按任务定义应开启的槽位。
+                    if (quests?.TryGet(id, out var definition) == true && QuestCharacterReward.TryScalar(definition, out _))
+                        equipmentSlots = QuestCharacterReward.EquipmentSlots(current with { EquipmentSlotFlags = equipmentSlots }, definition);
+                }
+                if (equipmentSlots != current.EquipmentSlotFlags)
+                {
+                    cmd.Parameters.AddWithValue("$equipmentSlots", equipmentSlots);
+                    cmd.CommandText = "UPDATE characters SET equipment_slot_flags=$equipmentSlots, revision=revision+1 WHERE id=$id AND account=$account AND revision=$revision";
+                    if (cmd.ExecuteNonQuery() != 1)
+                        throw new InvalidOperationException("角色 revision 或所有者已变化");
                 }
                 break;
             case CharacterProgressField.QuestRemove:

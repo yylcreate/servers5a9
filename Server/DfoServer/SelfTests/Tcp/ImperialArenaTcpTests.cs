@@ -4,7 +4,9 @@ using DfoServer.Game.Inventory.Models;
 using DfoServer.Game.Inventory.Services;
 using DfoServer.Game.Skills;
 using DfoServer.Game.ImperialArena;
+using DfoServer.GameWorld.Characters;
 using DfoServer.GameWorld.Dungeons;
+using DfoServer.Network.Builders.Inventory;
 using DfoServer.Persistence;
 using DfoServer.Testing.Inventory;
 using static DfoServer.Testing.TestCheck;
@@ -20,21 +22,24 @@ internal static class ImperialArenaTcpTests
         await GuildTrainingEntryTcpTests.VerifySoloAsync(source, root, resources, imperial: true);
         var clock = new DailyBoosterTestClock(DateTimeOffset.Parse("2026-10-27T08:00:00+08:00"));
         await using var fixture = new TcpTestFixture(source, Path.Combine(root, "imperial-arena"), resources: resources, clock: clock);
+        ushort standbySkill = SwitchingSupportSkillCatalog.Load(resources.Archive).Skills(0, 1).Min();
         Character first, second;
         using (var owner = new AccountOwners().Acquire(fixture.Options.DevelopmentAccount, () => { }))
         {
             var repository = new CharacterRepository(fixture.Database);
-            Character Create(string name, byte level)
+            Character Create(string name, byte level, byte growType = 0)
             {
                 var plan = CharacterCreation.Prepare(name, resources.Characters.Get(0), resources.Towns.Room,
                     resources.Towns.InitialReturn, resources.Learning.Get);
-                return repository.Create(owner, plan with { Level = level, Inventory = plan.Inventory with { Gold = 1_000_000,
+                return repository.Create(owner, plan with { Level = level, GrowType = growType, Inventory = plan.Inventory with { Gold = 1_000_000,
                     Items = plan.Inventory.Items.Add(new(0, new(InventoryListType.Main, 65),
                         InventoryRewardGrantService.Create(resources.ItemResources.Items.Get(1113), 2))) },
-                    InitialLearning = SkillPointLedger.Synchronize(0, 0, level,
+                    InitialLearning = SkillPointLedger.Synchronize(0, growType, level,
                         plan.InitialLearning with { BonusSp = 0, BonusTp = 0 }, resources.Learning) });
             }
-            first = Create("EmpireFirst", 90); Create("EmpireLow", 89); second = Create("EmpireSecond", 90);
+            first = Create("EmpireFirst", 90); Create("EmpireLow", 89); second = Create("EmpireSecond", 90, 1);
+            second = repository.CommitSkillSwitchInventory(owner,
+                new(second, new(standbySkill, []), null, "imperial_standby_skill_switch_fixture"));
         }
         await fixture.StartAsync();
         int port = ChannelTcpTests.Endpoints(fixture)[48];
@@ -92,6 +97,16 @@ internal static class ImperialArenaTcpTests
                 {
                     // 实机2026-10-28 10:43 竞技场25B16末位u32为0xFFFFFFFF，按客户端原样回放。
                     var map = Enter(peer, dungeon, uint.MaxValue);
+                    if (attempt == 0)
+                    {
+                        ushort snapshotOpcode = SkillSwitchInventoryPackets.DungeonEntryOpcode;
+                        peer.Send(snapshotOpcode, Build(writer =>
+                        { writer.Write("DSW1"u8); writer.Write(first.Id); writer.Write(2UL); }));
+                        byte[] frozen = peer.Expect(0, snapshotOpcode).Body;
+                        That(frozen.Length >= 58 && U16(frozen, 4) == second.Id && U16(frozen, 6) == standbySkill,
+                            "帝国竞技场备用角色以准入中的本人技能生成快照");
+                        peer.Barrier();
+                    }
                     for (int room = 0; room <= route.Length; room++)
                     {
                         ClearRoom(peer, map, room == 0 ? 0 : route[room - 1].MonsterId, clock, attempt == 0,
@@ -282,14 +297,24 @@ internal static class ImperialArenaTcpTests
             That(ServiceDayNotice(packet), $"帝国跨日只容纳全局日切通知，实际{packet.Kind}/{packet.Opcode}");
         }
         ExpectDay(peer, 1403, [0, 0, 0]);
-        ExpectDay(peer, 1400); ExpectDay(peer, 1632); ExpectDay(peer, 1393); ExpectDay(peer, 1394); peer.Barrier();
+        ExpectDay(peer, 1400); ExpectDay(peer, 1632); ExpectDay(peer, 1393); ExpectDay(peer, 1394);
+        peer.Barrier(packet => That(ServiceDayNotice(packet), "帝国跨日屏障仅接受实际日切通知"));
     }
 
     // 跨天会先跑完整服务日刷新；婚房用例已按真实运行登记这批全局日切通知，帝国用例沿用同一清单放行，
     // 832/833由LegacyServiceDayAsync刷新深渊日次数；帝国自己的五包仍按原顺序、原包体精确核对。
-    static bool ServiceDayNotice(WirePacket packet) => packet.Kind == 0 &&
-        packet.Opcode is 2 or 3 or 4 or 6 or 14 or 21 or 22 or 23 or 24 or 36 or 356 or 550 or 574 or 720
-            or 832 or 833 or 1003 or 1005 or 1011 or 1012 or 1014 or 1015 or 1016 or 1017 or 1018 or 1343 or 1349 or 1379 or 1536 or 1681;
+    static bool ServiceDayNotice(WirePacket packet)
+    {
+        if (packet is { Kind: 0, Opcode: 1304 })
+        {
+            Bytes(packet.Body, [5, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0],
+                "跨周刷新原强者五档未领奖状态，精确核对1304而非忽略未知通知");
+            return true;
+        }
+        return packet.Kind == 0 &&
+            packet.Opcode is 2 or 3 or 4 or 6 or 14 or 21 or 22 or 23 or 24 or 36 or 356 or 550 or 574 or 720
+                or 832 or 833 or 1003 or 1005 or 1011 or 1012 or 1014 or 1015 or 1016 or 1017 or 1018 or 1343 or 1349 or 1379 or 1536 or 1681;
+    }
 
     static void ExpectDay(TcpPeer peer, ushort opcode, byte[]? body = null)
     {
@@ -315,6 +340,7 @@ internal static class ImperialArenaTcpTests
                 if (mail) peer.Expect(0, 14);
                 if (final)
                 {
+                    RaidClearAnnouncementTests.CheckChat(peer.Expect(0, 502).Body, "帝国竞技场");
                     peer.Expect(0, 31, []);
                     var result = peer.Expect(0, 1401).Body;
                     That(result.Length == 16 && U32(result, 0) == 0 && U32(result, 4) == 0 &&

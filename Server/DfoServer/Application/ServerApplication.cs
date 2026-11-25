@@ -50,6 +50,14 @@ public static class ServerApplication
             Console.WriteLine(ServerCommand.Usage);
             return 0;
         }
+        // 真实PVF样例仅显式手动验收，不经默认CI、TCP注册表或运行服装配。
+        if (command.Kind == ServerCommandKind.PvfLocalizationTest)
+        {
+            using var archive = PvfArchive.Open(command.Arguments[0]);
+            PvfLocalizationTests.RunCore();
+            PvfLocalizationTests.RunResources(archive);
+            return 0;
+        }
         if (command.Kind == ServerCommandKind.MapGeometryGolden)
         {
             MapGeometryTests.RunDungeonGolden(command.Arguments[0], command.Arguments[1], command.Arguments[2]);
@@ -270,7 +278,8 @@ public static class ServerApplication
             if (command.Kind == ServerCommandKind.Serve) SqliteDatabaseBootstrap.EnableRuntimePooling();
             var repository = Load("Database initialization", () => new CharacterRepository(Path.Combine(options.DataDirectory, "game.db"), quests,
                 adventureCatalog, growthCatalog, guildDungeonMileage: itemResources.GuildContents.DungeonMileage, promotions: CurrentPromotions,
-                promotionCommitLease: promotionConfiguration.AcquireCommitLease, rewardItems: itemResources.Items));
+                promotionCommitLease: promotionConfiguration.AcquireCommitLease, rewardItems: itemResources.Items,
+                epicCollection: itemResources.EpicCollection));
             log?.Write("startup", new { Stage = "Database schema", State = "complete", Version = SqliteMigrations.CurrentVersion,
                 Commit = ServerBuildInfo.ShortCommit });
             if (command.Kind == ServerCommandKind.Serve)
@@ -297,6 +306,14 @@ public static class ServerApplication
             log?.Write("adventure_ledger", new { Stage = "Opening", opening.Ran, opening.Accounts, opening.Characters,
                 Opening = opening.Opening.ToString(CultureInfo.InvariantCulture), Honor = opening.Honor.ToString(CultureInfo.InvariantCulture),
                 Roster = opening.Roster.ToString(CultureInfo.InvariantCulture) });
+            if (command.Kind == ServerCommandKind.Serve && itemResources.EpicCollection is not null)
+            {
+                int imported = Load("Epic collection history", repository.BackfillEpicCollection);
+                int owned = Load("Epic collection owned opening", repository.BackfillEpicOwnedCollection);
+                log?.Write("epic_collection_history", new { Imported = imported, Owned = owned, itemResources.EpicCollection.OpeningRevision });
+                var retired = Load("Legacy collect box retirement", () => repository.ReturnLegacyCollectBoxes(itemResources.Items, DateTimeOffset.UtcNow));
+                log?.Write("legacy_collect_box_retirement", new { retired.Returned, retired.Accounts });
+            }
             stage = "Runtime and listeners";
             try
             {

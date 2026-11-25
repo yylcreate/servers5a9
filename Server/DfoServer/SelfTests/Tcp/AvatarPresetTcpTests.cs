@@ -148,14 +148,7 @@ internal static class AvatarPresetTcpTests
                 writer.Write((byte)1); writer.Write((byte)1); writer.Write((short)0); writer.Write(1);
                 writer.Write((byte)3); writer.Write((short)3);
             }));
-            var manualAvatarDelta = peer.Expect(0, 1681).Body;
-            That(manualAvatarDelta[0] == 1 && U16(manualAvatarDelta, 1) == 1 && U16(manualAvatarDelta, 3) == 0 &&
-                U32(manualAvatarDelta, 5) == uint.MaxValue && manualAvatarDelta.Length == 168,
-                "手动换装只清空变化的装扮槽，不重建整列");
-            var manualAvatarFill = peer.Expect(0, 1681).Body;
-            That(manualAvatarFill[0] == 1 && U16(manualAvatarFill, 1) == 1 && U16(manualAvatarFill, 3) == 0 &&
-                U32(manualAvatarFill, 5) == (uint)legs.Id && manualAvatarFill.Length == 168,
-                "手动互换回填同槽原实例的完整装扮核心与染色");
+            // 实例仅移位时由ACK19保留其完整详情。下一条必须直接是预设更新。
             // 当前橱窗跟着换装实时回写，服务端必须把新内容补回客户端缓存；否则装扮栏预览停在旧内容。
             var resampled = ParseRecord(peer.Expect(0, Update).Body);
             That(resampled is { Slot: 0, Name: "第二格" } && resampled.Parts.Length == 1 &&
@@ -227,14 +220,7 @@ internal static class AvatarPresetTcpTests
                 writer.Write((byte)1); writer.Write((byte)1); writer.Write((short)0); writer.Write(1);
                 writer.Write((byte)3); writer.Write((short)3);
             }));
-            var activeAvatarDelta = peer.Expect(0, 1681).Body;
-            That(activeAvatarDelta[0] == 1 && U16(activeAvatarDelta, 1) == 1 && U16(activeAvatarDelta, 3) == 0 &&
-                activeAvatarDelta.Length == 168 && U32(activeAvatarDelta, 5) == uint.MaxValue,
-                "已选橱窗后的换装只同步变化的装扮槽");
-            var activeAvatarFill = peer.Expect(0, 1681).Body;
-            That(activeAvatarFill[0] == 1 && U16(activeAvatarFill, 1) == 1 && U16(activeAvatarFill, 3) == 0 &&
-                U32(activeAvatarFill, 5) == (uint)legs.Id && activeAvatarFill.Length == 168,
-                "已选橱窗后的换装回填完整装扮差量");
+            // 已选橱窗后同样走ACK19移位，再同步实际改写的预设内容。
             var resampledActive = ParseRecord(peer.Expect(0, Update).Body);
             That(resampledActive is { Slot: 1, Name: "改名" } && resampledActive.Parts.Length == 1 &&
                 resampledActive.Parts[0] is { Slot: 3, Color1: 11, Color2: 13 },

@@ -33,6 +33,7 @@ internal static partial class RaidCombatProjection
         else if (context.Session.CurrentRaidBattle(actor) is { Kind: RaidKind.Fiendwar } fiendwar)
         {
             PostFiendwarSnapshot(context, fiendwar, view, Guard);
+            context.FiendwarResidentEntry?.Notice(view, actor);
         }
         else if (context.Session.CurrentRaidBattle(actor) is { Kind: RaidKind.Anton } anton)
         {

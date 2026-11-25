@@ -17,6 +17,7 @@ public sealed class PvfArchive : IDisposable
     private PvfStringPool? strings;
     private readonly ByteBudgetCache<int, byte[]> chunks;
     private readonly ByteBudgetCache<string, string> texts;
+    private readonly Lazy<PvfStringResolver> localization;
     private bool disposed;
     private readonly record struct Entry(int DataType, int Size, int Group, int Offset);
 
@@ -77,6 +78,7 @@ public sealed class PvfArchive : IDisposable
             throw new InvalidDataException("PVF 文件长度无效或超过 512 MiB");
         chunks = new(options.ChunkCacheBytes, value => value.LongLength);
         texts = new(options.TextCacheBytes, value => 24L + value.Length * 2L);
+        localization = new(() => new PvfStringResolver(this, options));
         byte[] rawHeader = source.Read(0, 48);
         if (!TryDecodeHeader(rawHeader, source.Length, false, true, out byte[] header) &&
             !TryDecodeHeader(rawHeader, source.Length, false, false, out header))
@@ -229,7 +231,7 @@ public sealed class PvfArchive : IDisposable
         var entry = FindEntry(path);
         if (entry.DataType is not (1 or 3))
             throw new InvalidDataException("PVF 文件不支持文本解码: " + path);
-        return PvfTokenDecoder.Text(ReadEntry(entry), entry.DataType, strings!);
+        return PvfTokenDecoder.Text(ReadEntry(entry), entry.DataType, strings!, value => localization.Value.Text(value));
     }
 
     public string ResolveString(int value)
@@ -237,6 +239,31 @@ public sealed class PvfArchive : IDisposable
         EnsureOpen();
         return strings!.Resolve(value);
     }
+
+    // 按token类型解释字符串；普通类型6即使形似引用，也保持字面内容。
+    public string ResolveTokenString(PvfToken token)
+    {
+        EnsureOpen();
+        return token.Type == 8 ? localization.Value.Text(token.Value) : strings!.Resolve(token.Value);
+    }
+
+    public PvfStringResolution ResolveLocalizedString(int symbolValue)
+    {
+        EnsureOpen();
+        return localization.Value.Resolve(symbolValue);
+    }
+
+    public PvfStringResolution LookupLocalizedString(int tableId, string key)
+    {
+        EnsureOpen();
+        ArgumentNullException.ThrowIfNull(key);
+        return localization.Value.Lookup(new(tableId, key));
+    }
+
+    public IReadOnlyDictionary<int, PvfStringTableBinding> LocalizedStringTables { get { EnsureOpen(); return localization.Value.Bindings; } }
+    public long CachedStringTableBytes => localization.IsValueCreated ? localization.Value.CachedBytes : 0;
+    public IReadOnlyList<PvfStringResolution> LocalizationDiagnostics => localization.IsValueCreated ? localization.Value.Diagnostics : [];
+    public long OmittedLocalizationDiagnostics => localization.IsValueCreated ? localization.Value.OmittedDiagnostics : 0;
 
     // 仅查找完整且已终止的字符串项，不将任意后缀偏移暴露为可复用字符串。
     public bool TryFindStringValue(string text, out int value)
@@ -264,6 +291,7 @@ public sealed class PvfArchive : IDisposable
         source.Dispose();
         chunks.Clear();
         texts.Clear();
+        if (localization.IsValueCreated) localization.Value.Clear();
         entries.Clear();
         entries.TrimExcess();
         strings = null;

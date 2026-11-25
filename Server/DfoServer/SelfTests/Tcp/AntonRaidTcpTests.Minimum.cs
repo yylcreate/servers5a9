@@ -15,7 +15,7 @@ internal static partial class AntonRaidTcpTests
     {
         await using var fixture = new TcpTestFixture(source, Path.Combine(root, "raid-start-minimum"), resources: resources);
         Directory.CreateDirectory(fixture.Options.DataDirectory);
-        File.WriteAllText(Path.Combine(fixture.Options.DataDirectory, "raid-start.json"), """{"StartMinimumOverride":1}""");
+        File.WriteAllText(Path.Combine(fixture.Options.DataDirectory, "raid-start.json"), """{"StartMinimumOverride":10}""");
         await fixture.StartAsync();
         var repository = new CharacterRepository(fixture.Database);
         var owners = new AccountOwners();
@@ -49,16 +49,15 @@ internal static partial class AntonRaidTcpTests
         peer.Send(666);
         var packets = new List<WirePacket>();
         for (int n = 0; n < 64 && !packets.Any(p => p is { Kind: 1, Opcode: 666 }); n++) packets.Add(peer.Read());
-        Bytes(packets.Single(p => p is { Kind: 1, Opcode: 666 }).Body, [1], "配置覆盖从正常Runtime与666完成单人开战");
+        Bytes(packets.Single(p => p is { Kind: 1, Opcode: 666 }).Body, [1], "旧配置写十人，正常Runtime与666仍完成单人开战");
         Bytes(packets.Single(p => p.Opcode == 587).Body, [2, 0], "单人收到真实阶段通知");
         VerifyMap(packets.Single(p => p.Opcode == 585).Body);
         var symbols = packets.Single(p => p.Opcode == 583).Body;
         That(symbols.Length == 1 + symbols[0] * 8, "开战583长度与实际条目数严格对应");
-        // 初始非事件全集：领域先将符号归零，再写入首阶段七图原始HP；影片事件不属于状态快照。
+        // 初始非事件全集。只在实际触发时投递的影片与孵化事件省略。
         (int Id, int Value)[] expectedSymbols =
         [
-            (1, 0), (2, 0), (3, 0), (4, 0), (5, 0), (6, 0),
-            (7, 0), (8, 0), (9, 0), (10, 0), (11, 0), (12, 0),
+            (1, 0), (2, 0), (7, 0), (8, 0),
             (50, 4), (51, 1), (52, 1), (53, 2), (54, 1), (55, 2), (56, 1),
             (57, 0), (58, 0), (59, 0), (60, 0), (61, 0), (62, 0), (63, 0),
             (103, 0), (104, 0), (105, 0), (106, 0), (110, 0), (120, 0), (126, 0), (127, 0)
@@ -67,8 +66,8 @@ internal static partial class AntonRaidTcpTests
             (Id: System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(symbols.AsSpan(1 + 8 * i)),
              Value: System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(symbols.AsSpan(5 + 8 * i)))).ToArray();
         That(actualSymbols.SequenceEqual(expectedSymbols) &&
-            actualSymbols.All(row => row.Id is not (102 or >= 121 and <= 125 or 128)),
-            "开战583逐项保留完整非事件ID、顺序和初值：感染位7=0、首图HP50=4，排除102与六个零影片事件：" +
+            actualSymbols.All(row => row.Id is not (>= 3 and <= 6 or >= 9 and <= 12 or 102 or >= 121 and <= 125 or 128)),
+            "开战583逐项保留完整非事件ID、顺序和初值，省略102和零值的影片、孵化事件：" +
             string.Join(',', actualSymbols.Select(row => $"{row.Id}={row.Value}")));
         That(packets.Any(p => p.Opcode == 9) && packets.Any(p => p.Opcode == 594) && packets.Any(p => p.Opcode == 24),
             "单人完整分队、准备和迁移链");

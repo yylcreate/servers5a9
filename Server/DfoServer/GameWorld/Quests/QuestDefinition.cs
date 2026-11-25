@@ -54,7 +54,8 @@ internal sealed record QuestDefinition(ImmutableArray<QuestField> Fields)
 
 internal static class QuestDefinitionReader
 {
-    public static StoryQuest Read(int id, string path, IReadOnlyList<PvfToken> tokens, Func<int, string> resolve)
+    public static StoryQuest Read(int id, string path, IReadOnlyList<PvfToken> tokens, Func<int, string> resolve,
+        Func<PvfToken, string>? resolveText = null)
     {
         var document = new PvfTokenDocument(tokens, resolve, new Dictionary<string, string>
         {
@@ -166,7 +167,8 @@ internal static class QuestDefinitionReader
         return quest with { Definition = metadata with { Diagnostics = errors.ToImmutable() } };
 
         QuestField Convert(PvfTokenSection section) => new(section.Name,
-            section.Values.Select(token => new QuestRewardToken(token.Type, token.Value, token.Type == 6 ? resolve(token.Value) : null)).ToImmutableArray(),
+            section.Values.Select(token => new QuestRewardToken(token.Type, token.Value, token.Type is 6 or 8 ?
+                (resolveText is null ? resolve(token.Value) : resolveText(token)) : null)).ToImmutableArray(),
             section.Children.Select(Convert).ToImmutableArray());
         ImmutableArray<QuestRewardToken> Values(string name)
         {

@@ -7,10 +7,12 @@ internal sealed record GuildHallWaitCredit(GuildDungeonMembership Membership, st
     long BusinessDay, int Periods);
 internal sealed record GuildHallWaitCommit(GuildContributionCommit Contribution, int DailyPoints,
     bool MembershipCurrent = true);
+internal sealed record GuildHallWaitDeadlineNotice(ushort CharacterId, long Epoch, uint DeadlineUnix);
 
 internal interface IGuildHallWaitStore
 {
     GuildDungeonMembership? ReadGuildHallWaitMembership(GuildManagementIdentity actor);
+    int ReadGuildHallWaitDailyPoints(GuildManagementIdentity actor, long businessDay);
     GuildHallWaitCommit CreditGuildHallWait(GuildManagementIdentity actor, GuildHallWaitCredit credit,
         GuildHallWaitCatalog rules, long now);
 }
@@ -70,6 +72,12 @@ internal sealed class GuildHallWaitService(IGuildHallWaitStore store, GuildHallW
 {
     readonly TimeProvider time = clock ?? TimeProvider.System;
 
+    public void Sync(GameSession session)
+    {
+        if (session.SyncGuildHallWaitDeadline(store, catalog, time) is { } notice)
+            session.GuildHallWaitDeadlineArrived?.Invoke(notice);
+    }
+
     public void Sweep()
     {
         foreach (var actor in online.Snapshot())
@@ -78,9 +86,12 @@ internal sealed class GuildHallWaitService(IGuildHallWaitStore store, GuildHallW
             try
             {
                 var session = online.Find(actor.Account);
-                var result = session?.TickGuildHallWait(store, catalog, time);
+                if (session is null) continue;
+                var result = session.TickGuildHallWait(store, catalog, time, out var notice);
                 // 跨账号通知在本人的owner释放后发布，不在计时/SQL锁内取其他账号锁。
-                if (result is { Success: true, Points: > 0 } && session is not null)
+                if (notice is not null)
+                    session.GuildHallWaitDeadlineArrived?.Invoke(notice);
+                if (result is { Success: true, Points: > 0 })
                 {
                     contribution.Publish(result);
                     contributionCommitted?.Invoke(session, actor.CharacterId, time.GetUtcNow());

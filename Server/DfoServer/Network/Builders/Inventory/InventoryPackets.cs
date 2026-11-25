@@ -89,28 +89,25 @@ internal static class InventoryPackets
 
     public static byte[] Move(InventoryMoveRequest request, InventoryResult result)
     {
+        if (!result.Accepted)
+            return MoveRejected((byte)request.Source.List, (byte)request.Destination.List, result.Error);
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream);
-        writer.Write(result.Accepted ? (byte)1 : (byte)0);
-        if (!result.Accepted)
-        {
-            writer.Write(result.Error);
-            writer.Write((byte)request.Source.List);
-            writer.Write((byte)request.Destination.List);
-        }
-        else
-        {
-            // 自动选格回复计划的实际槽位；02372E81 的穿脱分支仍由计划保留原请求顺序。
-            var source = result.MoveSource ?? request.Source;
-            var destination = result.MoveDestination ?? request.Destination;
-            writer.Write((byte)source.List);
-            writer.Write(source.Index);
-            writer.Write(result.MoveCount);
-            writer.Write((byte)destination.List);
-            writer.Write(destination.Index);
-        }
+        writer.Write((byte)1);
+        // 自动选格回复计划的实际槽位；02372E81 的穿脱分支仍由计划保留原请求顺序。
+        var source = result.MoveSource ?? request.Source;
+        var destination = result.MoveDestination ?? request.Destination;
+        writer.Write((byte)source.List);
+        writer.Write(source.Index);
+        writer.Write(result.MoveCount);
+        writer.Write((byte)destination.List);
+        writer.Write(destination.Index);
         return stream.ToArray();
     }
+
+    // 02373895/023738A3：失败也读取两个列表字节，交易与普通移动共用。
+    public static byte[] MoveRejected(byte source, byte destination, ushort error) =>
+        [0, (byte)error, (byte)(error >> 8), source, destination];
 
     public static byte[] Sort(InventorySortRequest request, InventoryResult result) => Protobuf(result.Accepted, writer =>
     {

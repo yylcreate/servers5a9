@@ -40,8 +40,107 @@ internal static class DungeonEntryCostTests
         PartyEntryTransaction();
         DaybreakPass();
         ParticularHellPass();
+        DungeonFreePassSelectionCore();
         DazzlementTowerAdmissionTests.RunCore();
         Console.WriteLine($"PASS {Count-checks} 副本入场费用声明与抵料边界断言");
+    }
+
+    static void DungeonFreePassSelectionCore()
+    {
+        var pieces = new DfoServer.GameWorld.Items.EpicPieceCatalog("[piece list]\n60000 70001\n[/piece list]");
+        var now = DateTimeOffset.Parse("2026-11-14T00:00:00Z");
+        System.Collections.Immutable.ImmutableArray<DfoServer.GameWorld.Items.DungeonFreePassCost> ParseFreePasses(params int[] values) =>
+            DfoServer.GameWorld.Items.DungeonFreePassCost.Parse(
+                [new(3, 0), .. values.Select(value => new PvfLib.PvfToken(0, value)), new(3, 1)],
+                id => id == 0 ? "[freepass item]" : "[/freepass item]");
+        That(ParseFreePasses(45, -1, 490013047, 1, 45, -1, 490013047, 1, 49, 71, 490012140, 1, 13, -1, 10090320, 1).SequenceEqual([
+            new(45, -1, 490013047, 1), new(49, 71, 490012140, 1), new(13, -1, 10090320, 1)]),
+            "DungeonFreePassCost.Parse解析完整四元组并去重");
+        foreach (int[] malformed in new int[][] { [45, -1, 490013047], [45, -1, 490013047, 0], [0, -1, 490013047, 1], [45, -1, 0, 1] })
+            Reject<InvalidDataException>(() => ParseFreePasses(malformed), "通行证四元组残缺、零ID或零数量拒绝");
+
+        var passes = ParseFreePasses(
+            45, -1, 490013047, 1,
+            49, 70, 10309802, 1,
+            49, 72, 490013045, 1,
+            49, 71, 10309801, 1,
+            49, 73, 490012140, 1,
+            39, 46, 10161611, 1,
+            39, 44, 10305553, 1,
+            48, -1, 10162187, 1,
+            46, -1, 10306919, 1,
+            13, -1, 10090320, 1);
+
+        InventoryItem Item(long uid, short slot, int itemId, int count, ItemKind kind = ItemKind.Material) =>
+            new(uid, new(InventoryListType.Main, slot), new(itemId, kind, count));
+
+        // 泰波尔斯(普通/单人/引导) (45,-1)
+        var tayPass = Item(1, 121, 490013047, 1);
+        var tayStones = Item(2, 122, RefinedStone, 4);
+        var tayGuideMat = Item(3, 123, 10158700, 6);
+        var tayReq = new DungeonRequiredItem(RefinedStone, 1, 1);
+        var tayGuideReq = new DungeonRequiredItem(10158700, 6, 1);
+        That(DungeonFreePassEntryCost.Select(Tayberrs, tayReq, new([tayPass, tayStones]), pieces, now, passes) == new DungeonRequiredItem(490013047, 1, 1) &&
+            DungeonFreePassEntryCost.Select(TayberrsSecond, tayReq, new([tayPass, tayStones]), pieces, now, passes) == new DungeonRequiredItem(490013047, 1, 1) &&
+            DungeonFreePassEntryCost.Select(5349, tayGuideReq, new([tayPass, tayGuideMat]), pieces, now, passes) == new DungeonRequiredItem(490013047, 1, 1),
+            "泰波尔斯普通/单人/引导优先选用(45,-1)通行证");
+
+        var expiredTayPass = tayPass with { Core = tayPass.Core with { ExpireTime = (int)now.ToUnixTimeSeconds() } };
+        var lockedTayPass = tayPass with { Core = tayPass.Core with { EquipmentLockId = 1 } };
+        var cargoTayPass = new InventoryItem(4, new(InventoryListType.AccountCargo, 0), tayPass.Core);
+        That(DungeonFreePassEntryCost.Select(Tayberrs, tayReq, new([expiredTayPass, lockedTayPass, cargoTayPass, tayStones]), pieces, now, passes) == tayReq,
+            "过期/上锁/账号金库中的泰波尔斯通行证不代扣并回退精炼时空石");
+
+        // 黎明 (49,70|72)、魔界裂缝 (39,46优先于39,44)、艾肯 (48,-1)、魔兽 (46,-1)
+        var birthSeeds = Item(10, 124, 10161610, 20);
+        var dayPass70 = Item(11, 125, 10309802, 1);
+        That(DungeonFreePassEntryCost.Select(530, new(10161610, 20, 1), new([dayPass70, birthSeeds]), pieces, now, passes) == new DungeonRequiredItem(10309802, 1, 1),
+            "黎明裂缝选用(49,70)通行证");
+
+        var ph46 = Item(12, 126, 10161611, 1);
+        var ph44 = Item(13, 127, 10305553, 1);
+        var phReq = new DungeonRequiredItem(RefinedStone, 2, 1);
+        That(DungeonFreePassEntryCost.Select(316, phReq, new([ph44, ph46, tayStones]), pieces, now, passes) == new DungeonRequiredItem(10161611, 1, 1) &&
+            DungeonFreePassEntryCost.Select(316, phReq, new([ph44, tayStones]), pieces, now, passes) == new DungeonRequiredItem(10305553, 1, 1),
+            "魔界裂缝先(39,46)后(39,44)替代精炼时空石");
+
+        var ekernPass = Item(14, 128, 10162187, 1);
+        var ekernReq = new DungeonRequiredItem(10161610, 5, 1);
+        That(DungeonFreePassEntryCost.Select(5097, ekernReq, new([ekernPass, birthSeeds]), pieces, now, passes) == new DungeonRequiredItem(10162187, 1, 1) &&
+            DungeonFreePassEntryCost.Select(5098, ekernReq, new([ekernPass, birthSeeds]), pieces, now, passes) == new DungeonRequiredItem(10162187, 1, 1),
+            "艾肯普通与试炼均优先选用(48,-1)通行证");
+
+        var beastPass = Item(15, 129, 10306919, 1);
+        var beastMat = Item(16, 130, 10303752, 1);
+        var beastReq = new DungeonRequiredItem(10303752, 1, 1);
+        That(Enumerable.Range(5335, 5).All(id => DungeonFreePassEntryCost.Select(id, beastReq, new([beastPass, beastMat]), pieces, now, passes) == new DungeonRequiredItem(10306919, 1, 1)),
+            "魔兽5个地下城5335..5339均优先选用(46,-1)通行证");
+
+        // 远古无限 (13,-1) 与强袭 (49,71|73)
+        var ancientQuestPass = Item(17, 131, 10090320, 1, ItemKind.Quest);
+        That(DungeonFreePassEntryCost.SelectAncientInfinite(new([ancientQuestPass]), pieces, now, passes) == new DungeonRequiredItem(10090320, 1, 1) &&
+            DungeonFreePassEntryCost.SelectAncientInfinite(InventorySnapshot.Empty, pieces, now, passes) is null,
+            "远古无限优先选用(13,-1)任务栏通行证且缺失时返回null");
+
+        var assaultReq = new AssaultModeMissionRequirement(7328, 7300, 10161610, 10, 1);
+        var assaultPass = Item(18, 132, 10309801, 1);
+        That(DungeonFreePassEntryCost.SelectAssault(assaultReq, new([assaultPass, birthSeeds]), pieces, now, passes) == new DfoServer.GameWorld.Items.ItemMaterialCost(10309801, 1) &&
+            DungeonFreePassEntryCost.SelectAssault(assaultReq, new([birthSeeds]), pieces, now, passes) == new DfoServer.GameWorld.Items.ItemMaterialCost(10161610, 10),
+            "强袭优先选用(49,71|73)通行证并无券回退10个诞生之芽");
+
+        // 时空裂缝 [inferno freepass item]
+        var infernoDefs = new[]
+        {
+            new DfoServer.GameWorld.Towns.InfernoFreePassCost(490010749, 1),
+            new DfoServer.GameWorld.Towns.InfernoFreePassCost(490701702, 1),
+        };
+        var inf1 = Item(19, 133, 490010749, 1);
+        var inf2 = Item(20, 134, 490701702, 1);
+        var expiredInf1 = inf1 with { Core = inf1.Core with { ExpireTime = (int)now.ToUnixTimeSeconds() } };
+        That(HellPartyEntryCost.InfernoPass(new([inf1, inf2]), infernoDefs, pieces, now).Ticket == new HellPartyTicket(490010749, 1) &&
+            HellPartyEntryCost.InfernoPass(new([expiredInf1, inf2]), infernoDefs, pieces, now).Ticket == new HellPartyTicket(490701702, 1) &&
+            HellPartyEntryCost.InfernoPass(new([expiredInf1]), infernoDefs, pieces, now).Ticket is null,
+            "时空裂缝[inferno freepass item]优先消耗有效通行证并跳过过期条目");
     }
 
     static void ParticularHellPass()
@@ -518,7 +617,117 @@ internal static class DungeonEntryCostTests
                 new DungeonEntryCharge(null, 10, identity with { TaskAttempt = current.DungeonState.LastAttempt + 2 }, 1)),
                 "入场费用必须绑定本次待安装的尝试号");
         }
+        InventoryQuestAdmission(towns, characters, skills, growth, quests, items, completed, position);
+        FreePassEntryIntegration(towns, pvf, characters, skills, growth, quests, dungeons, rooms, items);
+        AssaultModePacketTests.RunResources(pvf);
         Console.WriteLine($"Dungeon entry cost checks passed: {Count - checks}");
+    }
+
+    static void InventoryQuestAdmission(TownCatalog towns, CharacterCatalog characters, SkillLearningCatalog skills,
+        CharacterGrowthCatalog growth, QuestCatalog quests, ItemResources items, int[] completed, Location position)
+    {
+        That(quests.Get(2903).IntData.SequenceEqual([RefinedStone, 5, 347]),
+            "2903沿真实材料条件要求5个精炼时空石，入场扣票可合法刷新该条件");
+        foreach (int dungeon in new[] { Tayberrs, TayberrsSecond })
+        {
+            using var f = new QuestSceneTests.Fixture(towns, characters, skills, growth, quests, false, 95, completed,
+                position: position, items: [(RefinedStone, 5)]);
+            Guid acceptance = Guid.NewGuid();
+            f.Sql("INSERT INTO character_active_main_quests(character_id,slot,quest_id,condition_state,acceptance_id) VALUES($p0,8,2903,512,$p1)",
+                f.Read().Id, acceptance.ToString("N"));
+            var before = f.Read();
+            var plan = InventoryMaterialConsumptionService.Plan(before.Inventory, [new ItemMaterialCost(RefinedStone, 1)],
+                items.EpicPieces, DateTimeOffset.UtcNow).Plan!;
+            DungeonEntryCharge Charge(Character character) => new(plan, 10,
+                new(character.Id, 0, character.DungeonState!.LastAttempt + 1, Guid.NewGuid(), 1), 1) { DungeonId = dungeon };
+            foreach (var stale in new[] {
+                before with { Revision = before.Revision + 1 },
+                before with { Job = (byte)(before.Job + 1) },
+                before with { Position = before.Position with { X = (ushort)(before.Position.X + 1) } },
+                before with { ActiveMainQuests = before.ActiveMainQuests.Select(row => row.QuestId == 2903 ?
+                    row with { ConditionState = 513 } : row).ToArray() },
+                before with { Learning = before.Learning with { Experience = before.Learning.Experience + 1 } }
+            })
+            {
+                Reject<InvalidOperationException>(() => f.Repository.CommitDungeonEntry(f.Owner, stale,
+                    stale.DungeonState!.NextObjectKey, Charge(stale)), "付款前仍拒绝旧版本、职业、位置、任务或学习前提不符");
+                That(QuestCompletionRepositoryTests.Same(before, f.Read()), "准入原前提不符不能扣票或改变任务状态");
+            }
+            f.Sql("CREATE TRIGGER entry_quest_abort AFTER UPDATE OF remaining ON character_fatigue BEGIN SELECT RAISE(ABORT,'entry quest rollback'); END");
+            Reject<SqliteException>(() => f.Repository.CommitDungeonEntry(f.Owner, before,
+                before.DungeonState!.NextObjectKey, Charge(before)), "任务条件和扣票已写后，疲劳SQL失败仍整笔回滚");
+            That(QuestCompletionRepositoryTests.Same(before, f.Read()) &&
+                f.Read().ActiveMainQuests.Single(row => row.QuestId == 2903).ConditionState == 512,
+                "失败保留5个材料、任务512、原revision、疲劳和尝试号");
+            f.Sql("DROP TRIGGER entry_quest_abort");
+            var after = f.Repository.CommitDungeonEntry(f.Owner, before, before.DungeonState!.NextObjectKey, Charge(before)).Character;
+            That(after.ActiveMainQuests.Single(row => row.QuestId == 2903) is { ConditionState: 513 } quest && quest.AcceptanceId == acceptance &&
+                Stones(after) == 4 && after.Revision == before.Revision + 2 &&
+                after.DungeonState!.LastAttempt == before.DungeonState.LastAttempt + 1 &&
+                after.Fatigue!.Remaining == before.Fatigue!.Remaining - 10,
+                "正常和单人付费入场接受同事务512到513的材料条件刷新，扣票/疲劳/尝试只提交一次");
+        }
+        using var free = new QuestSceneTests.Fixture(towns, characters, skills, growth, quests, false, 95, completed,
+            position: position, items: [(RefinedStone, 5)]);
+        var unchanged = free.Read();
+        var reserved = free.Repository.ReserveDungeonEntry(free.Owner, unchanged, unchanged.DungeonState!.NextObjectKey).Character;
+        That(Stones(reserved) == 5 && reserved.Fatigue == unchanged.Fatigue &&
+            reserved.Revision == unchanged.Revision + 1 && reserved.DungeonState!.LastAttempt == unchanged.DungeonState.LastAttempt + 1,
+            "无库存付款仍沿原预留入口，不刷新或消耗库存与疲劳");
+    }
+
+    static void FreePassEntryIntegration(TownCatalog towns, PvfArchive pvf, CharacterCatalog characters, SkillLearningCatalog skills,
+        CharacterGrowthCatalog growth, QuestCatalog quests, DungeonCatalog dungeons, DungeonRoomCatalog rooms, ItemResources items)
+    {
+        var freePasses = items.Items.DungeonFreePasses();
+        That(freePasses.Length == 117 &&
+            freePasses.Select(row => (row.WorldMapId, row.SubKey)).Distinct().Count() == 10 &&
+            freePasses.All(row => items.Items.Get(row.ItemId).Kind is ItemKind.Material or ItemKind.Quest),
+            $"PVF [freepass item] 完整加载117条共10组(世界地图,子键)且全为材料/任务型，实际{freePasses.Length}/{freePasses.Select(row => (row.WorldMapId, row.SubKey)).Distinct().Count()}");
+        That(towns.DungeonMaps[39].InfernoFreePasses.SequenceEqual([
+            new DfoServer.GameWorld.Towns.InfernoFreePassCost(490010749, 1),
+            new DfoServer.GameWorld.Towns.InfernoFreePassCost(490701702, 1)]),
+            "地轨中心worldmap/metrocenter.wdm加载[inferno freepass item]=490010749/490701702");
+
+        var (tayDone, tayPos) = Selection(towns, Tayberrs);
+        tayDone.Add(6116);
+        int[] tayCompleted = [.. tayDone.Order()];
+        byte tayDifficulty = (byte)Enumerable.Range(0, 5).First(value => dungeons.Get(Tayberrs).AllowsDifficulty((byte)value, false));
+        using (var tayBoth = new QuestSceneTests.Fixture(towns, characters, skills, growth, quests, false, 95, tayCompleted,
+            position: tayPos, items: [(490013047, 1), (RefinedStone, 2)], itemCatalog: items.Items))
+        {
+            var receipt = tayBoth.Session.EnterFormalDungeon(Tayberrs, 0, tayDifficulty, dungeons, rooms, pieces: items.EpicPieces);
+            var after = tayBoth.Read();
+            That(receipt is not null &&
+                receipt.Entry.EntryItem == new DungeonRequiredItemRow(490013047, 1, 1) &&
+                ItemCount(after, 490013047) == 0 && Stones(after) == 2,
+                $"泰波尔斯普通同时持有通行证490013047与精炼时空石时优先消耗通行证并保留材料：{tayBoth.Session.LastFormalDungeonRejection}");
+        }
+
+        byte singleDifficulty = (byte)Enumerable.Range(0, 5).First(value => dungeons.Get(TayberrsSecond).AllowsDifficulty((byte)value, false));
+        using (var taySinglePassOnly = new QuestSceneTests.Fixture(towns, characters, skills, growth, quests, false, 95, tayCompleted,
+            position: tayPos, items: [(490011738, 1)], itemCatalog: items.Items))
+        {
+            var receipt = taySinglePassOnly.Session.EnterFormalDungeon(TayberrsSecond, 0, singleDifficulty, dungeons, rooms, pieces: items.EpicPieces);
+            That(receipt is not null &&
+                receipt.Entry.EntryItem == new DungeonRequiredItemRow(490011738, 1, 1) &&
+                ItemCount(taySinglePassOnly.Read(), 490011738) == 0,
+                $"泰波尔斯单人仅持通行证490011738可直接入场并消耗：{taySinglePassOnly.Session.LastFormalDungeonRejection}");
+        }
+
+        var (riftDone, riftPos) = Selection(towns, 7539);
+        riftDone.UnionWith(towns.DungeonMaps[39].HellQuests);
+        riftDone.Add(dungeons.Get(7539).InfernoQuestId);
+        using (var riftPassFixture = new QuestSceneTests.Fixture(towns, characters, skills, growth, quests, false, 95,
+            [.. riftDone.Order()], position: riftPos, items: [(490010749, 1), (3330, 30)], itemCatalog: items.Items))
+        {
+            var receipt = riftPassFixture.Session.EnterFormalDungeon(7539, 0, 2, dungeons, rooms, pieces: items.EpicPieces, hellParty: true);
+            var after = riftPassFixture.Read();
+            That(receipt is not null &&
+                receipt.HellTicket == new HellPartyTicket(490010749, 1) &&
+                ItemCount(after, 490010749) == 0 && ItemCount(after, 3330) == 30,
+                $"时空裂缝7539持有[inferno freepass item]490010749与邀请函时优先消耗通行证并保留3330：{riftPassFixture.Session.LastFormalDungeonRejection}");
+        }
     }
 
     static void DaybreakEntryTransaction(TownCatalog towns, CharacterCatalog characters, SkillLearningCatalog skills,

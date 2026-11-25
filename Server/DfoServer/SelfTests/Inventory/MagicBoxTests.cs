@@ -418,6 +418,49 @@ internal static class MagicBoxTests
             BitConverter.ToInt16(hidden, 7) == 0 && hidden.Length == 9 &&
             page.Where(item => item.Core.ItemId == rewardId).All(item => mailed.Plan.After.Find(item.Position) == item),
             "已有同编号满堆且页满、奖励全部进邮件时，结果行保持 -1，不指向未变化的首堆");
+
+        // 堆叠上限改为 999 且带 [usable period] 30 的魔盒奖励：同业务日不同秒自动合堆至 999，跨业务日06:00分堆。
+        const int timedRewardId = 912093;
+        var timedTemplate = RowTemplate(timedRewardId, 999) with { Expiration = new ItemExpiration(Days: 30) };
+        catalog.PrefillTemplates(new Dictionary<int, ItemTemplate> { [boxId] = boxTemplate, [timedRewardId] = timedTemplate });
+        boxes = MagicBoxCatalog.ForTests(boxId, new MagicBoxDefinition(
+            [new MagicBoxPool([new MagicBoxReward(timedRewardId, 1, 1)])], 0, 0));
+        service = new InventoryMagicBoxService(catalog, boxes, limits, pieces, new FirstRandom());
+        var day1Start = new DateTimeOffset(2026, 11, 24, 10, 0, 0, TimeSpan.FromHours(8));
+        var day1Later = new DateTimeOffset(2026, 11, 24, 10, 0, 5, TimeSpan.FromHours(8));
+        var day1BeforeCutoff = new DateTimeOffset(2026, 11, 25, 5, 59, 59, TimeSpan.FromHours(8));
+        var day2AtCutoff = new DateTimeOffset(2026, 11, 25, 6, 0, 0, TimeSpan.FromHours(8));
+        var timedHolder = character with { Inventory = new([box with { Core = box.Core with { Value = 10 } }], Expansion: 0) };
+        var open1 = service.Open(timedHolder, request, out var receipt1, day1Start);
+        var after1 = timedHolder with { Inventory = open1.Plan!.After };
+        var open2 = service.Open(after1, request, out var receipt2, day1Later);
+        var after2 = timedHolder with { Inventory = open2.Plan!.After };
+        var open3 = service.Open(after2, request, out var receipt3, day1BeforeCutoff);
+        var after3 = timedHolder with { Inventory = open3.Plan!.After };
+        var open4 = service.Open(after3, request, out var receipt4, day2AtCutoff);
+        var day1Stacks = open3.Plan!.After.Items.Where(item => item.Core.ItemId == timedRewardId).ToArray();
+        var afterCrossDay = open4.Plan!.After.Items.Where(item => item.Core.ItemId == timedRewardId).OrderBy(item => item.Position.Index).ToArray();
+        That(open1.Accepted && open2.Accepted && open3.Accepted && open4.Accepted &&
+            day1Stacks is [{ Position.Index: 65, Core.Count: 3 }] &&
+            receipt1?.Rewards.Single() is { Slot: 65, Count: 1 } &&
+            receipt2?.Rewards.Single() is { Slot: 65, Count: 1 } &&
+            receipt3?.Rewards.Single() is { Slot: 65, Count: 1 } &&
+            afterCrossDay is [{ Position.Index: 65, Core.Count: 3 }, { Position.Index: 66, Core.Count: 1 }] &&
+            afterCrossDay[0].ExpireTime != afterCrossDay[1].ExpireTime &&
+            receipt4?.Rewards.Single() is { Slot: 66, Count: 1 },
+            "魔盒30天期限堆叠999奖励在同UTC+8业务日不同秒自动合堆，跨06:00边界按新期限分堆");
+
+        boxes = MagicBoxCatalog.ForTests(boxId, new MagicBoxDefinition(
+            [new MagicBoxPool([new MagicBoxReward(timedRewardId, 1, 4)])], 0, 0));
+        service = new InventoryMagicBoxService(catalog, boxes, limits, pieces, new FirstRandom());
+        var nearCap = new InventoryItem(55, new(InventoryListType.Main, 65),
+            InventoryRewardGrantService.Create(timedTemplate, 998, day1Start));
+        var capHolder = character with { Inventory = new([box, nearCap], Expansion: 0) };
+        var capped = service.Open(capHolder, request, out var cappedReceipt, day1Later);
+        var cappedStacks = capped.Plan!.After.Items.Where(item => item.Core.ItemId == timedRewardId).OrderBy(item => item.Position.Index).ToArray();
+        That(capped.Accepted && cappedReceipt?.Rewards.Single() is { Slot: 65, Count: 4 } &&
+            cappedStacks is [{ Uid: 55, Position.Index: 65, Core.Count: 999 }, { Position.Index: 66, Core.Count: 3 }],
+            "魔盒奖励填满999上限后自动溢出到新槽位并保留首堆UID及总量报告");
         Console.WriteLine("PASS magic-box reward row tracks the changed slot");
 
         static ItemTemplate RowTemplate(int id, int stackLimit) =>

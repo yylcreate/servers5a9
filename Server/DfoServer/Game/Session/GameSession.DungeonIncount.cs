@@ -119,7 +119,8 @@ internal sealed partial class GameSession
     });
 
     DungeonEntryCost? EntryCost(Character expected, uint dungeonId, DungeonDefinition definition, EpicPieceCatalog? pieces, bool channelTown,
-        out string? rejection, DungeonIncountUsage? usageOverride = null, DungeonIncountRow? rowOverride = null)
+        out string? rejection, DungeonIncountUsage? usageOverride = null, DungeonIncountRow? rowOverride = null,
+        ImmutableArray<DungeonFreePassCost> passes = default)
     {
         rejection = null;
         // 未装载 DungeonIncountInfo（旧测试夹具）时保持原行为：不计次也不消耗。
@@ -143,18 +144,22 @@ internal sealed partial class GameSession
         // 频道专属城镇已由 ChannelTownDungeonRequirement 核对持有；其它城镇在这里按入场前背包核对，缺物品拒绝，与 400000016 相同。
         // 第三列为 0（只持有）在普通城镇仍不核对：只有频道专属城镇启用持有检查。
         var now = IncountNow();
-        var selectedItem = DaybreakEntryCost.Select(id, definition.RequiredItem, expected.Inventory, pieces, now);
-        var consume = ParticularHellEntryCost.Select(id, selectedItem, expected.Inventory, pieces, now) is
+        var consume = DungeonFreePassEntryCost.Select(id, definition.RequiredItem, expected.Inventory, pieces, now, passes) is
             { Flag: not 0, Count: > 0 } required ? required : null;
         ImmutableArray<ItemMaterialCost> additional = [];
         if (definition.IsAncientInfinite)
         {
-            // 正式远古脚本同时要求无色与无尽的永恒；不能经单行RequiredItem属性变成免费入场。
+            // 正式远古脚本同时要求无色与无尽的永恒；不能经单行RequiredItem属性变成免费入场，但持远古通行证时可优先单张抵扣。
             var requiredRows = definition.RequiredItemRows;
             if (requiredRows.IsEmpty || requiredRows.Any(item => item.Third != 1))
             { rejection = "ancient-required-items-invalid"; return null; }
-            consume = new(requiredRows[0].ItemId, requiredRows[0].Count, 1);
-            additional = [.. requiredRows.Skip(1).Select(item => new ItemMaterialCost(item.ItemId, item.Count))];
+            if (DungeonFreePassEntryCost.SelectAncientInfinite(expected.Inventory, pieces, now, passes) is { } ancientPass)
+                consume = ancientPass;
+            else
+            {
+                consume = new(requiredRows[0].ItemId, requiredRows[0].Count, 1);
+                additional = [.. requiredRows.Skip(1).Select(item => new ItemMaterialCost(item.ItemId, item.Count))];
+            }
         }
         if (consume is not null && pieces is null)
         {

@@ -2,9 +2,13 @@
 
 面向 S5A9 的 2D 横版动作游戏服务端模拟器，使用 C# / .NET 10 实现，用于学习和研究网络游戏服务端架构、数据持久化及协议兼容性。
 
+当前服务端源码与后续修复维护于 [lilicocon/95JP](https://github.com/lilicocon/95JP)，默认分支为 `main`。修复通过本仓库的任务分支及 PR 合入；旧服务端 Issue/MR 仅保留来源，不再回写。
+
 本仓库架构参考自 [ServerS4A21](https://gitgud.io/rewio/ServerS4A21)。
 
 PVF 读取由独立的 [PvfLib](Tools/PvfLib/README.md) 提供，游戏资源定义和业务查询位于服务端 GameWorld。
+
+涉及客户端原生读取的协议验证使用用户最新更新的 EXE（`knowedage/baselines/2026-11-21-arad-r31.md`）。协议文档内注明 SHA-256 的地址与读数对应其原取证版本。
 
 ## 许可证
 

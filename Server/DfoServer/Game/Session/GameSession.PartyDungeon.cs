@@ -15,6 +15,8 @@ internal sealed partial class GameSession
     public PartyDungeonInstance? PartyDungeon { get; private set; }
     Guid? partyDungeonRun;
     public Func<PartyDungeonNotice, Task>? PartyDungeonNoticeArrived { get; set; }
+    internal Func<DungeonPlayReport, Task<FormalDungeonSettlementResult?>>? PartyResultPreparing { get; set; }
+    internal Func<FormalDungeonSettlementResult, DungeonCardView?[], IReadOnlyDictionary<ushort, DungeonPlayResultMember>?, Task<Action>>? PartyResultPublishing { get; set; }
     bool CanMutatePartyDungeon => (PartyDungeon is null || PartyDungeon.IsExecuting) && !AntonRejoinPresentationPending &&
         formalDungeon?.Run.FiendwarObjectKeys?.RecoveryRequired != true;
 
@@ -95,27 +97,50 @@ internal sealed partial class GameSession
         Guid instance, uint firstKey, PartyDungeonPreparation? shared = null, uint questId = 0,
         bool hellParty = false, bool hellLegend = false, CrackDimensionRewardServices? crackRewards = null, bool allowDimensionHidden = true,
         byte memberCount = 1,
-        DfoServer.Game.Strongway2019.Strongway2019Admission? strongwayAdmission = null)
+        DfoServer.Game.Strongway2019.Strongway2019Admission? strongwayAdmission = null, bool revisedBeast = false)
     {
         LastFormalDungeonRejection = null;
         var retry = Phase == SessionPhase.Settlement ? FormalDungeonResultFocus() : null;
         var previousDrops = owner.Execute(() => formalDungeon?.PrepareDrops);
+        OperationHopeAdmission? hopeRetry = null;
         if (shared is not null)
         {
             var source = shared.Session.PreparedParty(shared).Dungeon.Entry;
             difficulty = source.Difficulty;
             // 队员共用队长已冻结的物理迷宫，任务、槽位及接取身份仍由本人生成和提交。
-            if (source.Hope is { } hope &&
-                !BeginOperationHope(hope.Catalog,catalog,requiredMaze:hope.MazeOrdinal)) return null;
+            if (source.Hope is { } hope)
+            {
+                if (retry is null)
+                {
+                    if (!BeginOperationHope(hope.Catalog,catalog,requiredMaze:hope.MazeOrdinal)) return null;
+                }
+                // 结算页再次挑战不走1598的hopeSelection；本人按队长新抽迷宫重抽个人任务，未完成的旧希望任务原地替换。
+                else if ((hopeRetry = owner.Execute(() => Selected is { } memberCharacter
+                        ? DrawOperationHopeAdmission(memberCharacter, hope.Catalog, catalog, formalDungeon?.Draw, hope.MazeOrdinal, replaceAcceptance: true)
+                        : null)) is null)
+                {
+                    LastFormalDungeonRejection = "operation-hope-retry-admission";
+                    return null;
+                }
+            }
             // 助战者无需接取队长任务；只有本人仍持有原请求任务时才绑定个人请求身份。
             questId = owner.Execute(() => Selected?.ActiveMainQuests.Any(q => q.QuestId == source.QuestId && q.AcceptanceId != Guid.Empty) == true
                 ? source.QuestId : 0u);
+        }
+        else if (retry?.Entry.Hope is { } ownHope &&
+            (hopeRetry = owner.Execute(() => Selected is { } character
+                ? DrawOperationHopeAdmission(character, ownHope.Catalog, catalog, formalDungeon?.Draw, null, replaceAcceptance: true)
+                : null)) is null)
+        {
+            // 队长再次挑战在此一次抽定全队共享迷宫与本人任务；拒绝原因保留给入场回复。
+            LastFormalDungeonRejection ??= "operation-hope-retry-admission";
+            return null;
         }
         var prepared = PrepareFormalDungeon(dungeonId, questId, difficulty, catalog, rooms, drops, items, null, pieces, null, retry,
             prepareDrops: prepareDrops ?? previousDrops, shared: shared, partyFirstKey: firstKey, partyInstance: instance, partyAdmission: true,
             hellParty: hellParty, hellLegend: hellLegend, crackRewards: crackRewards, allowDimensionHidden: allowDimensionHidden,
             partyMemberCount: memberCount,
-            strongwayAdmission: strongwayAdmission);
+            strongwayAdmission: strongwayAdmission, revisedBeast: revisedBeast, hopeRetry: hopeRetry);
         if (prepared is null && shared is not null) shared.Session.LastFormalDungeonRejection = LastFormalDungeonRejection;
         return owner.Execute(() =>
         {
@@ -133,7 +158,8 @@ internal sealed partial class GameSession
         var now = (timeProvider ?? TimeProvider.System).GetUtcNow();
         return (entry.OrdinaryLukeDay is not { } day || day == QuestCycle.Day(now)) &&
             (entry.PreyNormal is not { } prey || prey.Day == QuestCycle.Day(now)) &&
-            (entry.AntonNormal is not { } anton || anton.Day == QuestCycle.Day(now));
+            (entry.AntonNormal is not { } anton || anton.Day == QuestCycle.Day(now)) &&
+            (!entry.IsRevisedBeast || RevisedBeastSelection.IsDaily(checked((int)entry.DungeonId), now));
     }
 
     public PartyDungeonReservation? ReservePartyDungeon(PartyDungeonPreparation token) => owner.Execute(() =>
@@ -175,6 +201,8 @@ internal sealed partial class GameSession
             costs.Add(new(cost.ItemId, cost.Count));
         }
         if (dungeon.ChannelCost is { } channelCost) costs.AddRange(channelCost.Materials);
+        if (dungeon.Entry.IsRevisedBeast && dungeon.ChannelCost is { } beastCost &&
+            beastCost.Period != IncountPeriod(beastCost.Incount?.CountKey ?? beastCost.DungeonId)) return null;
         if (costs.Count > 0)
         {
             if (costPieces is null) return null;
@@ -252,6 +280,7 @@ internal sealed partial class GameSession
         installing.Run.FreezeFatigueAcceleration(PremiumPcRoom ? reservation.Charge.FatigueAccelerationPercent : 0);
         installing.Ground.PublishPassiveEntry();
         Selected = committed;
+        installing = installing with { SkillSwitchInput = CaptureDungeonSkillSwitchInput(committed, installing, result.EnteredAt) };
         if (installing.EvildomWarEntry is { } war)
             war.Charged = true;
         formalDungeon = installing;
@@ -317,7 +346,7 @@ internal sealed partial class GameSession
             PartyDungeonExitKind.FiendwarKeyRecovery => CanRecoverFiendwarKeys(dungeon.Run.Scene.Identity.InstanceId),
             PartyDungeonExitKind.FiendwarDefeat => raidCombat?.Battle.CanReturnFiendwarDefeat(raidCombat.Actor, dungeon.Run.Scene.Identity.InstanceId) == true,
             PartyDungeonExitKind.ResultSelection or PartyDungeonExitKind.ResultReturn =>
-                FormalDungeonResultFocus() is not null || RaidDungeonResultFocus() is not null,
+                FormalDungeonResultFocus() is not null || RaidDungeonResultFocus() is not null || CurrentRevisedBeastSettlement() is not null,
             _ => FormalDungeonResultFocus() is not null
         };
         if (!canExit)
@@ -385,7 +414,12 @@ internal sealed partial class GameSession
                     ConsumableCooldowns = consumableStates.Cooldowns, ConsumableEffects = consumableStates.Effects, EnterCounts = exitCounts }),
             _ => new PartyDungeonNotice(prepared.Kind == PartyDungeonExitKind.SelectionReturn ? PartyDungeonNoticeKind.SelectionReturn :
                 prepared.Kind == PartyDungeonExitKind.ResultSelection ? PartyDungeonNoticeKind.ResultSelection : PartyDungeonNoticeKind.Selection,
-                member, members, Selection: new(committed, owner.Generation, SelectionEpoch, dungeonSelectionId) { EnterCounts = exitCounts }, RaidBattleChange: raidChange)
+                member, members, Selection: new(committed, owner.Generation, SelectionEpoch, dungeonSelectionId)
+                {
+                    EnterCounts = exitCounts,
+                    ConsumableCooldowns = consumableStates.Cooldowns,
+                    ConsumableEffects = consumableStates.Effects
+                }, RaidBattleChange: raidChange)
         };
     });
 

@@ -81,10 +81,10 @@ internal static class GuildApplicationTests
         }
         using var detail = new BinaryReader(new MemoryStream(GuildApplicationPackets.SearchResult(first)));
         That(detail.ReadByte() == 1 && detail.ReadUInt32() == 17 && ReadText(detail) == "甲会" &&
-            detail.ReadUInt16() == 7 && ReadText(detail) == "甲长" && detail.ReadUInt32() == 5 &&
+            detail.ReadUInt16() == 7 && ReadText(detail) == "甲宣传" && detail.ReadUInt32() == 5 &&
             detail.ReadByte() == 2 && detail.ReadByte() == 0 && detail.ReadByte() == 1 &&
-            ReadText(detail) == "甲宣传" && detail.ReadByte() == 1,
-            "745详情中的出勤人数不是等级，标签列表与宣传字段完整");
+            ReadText(detail) == "甲长" && detail.ReadByte() == 1,
+            "745详情按023680ED/0236819B顺序先写公会介绍再写会长名，出勤人数不是等级，标签列表完整");
         That(detail.ReadUInt32() == 3 && detail.ReadUInt32() == 0 && detail.ReadUInt32() == 1600000000 &&
             detail.ReadUInt32() == 400 && detail.ReadUInt32() == 0 && detail.ReadByte() == 2 && detail.ReadByte() == 99 &&
             detail.BaseStream.Position == detail.BaseStream.Length,
@@ -178,6 +178,11 @@ internal static class GuildApplicationTests
                 Number("SELECT count(*) FROM guild_applications") == 0 &&
                 Number($"SELECT grade FROM guild_members WHERE character_id={applicant.Id}") == 4,
                 "批准原子加入普通职位并清除该角色全部公会申请，返回真实成员投影");
+            That(repository.ApplyToGuild(pending, "申请公会", "", 0, () => now, 300).Error == 18 &&
+                repository.ApplyToGuild(pending, "其他公会", "", 0, () => now, 300).Error == 18 &&
+                Number($"SELECT guild_id FROM guild_members WHERE character_id={applicant.Id}") == 1 &&
+                Number("SELECT count(*) FROM guild_applications") == 0,
+                "已加入公会的角色申请本会或他会均返回原生错误18(已加入公会)，不返回成功且不插入申请");
             That(repository.DecideGuildApplication(actor, applicant.Id, 0, true, () => now, 300).Error != 0,
                 "重复批准不增加成员或产生新的成功提交");
             Sql($"DELETE FROM guild_members WHERE character_id={applicant.Id}; INSERT INTO guild_membership_cooldowns VALUES({applicant.Id},{now + 60})");

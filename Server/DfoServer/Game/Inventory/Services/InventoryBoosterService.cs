@@ -167,9 +167,29 @@ internal sealed class InventoryBoosterService(ItemCatalog catalog, BoosterCatalo
     {
         receipt = null;
         var source = character.Inventory.Find(new(InventoryListType.Main, request.Slot));
-        if (request.Choices.Length == 0 && source is not null && boosters.Get(source.Core.ItemId).PackageSelections.IsDefaultOrEmpty)
+        var definition = source is null ? null : boosters.Get(source.Core.ItemId);
+        if (request.Choices.Length == 0 && definition is not null && definition.PackageSelections.IsDefaultOrEmpty)
+        {
+            // 固定清单中的装扮也走属性选择校验，不能经普通发奖旁路默认写入属性0。
+            bool hasAvatar;
+            try
+            {
+                // 钱包、碎片和即时契约沿用普通奖励入口，不要求伪造实体模板。
+                hasAvatar = !definition.PackageRewards.IsDefaultOrEmpty && definition.PackageRewards.Any(row =>
+                    CurrencyWallet.RewardKind(row.ItemId) is null && !pieces.ByPiece.ContainsKey(row.ItemId) &&
+                    contracts?.TryAcquisitionContract(row.ItemId, out _) != true &&
+                    catalog.Get(row.ItemId).Kind == ItemKind.Avatar);
+            }
+            catch (Exception error) when (error is InvalidDataException or KeyNotFoundException)
+            {
+                return InventoryResult.Reject(19) with { RejectReason = "cera_package_reward_resource_invalid" };
+            }
+            if (hasAvatar)
+                return OpenCeraPackageAvatars(character, request, out receipt, utcNow);
             return OpenCore(character, new(request.Slot, 1), out receipt, out _, utcNow, ceraPackage: true);
-        if (request.Choices.Length == 0)
+        }
+        if (request.Choices.Length == 0 && (definition is null ||
+            definition.PackageSelections.Any(selection => selection.Rewards.Length != 1)))
             return InventoryResult.Reject(19) with { RejectReason = "cera_package_selection_required" };
         return OpenCeraPackageAvatars(character, request, out receipt, utcNow);
     }
@@ -205,10 +225,37 @@ internal sealed class InventoryBoosterService(ItemCatalog catalog, BoosterCatalo
             return InventoryResult.Reject(19);
         var selectedRewards = new List<BoosterReward>();
         var selectionChoiceIndexes = new HashSet<int>();
+        // 部分客户端在配置装扮属性后只提交固定装扮，没有一并上传称号或宠物选择。
+        // 只在该输入完整匹配固定装扮时补发对应自选盒，原本能提交全部选择的客户端继续直接发奖。
+        bool? fixedAvatarsOnly = null;
         foreach (var selection in definition.PackageSelections.IsDefault ? [] : definition.PackageSelections)
         {
+            // 原生客户端可省略只有一个候选的外盒选择；只生成声明的子盒，不代选子盒职业或装扮属性。
+            // 若唯一奖励本身是装扮，后续完整属性选择校验仍会拒绝空请求。
+            if (request.Choices.Length == 0 && selection.Rewards is [var only])
+            {
+                selectedRewards.Add(only);
+                continue;
+            }
             var matches = request.Choices.Select((choice, index) => (choice, index))
                 .Where(row => selection.Rewards.Any(reward => reward.ItemId == row.choice.ItemId)).ToArray();
+            if (matches.Length == 0 && request.Choices.Length > 0 && !definition.PackageRewards.IsDefaultOrEmpty)
+            {
+                try
+                {
+                    fixedAvatarsOnly ??= InventoryCeraPackageAvatarRewards.Matches(
+                        InventoryCeraPackageAvatarRewards.AvatarIds(definition.PackageRewards, catalog), request.Choices);
+                    if (fixedAvatarsOnly == true && boosters.MixedChoiceBox(selection) is int box)
+                    {
+                        selectedRewards.Add(new(box, 1, 1));
+                        continue;
+                    }
+                }
+                catch (Exception error) when (error is InvalidDataException or KeyNotFoundException)
+                {
+                    return InventoryResult.Reject(19) with { RejectReason = "cera_package_reward_resource_invalid" };
+                }
+            }
             if (matches.Length != 1 || !selectionChoiceIndexes.Add(matches[0].index))
                 return InventoryResult.Reject(19) with { RejectReason = "cera_package_selection_mismatch" };
             var selected = selection.Rewards.First(reward => reward.ItemId == matches[0].choice.ItemId);
@@ -437,7 +484,7 @@ internal sealed class InventoryBoosterService(ItemCatalog catalog, BoosterCatalo
                     if (selectedTemplate.Kind == ItemKind.Avatar)
                     {
                         var avatar = avatars?.GetAvatar(id);
-                        if (avatar is null || avatar.PendingRule is not null || !avatar.Types.IsEmpty ||
+                        if (avatar is null || avatar.PendingRule is not null || !SelectionRowPeriodDeclared(avatar, selectedTemplate) ||
                             avatar.RequiresAbilityChoice || !avatar.Abilities.Contains(0))
                             return InventoryResult.Reject(19);
                     }
@@ -856,6 +903,12 @@ internal sealed class InventoryBoosterService(ItemCatalog catalog, BoosterCatalo
         }
         void Add(int id, int count, long draws) => totals[id] = checked(totals.GetValueOrDefault(id) + checked((int)(count * draws)));
     }
+
+    // 自选段[creature]两列没有期限下标，统一按奖励模板自身期限和孔位创建。未声明[avatar type select]时直接放行；
+    // 已声明时（index0为客户端补入的7天行）须有一条PVF显式期限行与模板期限和孔位一致，即按PVF声明期限发放，不取合成7天行。
+    static bool SelectionRowPeriodDeclared(AvatarPackageItemDefinition avatar, ItemTemplate template) =>
+        avatar.Types.IsEmpty || avatar.Types.Skip(1).Any(type =>
+            type.Days == template.Expiration.Days && type.Sockets == template.AvatarSockets);
 
     static bool HasCooldown(InventorySnapshot inventory, int itemId, BoosterDefinition definition, DateTimeOffset now) =>
         definition.CoolTime > 0 && inventory.ConsumableStates.Any(row =>

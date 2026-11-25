@@ -79,6 +79,13 @@ internal sealed partial class AntonRaidBattle
     // 入口必须在owner之外。独立结算门只串行同Battle的提交与安装；等待owner、SQL时不持Battle gate。
     internal bool CommitPendingAntonSettlement(IAntonRaidLifecycleStore store)
     {
+        bool changed = CommitPendingAntonSettlementCore(store);
+        PublishClearAnnouncement();
+        return changed;
+    }
+
+    bool CommitPendingAntonSettlementCore(IAntonRaidLifecycleStore store)
+    {
         lock (antonSettlementGate)
         {
             if (PendingAntonSettlement() is not { } candidate) return false;
@@ -130,6 +137,7 @@ internal sealed partial class AntonRaidBattle
             pendingTransition = null;
             AnchorAntonRewardWaitLocked();
             ScheduleLukeClockLocked();
+            if (!candidate.TimedOut) SealClearAnnouncement(candidate.Event, candidate.Phase);
         }
     }
 

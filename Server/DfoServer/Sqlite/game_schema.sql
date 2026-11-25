@@ -383,6 +383,10 @@ CREATE TABLE accounts(
     revision INTEGER NOT NULL DEFAULT 1
 );
 
+CREATE TABLE retired_accounts(
+    account_id TEXT NOT NULL PRIMARY KEY REFERENCES accounts(account_id)
+);
+
 CREATE TABLE guild_settings(
     guild_id INTEGER PRIMARY KEY REFERENCES guilds(guild_id) ON DELETE CASCADE,
     revision INTEGER NOT NULL DEFAULT 0 CHECK(revision>=0),
@@ -2776,3 +2780,49 @@ CREATE TABLE account_strongway2019_event_claims(
   PRIMARY KEY(account,spec_id,period),
   CHECK((spec_id<2 AND period>0) OR (spec_id>=2 AND period=0))
 );
+
+CREATE TABLE character_dungeon_best_clear_times(
+  character_id INTEGER NOT NULL CHECK(typeof(character_id)='integer' AND character_id BETWEEN 1 AND 65535),
+  account TEXT NOT NULL CHECK(typeof(account)='text' AND length(account)>0),
+  dungeon_id INTEGER NOT NULL CHECK(typeof(dungeon_id)='integer' AND dungeon_id BETWEEN 1 AND 4294967295),
+  difficulty INTEGER NOT NULL CHECK(typeof(difficulty)='integer' AND difficulty BETWEEN 0 AND 255),
+  best_clear_time_ms INTEGER NOT NULL CHECK(typeof(best_clear_time_ms)='integer' AND best_clear_time_ms BETWEEN 0 AND 4294967295),
+  updated_instance_id TEXT NOT NULL CHECK(typeof(updated_instance_id)='text' AND length(updated_instance_id)=32 AND updated_instance_id NOT GLOB '*[^0-9a-f]*'),
+  updated_is_new_record INTEGER NOT NULL CHECK(typeof(updated_is_new_record)='integer' AND updated_is_new_record IN(0,1)),
+  PRIMARY KEY(character_id,dungeon_id,difficulty),
+  FOREIGN KEY(character_id,account) REFERENCES characters(id,account) ON DELETE CASCADE
+) STRICT;
+
+CREATE TABLE character_dazzlement_tower_progress(
+  character_id INTEGER PRIMARY KEY REFERENCES characters(id),
+  account TEXT NOT NULL,
+  week INTEGER NOT NULL CHECK(typeof(week)='integer' AND week BETWEEN 10000101 AND 99991231),
+  cleared_floors INTEGER NOT NULL CHECK(typeof(cleared_floors)='integer' AND cleared_floors>=0),
+  basic_reward_count INTEGER NOT NULL CHECK(typeof(basic_reward_count)='integer' AND basic_reward_count>=0),
+  basic_reward_claimed INTEGER NOT NULL CHECK(basic_reward_claimed IN(0,1)),
+  slots_json TEXT NOT NULL,
+  stash_json TEXT NOT NULL
+);
+
+CREATE TABLE character_dazzlement_tower_clears(
+  character_id INTEGER NOT NULL REFERENCES characters(id),
+  instance_id TEXT NOT NULL,
+  account TEXT NOT NULL,
+  event_id TEXT NOT NULL,
+  task_attempt INTEGER NOT NULL,
+  week INTEGER NOT NULL CHECK(typeof(week)='integer' AND week BETWEEN 10000101 AND 99991231),
+  game_day INTEGER NOT NULL CHECK(typeof(game_day)='integer' AND game_day>=0),
+  floor INTEGER NOT NULL CHECK(typeof(floor)='integer' AND floor>=1),
+  dungeon_id INTEGER NOT NULL CHECK(typeof(dungeon_id)='integer' AND dungeon_id>0),
+  basic_reward_count INTEGER NOT NULL CHECK(typeof(basic_reward_count)='integer' AND basic_reward_count>=0),
+  unlocked_slot INTEGER NOT NULL CHECK(typeof(unlocked_slot)='integer' AND unlocked_slot BETWEEN 0 AND 3),
+  drops_json TEXT NOT NULL,
+  PRIMARY KEY(character_id,instance_id)
+);
+
+CREATE TABLE account_epic_collection (
+    account TEXT NOT NULL,
+    item_id INTEGER NOT NULL CHECK(item_id>0),
+    acquired_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(account,item_id)
+) STRICT;

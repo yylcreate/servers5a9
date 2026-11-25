@@ -54,6 +54,30 @@ internal static partial class QuestTicketTests
             QuestTicketSource.Create(role,Bag(65),epicDefinition,DateTimeOffset.UtcNow.ToUnixTimeSeconds()),ImmutableDictionary<int,byte>.Empty,out var epic,out _) &&
             epic!.ScopeQuestIds.SequenceEqual([100,101,102]) && epic.GeneralTitleQuestIds.IsEmpty,
             "同一资源截止等级下181只标记epic，不借182范围发称号或general奖励");
+        StoryQuest[] guardedDefinitions=[
+            ..definitions,
+            raw with {Id=301,Path="fixture/301.qst",MinimumLevel=10,Definition=raw.Definition! with {Diagnostics=["broken"]}},
+            raw with {Id=302,Path="fixture/302.qst",MinimumLevel=10,Definition=raw.Definition! with {IsEvent=true}},
+            raw with {Id=303,Path="fixture/303.qst",MinimumLevel=10,Definition=raw.Definition! with {HardcoreOnly=true}},
+            raw with {Id=6929,Path="n_quest/quest_renewal/epic_quest/elvengard/elvengard_epic_10_dummy.qst",
+                MinimumLevel=10,Grade="[epic]",Condition="[meet npc]",CompleteNpc=-1,RewardType="[item]",Rewards=[],
+                Definition=new([]) {JobChange=1,GrowType=-1}},
+            raw with {Id=304,Path="fixture/304.qst",MinimumLevel=10,Definition=raw.Definition! with {JobChange=1}},
+            raw with {Id=305,Path="fixture/305.qst",MinimumLevel=10,RewardType="[grow type]"},
+            raw with {Id=306,Path="fixture/306.qst",MinimumLevel=10,RewardType="[awakening type]"},
+            raw with {Id=307,Path="fixture/307.qst",MinimumLevel=10,Grade="[daily]"},
+            raw with {Id=308,Path="fixture/308.qst",MinimumLevel=10,Grade="[normaly repeat]"},
+            raw with {Id=309,Path="fixture/309.qst",MinimumLevel=20,Grade="[achievement]",RewardType="[title]",
+                Definition=raw.Definition! with {SelectRewards=[new(0,26596,null)]}}
+        ];
+        var guardedCatalog=new QuestCatalog(guardedDefinitions.ToDictionary(row=>row.Id));
+        That(QuestQuickClearPlan.TryCreateTicket(role,Guid.NewGuid(),guardedCatalog,
+            QuestTicketSource.Create(role,Bag(65),definition,DateTimeOffset.UtcNow.ToUnixTimeSeconds()),ImmutableDictionary<int,byte>.Empty,out var guardedAll,out _) &&
+            guardedAll!.ScopeQuestIds.SequenceEqual([100,101,102,200]) &&
+            QuestQuickClearPlan.TryCreateTicket(role,Guid.NewGuid(),guardedCatalog,
+                QuestTicketSource.Create(role,Bag(65),epicDefinition,DateTimeOffset.UtcNow.ToUnixTimeSeconds()),ImmutableDictionary<int,byte>.Empty,out var guardedEpic,out _) &&
+            guardedEpic!.ScopeQuestIds.SequenceEqual([100,101,102]),
+            "181/182过滤诊断错误、活动、极限、客户端转职占位、转职/觉醒、日常/重复及异常成就称号任务，并保留[slot expansion]与[question]主线");
         string root=Path.Combine(Path.GetTempPath(),"S5A9-fixed-level-ticket-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try

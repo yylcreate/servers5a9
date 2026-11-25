@@ -106,6 +106,11 @@ internal static partial class FormalDungeonTcpTests
                     var mailIdsBefore = MailIds();
                     peer.Send(39, death);
                     var packets = Drain();
+                    var announcements = packets.Where(row => row.Opcode == 502).ToArray();
+                    That(announcements.Length == packets.Count(row => row.Opcode == 348),
+                        "每层持久通关一次公告，中间房和非终末死亡不提前公告");
+                    foreach (var notice in announcements)
+                        RaidClearAnnouncementTests.CheckChat(notice.Body, $"绝望之塔第{layer}层");
                     if (MailCount() > mailBefore)
                     {
                         That(packets.Any(row => row.Opcode == 99), "已提交的通关溢出邮件必须发布99邮箱提醒");
@@ -142,7 +147,7 @@ internal static partial class FormalDungeonTcpTests
                 "一次终末清图只推进一次原层进度：" + layer);
             string stable = fixture.Snapshot("SELECT * FROM dungeon_despair_clear_receipts WHERE character_id=$p0", peer.Id);
             peer.Send(39, oldDeath!);
-            That(Drain().All(row => row.Opcode != 348) &&
+            That(Drain().All(row => row.Opcode is not (348 or 502)) &&
                 fixture.Snapshot("SELECT * FROM dungeon_despair_clear_receipts WHERE character_id=$p0", peer.Id) == stable,
                 "重复死亡不重发348或重复落库");
             ReturnTown();

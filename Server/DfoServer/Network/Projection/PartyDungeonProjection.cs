@@ -85,6 +85,9 @@ internal static class PartyDungeonProjection
         await Task.WhenAll(batch.Where(n => n.Kind is PartyDungeonNoticeKind.Death or PartyDungeonNoticeKind.RaidBattleSync &&
                 n.Recipient.Actor.Session.RaidCombatKind() == Game.Raids.RaidKind.Fiendwar)
             .GroupBy(n => n.Recipient.Actor.Session).Select(group => PublishOneAsync(group.Last() with { Kind = PartyDungeonNoticeKind.FiendwarTitles })));
+        foreach (var instance in batch.Where(n => n.Kind == PartyDungeonNoticeKind.MemberLeft)
+            .Select(n => n.Recipient.Actor.Session.PartyDungeon).OfType<PartyDungeonInstance>().Distinct())
+            await TryReleaseSettlementAsync(instance);
 
         static Task PublishBatchAsync(PartyDungeonNotice[] items) =>
             // 同一连接按事实顺序发送，尤其退场时须先迁移主机再释放加载；不同连接仍并行。
@@ -92,6 +95,48 @@ internal static class PartyDungeonProjection
             {
                 foreach (var notice in notices) await PublishOneAsync(notice);
             }));
+    }
+
+    // 调用方持有原队伍命令门禁；没有收齐报告时直接返回，不锁住任何成员等下一条包。
+    internal static async Task TryReleaseSettlementAsync(PartyDungeonInstance instance)
+    {
+        var pending = instance.ReadReadySettlement();
+        if (pending.Length == 0) return;
+        foreach (var work in pending)
+        {
+            if (work.Result is not null) continue;
+            if (!work.Member.IsCurrent() || !ReferenceEquals(work.Member.Actor.Session.PartyDungeon, instance)) return;
+            var prepare = work.Member.Actor.Session.PartyResultPreparing ??
+                throw new InvalidOperationException("组队成员缺少原结算入口");
+            // 每次只走本人的原事务；一个成员失败时不重做此前成员的已提交回执。
+            if (!instance.RecordSettlementCommit(work, await prepare(work.Report))) return;
+        }
+        var ready = instance.ReleaseSettlement();
+        if (ready.Length == 0) return;
+        var initial = new DungeonCardView?[8];
+        var partyRecords = new Dictionary<ushort, DungeonPlayResultMember>(ready.Length);
+        foreach (var work in ready)
+        {
+            initial[work.Member.Slot] = new(null, false, null)
+                { Slot = work.Member.Slot, Free = work.Result!.Card, BlackDiamond = work.Result.BlackDiamond };
+            var receipt = work.Result.Receipt!;
+            var presentation = work.Result.Presentation!;
+            partyRecords[receipt.Character.Id] = new(receipt.Character.Id, presentation.BestClearTimeMilliseconds, presentation.IsNewRecord);
+        }
+        var followUps = new List<Action>(ready.Length);
+        foreach (var work in ready)
+        {
+            if (!work.Member.IsCurrent()) continue;
+            var publish = work.Member.Actor.Session.PartyResultPublishing ??
+                throw new InvalidOperationException("组队成员缺少原结算投影");
+            try { followUps.Add(await publish(work.Result!, initial, partyRecords)); }
+            catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException)
+            {
+                work.Member.Actor.Session.Disconnect();
+            }
+        }
+        // 公会刷新可能替换队友的角色快照，必须在全员的原回执入队后再发布。
+        foreach (var followUp in followUps) followUp();
     }
 
     static void PrepareEvildomWarRewards(PartyDungeonNotice[] batch)
@@ -133,19 +178,20 @@ internal static class PartyDungeonProjection
         }
     }
 
-    // 连接清理从命令门禁外进入，先串行队伍，再等待剩余连接；不得拿实例锁等待账号锁。
+    // 连接清理从命令门禁外进入，始终先串行原组队 Commands 锁（即使 CurrentParty 已被拆离），再等待剩余连接；不得拿实例锁等待账号锁。
     public static async Task DetachAsync(GameConnectionContext context)
     {
         context.Session.PrepareAntonRejoinDisconnect();
         if (context.Session.PartyDungeon is not { } instance) return;
-        var partyGate = context.Session.CurrentParty?.Invoke()?.Commands;
-        if (partyGate is not null) await partyGate.WaitAsync();
+        var partyGate = instance.Commands;
+        await partyGate.WaitAsync();
         try
         {
+            if (!ReferenceEquals(context.Session.PartyDungeon, instance)) return;
             using var peers = await AcquirePeersAsync(context, instance.Members, CancellationToken.None);
             await PublishAsync(instance.Detach(context.Session));
         }
-        finally { partyGate?.Release(); }
+        finally { partyGate.Release(); }
     }
 
     public static Task PublishEventAsync(GameConnectionContext context, PartyDungeonNoticeKind kind, ushort peer, byte state, byte option = 0)

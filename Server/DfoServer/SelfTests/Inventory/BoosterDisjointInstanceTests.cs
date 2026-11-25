@@ -150,8 +150,9 @@ internal static class BoosterDisjointInstanceTests
             {
                 var expected = InventoryRewardGrantService.Create(resources.Items.Get(reward.Core.ItemId), shopExpiration: true, utcNow: now)
                     with { DisjointForbidden = true };
+                long expectedSourceExpiry = new DateTimeOffset(2027, 1, id < 490700000 ? 23 : 31, 6, 0, 0, TimeSpan.FromHours(8)).ToUnixTimeSeconds();
                 That(reward.Core == expected && reward.Core.ExpireTime == now.AddDays(30).ToUnixTimeSeconds() &&
-                    source.Core.ExpireTime == now.AddDays(id < 490700000 ? 7 : 15).ToUnixTimeSeconds(),
+                    source.Core.ExpireTime == expectedSourceExpiry,
                     "十二件产物完整核心含30天期限和实例限制，不沿用源7/15天或额外禁止毁装灵魂 " + reward.Core.ItemId);
             }
             var full = actor with { Inventory = actor.Inventory with { Items = actor.Inventory.Items.AddRange(

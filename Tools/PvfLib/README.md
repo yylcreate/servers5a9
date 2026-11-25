@@ -11,6 +11,7 @@
 | [Format](Format) | 格式编解码、解压边界和字符串池 |
 | [Models](Models) | 文件元数据、原始 token、物品索引和装备/堆叠物品声明 |
 | [Scripting](Scripting) | token 解码、文本展示、字段区间索引及 Section/Block/List 查询 |
+| [Localization](Localization) | 类型 8 引用、STR 严格读取、语言登记与加载名单装配 |
 | [Caching](Caching) | 按字节预算淘汰的 LRU 缓存；同键并发共享加载 |
 
 库描述资源结构；装备槽位、物品准入、职业条件、价格计算及缺省策略属于服务端 [GameWorld](../../Server/DfoServer/GameWorld) 的各类 Catalog。职业、技能、任务和副本领域模型也在 GameWorld。库不依赖服务端模型，也不负责写回或打包 PVF。
@@ -30,13 +31,33 @@ IReadOnlyDictionary<int, string> characters = PvfScript.List(text);
 
 - `Files`、`FindFile`、`Contains` 查询归一化目录。路径忽略大小写、统一分隔符和相对段；越过归档根的路径会失败。同名归一化条目取首项。
 - `ReadRaw` 返回调用方独占的字节数组；`ReadTokens` 返回完整的 5 字节记录序列，不丢弃未知类型。两者都不能修改内部缓存。
-- `ReadText` 对 DataType 3 解码 UTF-16LE，对 DataType 1 提供兼容文本展示。浮点展示保留两位小数；类型 5/7 是引用占位，类型 9 等组合值不展开。需要精确数值或引用含义时必须使用 `ReadTokens`，不能从展示文本反推。
+- `ReadText` 对 DataType 3 保持通用 UTF-16LE 解码，对 DataType 1 提供兼容文本展示，类型 8 按下述 STR 装配解析。浮点展示保留两位小数；类型 5/7 是引用占位，类型 9 等组合值不展开。需要精确数值或引用身份时必须使用 `ReadTokens`，不能从展示文本反推。
 - `ResolveString` 按偏移读取字符串池。负值表示空字符串；窄字符串优先 UTF-8，无法解码时使用 GB18030；宽字符串使用 UTF-16LE。
 - `ScanRawFiles` 按压缩块扫描，不把扫描产生的块填入常规读取缓存。回调中的读取函数按需解码并返回独立副本；读取错误向回调传播。读取函数应在当前回调内使用，长期保存会延长分块的存活时间。
 
 `Open` 持有只读文件句柄，按偏移读取压缩内容；同一归档支持并发读取。所有 Catalog 及读取任务结束后，由归档 owner 调用 `Dispose`。不要与尚未完成的读取并发释放，也不要在归档打开期间改写源文件。服务端由应用入口管理该生命周期。
 
 `OpenBytes` 复制输入并持有独立快照，适合合成测试和较小输入。格式解析检查表范围、字符串终止、文件范围、token 完整性及解压长度；当前单份归档及单块解压上限为 512 MiB。解析异常直接向调用方报告。
+
+## STR 与类型 8 引用
+
+类型 8 的整数是符号池编号，符号内容如 `<13::name_1>`，再按表号和精确 key 查找；整数本身不是 STR 表号。类型 6 永远是字面量，即使文字形似该引用也不展开。`ResolveString`、`ReadRaw` 和 `ReadTokens` 保持原语义，不替换符号、改写类型或固化译文。
+
+每个归档默认使用 `n_string.lst` 和 `tagstringcache.etc` 的 `[list]` 装配表号。登记号不加减、不重排，名单第二列元数据保留；存在 STR 文件但不在加载名单的表不参与查询。使用 `PvfReadOptions.LocalizationRegistryPath` 可显式选择 `n_string_cnkr.lst` 等另一登记命名空间；不合并语言表、不跨表或跨归档兜底。`LocalizationLoadListPath` 可指定对应加载名单。
+
+```csharp
+PvfToken token = archive.ReadTokens("stackable/coin.stk")[1];
+string display = archive.ResolveTokenString(token); // 原始 token Catalog 使用此入口
+PvfStringResolution result = archive.ResolveLocalizedString(token.Value); // 仅用于类型 8 符号
+PvfStringResolution entry = archive.LookupLocalizedString(13, "name_1");
+IReadOnlyDictionary<int, PvfStringTableBinding> bindings = archive.LocalizedStringTables;
+```
+
+`ReadText` 自动在类型 8 的显示位置使用译文；物品等文本 Catalog 复用该入口。任务及宠物的原始 token Catalog 显式传入 `ResolveTokenString`，仍保留原始类型和数值；显示文字接受类型 6/8，条件枚举、索引路径等技术字段保持原合同。未装配 STR 的旧式独立 Parser 可保留原引用，不将其静默丢弃。
+
+`PvfStringTable.Parse` 专门检查 DataType 3 STR 正文：UTF-16LE 偶数字节、合法码元、末尾恰好一个 UTF-16 NUL，无嵌入 NUL；可选 BOM 单独记录。按第一个 `>` 拆分，key 区分大小写且最多 40 个 UTF-16 码元，重复 key 拒绝；物理行预算 10536 个码元，包括换行和终止空间。空 value 是有效命中，首尾空白、后续 `>`、参数及控制标记原样保留。`Entries` 保留原始 value，查询时仅将字面 `\n` 展开为 CRLF，不解释其它 C 风格转义。通用 `ReadText` 的 DataType 3 解码不强加该 STR 契约。
+
+登记、加载名单、文件格式和 key 缺失各有独立 `PvfStringResolutionStatus`。语义文本读取失败时保留原引用，非法符号用类型 8 占位表示；调用方可从 `LocalizationDiagnostics` 获取至多 128 条去重失败样本，并通过 `OmittedLocalizationDiagnostics` 查看超出容量的事件数。表按需独立读取，失败不被假报为命中；库不模仿客户端初始化失败后停止其余表的副作用。读取、查询和诊断均不写回 PVF，也不提供编辑器写入、intern 或编译接口。
 
 ## 物品模型与字段查询
 
@@ -62,9 +83,9 @@ var stackable = new PvfDocument(archive.ReadText("stackable/example.stk"));
 
 文件索引以共享目录前缀和文件名组成键，条目直接保存在字典中；同名不同目录相互独立，规范化后的重复路径仍保留首项。查询使用字符串切片匹配目录和文件名，不为两段额外分配字符串。`Files` 保持首项在归档中的顺序，枚举时重建完整路径；全量枚举与调用方长期保存这些路径会产生额外分配，应按实际需要选择查询或扫描。释放归档时同时释放索引与字符串池。
 
-[PvfReadOptions](PvfReadOptions.cs) 默认给解压块 64 MiB、文本 16 MiB 的缓存预算。超预算按最近使用顺序淘汰；单项大于预算时仍正常读取，但不缓存。设置某项预算为 0 可关闭该缓存。预算按数组长度或文本大小估算，每项至少计 64 字节；`CachedChunkBytes`、`CachedTextBytes` 可查看当前计量。
+[PvfReadOptions](PvfReadOptions.cs) 默认给解压块 64 MiB、文本 16 MiB、已解析 STR 表 128 MiB 的缓存预算。超预算按最近使用顺序淘汰；单项大于预算时仍正常读取，但不缓存。设置某项预算为 0 可关闭该缓存。STR 以完整表共享并发加载，登记及失败诊断归同一归档所有；释放归档时一并清理。预算按数组、文本或表条目大小估算，每项至少计 64 字节；`CachedChunkBytes`、`CachedTextBytes`、`CachedStringTableBytes` 可查看当前计量。
 
-这两个预算不是整个进程的内存上限：文件索引、字符串池、字典节点、调用方返回值、在途解码和 Catalog 另占内存。全量扫描还会建立分组及业务输出。不要为每个角色重新打开归档，也不要将全部文本或 token 再复制进无界缓存。
+这些预算不是整个进程的内存上限：文件索引、字符串池、字典节点、调用方返回值、在途解码和 Catalog 另占内存。全量扫描还会建立分组及业务输出。不要为每个角色重新打开归档，也不要将全部文本或 token 再复制进无界缓存。
 
 ## 构建与验证
 
@@ -76,6 +97,8 @@ dotnet run --project Tools/PvfLib.Tests -c Debug
 ```
 
 [独立测试](../PvfLib.Tests)只引用 PvfLib，用合成输入覆盖格式、路径、token、文本、字段边界、物品声明、装备继承、损坏数据、缓存、并发及句柄生命周期，不需要实际 PVF。修改库后还须按[贡献指南](../../CONTRIBUTING.md#验证)运行服务端资源与 TCP 回归，确认 Catalog 和发布包集成。
+
+真实资源验收仅由显式手动命令 `DfoServer --selftest-pvf-localization <Script.pvf>` 执行，不启动游戏服务或访问玩家库，检查实际物品、任务、宠物、技能 Catalog 和 NPC 文本名称，以及原始字节/token 不变；分别传入旧类型 6 和新类型 8 数据包执行，不能用合成输入通过代替真实资源兼容性。该入口不注册为 TCP 测试组，不加入默认检查、完整 `--selftest` 或 CI；枚举全部 TCP 组也不会执行它。默认合成测试完全在内存中构造输入，不要求提供 STR 结构的真实 PVF，普通资源读取继续兼容类型 6 字面量。
 
 只读性能测量：
 

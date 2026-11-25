@@ -13,6 +13,7 @@ using System.Security.Cryptography;
 using System.Collections.Immutable;
 using DfoServer.Game.Settings;
 using DfoServer.Game.Caching;
+using DfoServer.Game.Skills;
 
 namespace DfoServer.Game.Session;
 
@@ -44,6 +45,8 @@ internal sealed partial class GameSession
         public HashSet<int> FreeTouchedNormalEffects { get; } = new();
         public BossSelectionBuff? BossSelectionBuff { get; init; }
         public ImmutableArray<VariousBuffState> VariousBuffEntryEffects { get; init; } = [];
+        public DungeonSkillSwitchInput? SkillSwitchInput { get; init; }
+        public DungeonSkillSwitchInput? StandbySkillSwitchInput { get; init; }
         public ImmutableArray<int> PendingVariousEffectApplications { get; set; } = [];
         public long DeathSerial { get; set; }
         public long? AltarRevivalDue { get; set; }
@@ -57,6 +60,7 @@ internal sealed partial class GameSession
         public int ReviveCoinsSpent { get; set; }
         public Location? OrdinaryReturnPosition { get; init; }
         public long StartedTimestamp { get; } = System.Diagnostics.Stopwatch.GetTimestamp();
+        public long ClearClockStartedTimestamp { get; init; }
         public long AltarStartedTimestamp { get; init; }
         public uint KillExperienceTotal { get; set; }
         public uint KillGrowthContractExperience { get; set; }
@@ -71,6 +75,7 @@ internal sealed partial class GameSession
         public List<DungeonObjectExperience> KillObjectExperience { get; } = [];
         public uint ClearTimeMilliseconds { get; set; }
         public bool SettlementEnabled { get; set; }
+        public bool ClearAnnouncementClaimed { get; set; }
         public FormalSettlement? Settlement { get; set; }
         public TagEvildomEntrySelection? TagEvildomEntry { get; init; }
         public ImperialArenaEntrySelection? ImperialArenaEntry { get; init; }
@@ -124,6 +129,7 @@ internal sealed partial class GameSession
         public DungeonEntryCost? ChannelCost { get; init; }
         public DungeonSpecialEntry? SpecialEntry { get; init; }
         public DazzlementTowerAdmission? Dazzlement { get; init; }
+        public DazzlementTowerCatalog? DazzlementCatalog { get; init; }
         public AltarSettlementState? AltarSettlement { get; set; }
         public DespairSettlementState? DespairSettlement { get; set; }
         // 实验性：波次怪"带奖励"的掉落计划；死亡时若它是本波次最后一只存活者则用它替换 DropPlans 里的普通计划。
@@ -171,12 +177,13 @@ internal sealed partial class GameSession
         TutorialCatalog? tutorials = null, TutorialScenes? tutorialScenes = null, bool classExperience = false,
         bool hellParty = false, bool hellLegend = false, bool sealDoor = false, bool practice = false,
         CrackDimensionRewardServices? crackRewards = null, bool allowDimensionHidden = true,
-        AssaultModeSelection? assaultRetry = null, AssaultModeRewardServices? assaultRetryRewards = null, bool revisedBeast = false)
+        AssaultModeSelection? assaultRetry = null, AssaultModeRewardServices? assaultRetryRewards = null, bool revisedBeast = false,
+        OperationHopeAdmission? hopeRetry = null)
     {
         LastFormalDungeonRejection = null;
         var prepared = PrepareFormalDungeon(dungeonId,questId,difficulty,catalog,rooms,drops,items,draw,pieces,requiredCharacter,retry,
             prepareDrops,tutorials,tutorialScenes,classExperience,hellParty,hellLegend,sealDoor,practice,crackRewards, allowDimensionHidden: allowDimensionHidden,
-            assaultRetry: assaultRetry, assaultRetryRewards: assaultRetryRewards, revisedBeast: revisedBeast);
+            assaultRetry: assaultRetry, assaultRetryRewards: assaultRetryRewards, revisedBeast: revisedBeast, hopeRetry: hopeRetry);
         if (prepared is null) { LastFormalDungeonRejection ??= "prepare-returned-null"; return null; }
         var installed = owner.Execute(() => CanEnterFormalDungeon(retry) ? InstallFormalDungeon(prepared) : null);
         if (installed is null) LastFormalDungeonRejection ??= "state-changed-before-install";
@@ -198,10 +205,11 @@ internal sealed partial class GameSession
         uint? partyFirstKey = null, Guid? partyInstance = null, bool partyAdmission = false, bool allowDimensionHidden = true,
         byte partyMemberCount = 1, HelperRotationCapture? helperRotation = null,
         DfoServer.Game.Strongway2019.Strongway2019Admission? strongwayAdmission = null,
-        AssaultModeSelection? assaultRetry = null, AssaultModeRewardServices? assaultRetryRewards = null, bool revisedBeast = false)
+        AssaultModeSelection? assaultRetry = null, AssaultModeRewardServices? assaultRetryRewards = null, bool revisedBeast = false,
+        OperationHopeAdmission? hopeRetry = null)
     {
         if (revisedBeast && (!RevisedBeastSelection.IsQuestContext(questId) || hellParty || hellLegend || sealDoor || practice ||
-            classExperience || retry is not null || partyAdmission)) return RejectFormal("revised-beast-mode-conflict");
+            classExperience || retry is not null)) return RejectFormal("revised-beast-mode-conflict");
         if (hellParty) questId = 0;
         InventoryEventPrecondition? requiredEvent = null;
         if (dungeonId is 400000097 or 400000098)
@@ -256,14 +264,21 @@ internal sealed partial class GameSession
             catalog.Get((int)dungeonId).RawSections.Any(row => row.Tag == "raid dungeon"))
             return RejectFormal("raid-dungeon-admission-required");
         DazzlementTowerAdmission? dazzlement = null;
+        DazzlementDungeonEntry? dazzlementRoute = null;
         if (dungeonId <= int.MaxValue && catalog.DungeonPath((int)dungeonId)?.StartsWith("dungeon/towers/towerofdazzlement", StringComparison.Ordinal) == true &&
             catalog.Get((int)dungeonId).IsDazzlementTower)
         {
+            if (dungeonId != catalog.DazzlementTower.BaseLayerDungeonId)
+                return RejectFormal("dazzlement-floor-dungeon-mismatch");
             if (questId != 0 || difficulty != 0 || practice || classExperience || hellParty || hellLegend || sealDoor || partyAdmission)
                 return RejectFormal("dazzlement-mode-conflict");
             dazzlement = DazzlementTowerAdmission.At(IncountNow());
-            if (repository.LoadDazzlementTower(owner).Rejection(expected.Id, dazzlement) is { } reason)
+            var (dazzlementState, dazzlementProgress) = repository.LoadDazzlementTowerSnapshot(owner, expected.Id);
+            if (dazzlementState.Rejection(expected.Id, dazzlement) is { } reason)
                 return RejectFormal(reason);
+            if (dazzlementProgress.EntryRejection(dazzlement, catalog.DazzlementTower) is { } progressReason)
+                return RejectFormal(progressReason);
+            dazzlementRoute = catalog.DazzlementTower.SelectDungeon(draw ?? RandomNumberGenerator.GetInt32);
         }
         var tagEntry = dungeonId is 9608 or 400000095 ? CurrentTagEvildomSelection(expected, epoch, dungeonId) : null;
         var imperialEntry = dungeonId is 320 or 336 ? CurrentImperialArenaSelection(expected, epoch, dungeonId) : null;
@@ -291,11 +306,15 @@ internal sealed partial class GameSession
         }
         if (dungeonId is 9608 or 400000095 && (tagEntry is null || questId != 0 || difficulty != 0 || retry is not null ||
             practice || classExperience || hellParty || hellLegend || sealDoor || partyAdmission)) return RejectFormal("tag-evildom-selection-required");
-        var hope = dungeonId == 8523 ? CurrentHopeAdmission(expected,epoch) : null;
-        if (dungeonId == 8523 && (hope is null || questId != 0 || difficulty != hope.Catalog.Difficulty || retry is not null ||
+        // 结算页再次挑战由 RetryFormalDungeon/组队入场按原准入重新抽签并随 retry 传入；1598 的 hopeSelection 只对普通入场生效。
+        var hope = dungeonId == 8523 ? (hopeRetry ?? CurrentHopeAdmission(expected,epoch)) : null;
+        if (dungeonId == 8523 && (hope is null || questId != 0 || difficulty != hope.Catalog.Difficulty ||
+            (retry is not null) != (hopeRetry is not null) || hopeRetry is { SourceRevision: { } retryRevision } && retryRevision != expected.Revision ||
             classExperience || hellParty || hellLegend || sealDoor || practice)) return RejectFormal("operation-hope-admission-required");
         GriefTowerAdmission? grief = null;
         uint selectionDungeon = dungeonId;
+        if (dazzlementRoute is { } drawnDazzlement)
+            dungeonId = checked((uint)drawnDazzlement.DungeonId);
         if (war is not null) dungeonId = war.Battle.View.ActualDungeon(dungeonId);
         if (dungeonId == DisasterDungeonPolicy.EntranceId)
         {
@@ -347,7 +366,13 @@ internal sealed partial class GameSession
         {
             if (assaultRetry is not null && assaultRetryRewards is not null)
             {
-                assaultAuthorization = new(expected.Id, assaultRetry, assaultRetryRewards.Pieces,
+                var effectiveRetry = assaultRetry.Cost is not null ? assaultRetry : assaultRetry with
+                {
+                    Cost = DungeonFreePassEntryCost.SelectAssault(assaultRetry.Requirement, expected.Inventory,
+                        assaultRetryRewards.Pieces, (timeProvider ?? TimeProvider.System).GetUtcNow(),
+                        assaultRetryRewards.Items.DungeonFreePasses())
+                };
+                assaultAuthorization = new(expected.Id, effectiveRetry, assaultRetryRewards.Pieces,
                     System.Diagnostics.Stopwatch.GetTimestamp()) { Rewards = assaultRetryRewards, Retry = true };
                 return assaultAuthorization;
             }
@@ -362,7 +387,7 @@ internal sealed partial class GameSession
             if (!assaultDefinition.TryGetDesignatedDifficulty(out byte designated) ||
                 difficulty != designated && difficulty != AssaultModeEntryPolicy.ClientAssaultDifficulty) return RejectFormal("assault-difficulty-mismatch");
             difficulty = designated;
-            if (!AssaultModeEntryPolicy.ConsumptionPlan(expected.Inventory, assault.Selection.Requirement, assault.Pieces,
+            if (!AssaultModeEntryPolicy.ConsumptionPlan(expected.Inventory, assault.Selection.EffectiveCost, assault.Pieces,
                 (timeProvider ?? TimeProvider.System).GetUtcNow()).Accepted) return RejectFormal("assault-consumption-rejected");
         }
         uint optionDungeon = assault?.Selection.Parent ?? selectionDungeon;
@@ -434,8 +459,9 @@ internal sealed partial class GameSession
             ChannelAreaLanding.IsChannelBoundTown(towns, expected.Position.Town);
         // 悲叹/绝望之塔与祭坛的入场券、邀请函由各自准入策略规划，不再按频道城镇 [required item] 先行拒绝。
         bool specialAdmission = strongway is not null || war is not null || tagEntry is not null || imperialEntry is not null || grief is not null || despair is not null || dungeonId is 11006 or 11007;
+        var freePasses = (items ?? SessionItems)?.DungeonFreePasses() ?? default;
         if (channelTown && !specialAdmission &&
-            ChannelTownDungeonRequirement.Check(catalog.Get(checked((int)dungeonId)), expected.Inventory, pieces, (timeProvider ?? TimeProvider.System).GetUtcNow()) is { } missingItem)
+            ChannelTownDungeonRequirement.Check(catalog.Get(checked((int)dungeonId)), expected.Inventory, pieces, (timeProvider ?? TimeProvider.System).GetUtcNow(), freePasses) is { } missingItem)
             return RejectFormal(missingItem);
         // DungeonIncountInfo 次数：任意城镇、非练习的普通入场（含任务与结算再挑战）；新手训练、训练室、职业体验、强袭、深渊派对不计。
         // 悲叹之塔、绝望之塔与血之/究极祭坛已由各自专表（账号日额度、特殊入场账本）计次扣费，这里不再叠加一次。
@@ -454,7 +480,7 @@ internal sealed partial class GameSession
                 if (!catalog.EkernCycle.CanEnter(dungeonId,cycle.Normal,cycle.Trial))
                     return RejectFormal("ekern-cycle-not-available");
             }
-            channelCost = EntryCost(expected, dungeonId, catalog.Get(checked((int)dungeonId)), pieces, channelTown, out string? costRejection, dimension?.DailyBefore, revisedBeast ? rooms.RevisedBeastEncounter(difficulty).EntryCounts : null);
+            channelCost = EntryCost(expected, dungeonId, catalog.Get(checked((int)dungeonId)), pieces, channelTown, out string? costRejection, dimension?.DailyBefore, revisedBeast ? rooms.RevisedBeastEncounter(difficulty).EntryCounts : null, freePasses);
             if (costRejection is not null) return RejectFormal(costRejection);
         }
         // 实验性（未在95客户端实证；依据参考项目 dungeon_hell_party_entry.go）：深渊派对入场条件 = 所在选图区域 [hell dungeon] 为真
@@ -501,9 +527,12 @@ internal sealed partial class GameSession
             ? activeBossBuff : null;
         DungeonEntryPlan? entry;
         string entryReason;
+        // 眩惑请求已经禁止携带任务号。抽到的塔副本若再按角色已接任务选迷宫，
+        // 部分图会落到不满足单起点单 Boss 的任务迷宫，入场被 quest-maze-layout-unsupported 拒绝，1608 发不出去。
+        QuestCatalog? entryQuests = dazzlement is null ? questCatalog : null;
         bool entryReady = revisedBeast
             ? DungeonEntryPlan.TryCreateRevisedBeast(catalog, expected, dungeonId, difficulty, out entry, out entryReason, approvedPartyRoute)
-            : DungeonEntryPlan.TryCreate(catalog, expected, dungeonId, questId, difficulty, out entry, out entryReason, allowClearedQuest, quest,draw,questCatalog,
+            : DungeonEntryPlan.TryCreate(catalog, expected, dungeonId, questId, difficulty, out entry, out entryReason, allowClearedQuest, quest,draw,entryQuests,
             allowClearedTerminalQuest: questId == 0 ? HasOriginalTerminalClear : null,
             hellParty: hellParty,hellLegend: hellLegend,practice: practice,
             // 频道专属城镇的选图副本（超时空之战 400000016 的 [boss map] 6 0 只写 `map`）按客户端规则把 Boss 坐标格当 Boss 图；其他副本不变。
@@ -594,8 +623,8 @@ internal sealed partial class GameSession
             // 实验性：入场票。未配置 EpicPieceCatalog 时无法规划消耗，保守拒绝（不免费放行）。
             int? ticketWorld = towns.Areas.TryGetValue((expected.Position.Town, expected.Position.Area), out var ticketArea)
                 ? ticketArea.DungeonWorldMap : null;
-            var hellTickets = ticketWorld is { } world && towns.DungeonMaps.TryGetValue(world, out var ticketMap)
-                ? ticketMap.HellItemConditions : [];
+            var ticketMap = ticketWorld is { } world && towns.DungeonMaps.TryGetValue(world, out var map) ? map : null;
+            var hellTickets = ticketMap is not null ? ticketMap.HellItemConditions : [];
             var dungeonDefinition = catalog.Get(checked((int)dungeonId));
             int ticketCount = entry!.IsCosmo ? dungeonDefinition.CosmoInvitationCount :
                 entry.IsInfernoParty ? dungeonDefinition.HellPartyItemCount :
@@ -606,11 +635,16 @@ internal sealed partial class GameSession
                 HellPartyEntryCost.LegendPass(expected.Inventory, items.LegendHellPasses(), pieces, now) is ({ } legendPass, { } legendPlan)
                 ? (legendPass, null, legendPlan) : (null, null, null);
             bool usesPass = pass.Item1 is not null;
+            var infernoPass = entry.IsInfernoParty && !entry.IsCosmo && ticketMap is not null &&
+                !ticketMap.InfernoFreePasses.IsDefaultOrEmpty && pieces is not null
+                ? HellPartyEntryCost.InfernoPass(expected.Inventory, ticketMap.InfernoFreePasses, pieces, now) : (null, null);
             // 普通券仅替代邀请函；魔界裂缝、时空裂缝及超星空保持各自费用入口。
             var ordinaryPass = !entry.IsCosmo && !entry.IsInfernoParty && entry.DungeonId != 316 && ticketCount > 0 && !hellTickets.IsEmpty &&
                 items is not null && pieces is not null && ticketWorld is { } passWorld
                 ? HellPartyEntryCost.OrdinaryPass(expected.Inventory, items.OrdinaryHellPasses(), passWorld, pieces, now) : (null, null);
-            var ticketPlan = usesPass ? (pass.Item1, pass.Item3) : ordinaryPass.Item1 is not null ? ordinaryPass : pieces is null ? (null, null) :
+            var ticketPlan = usesPass ? (pass.Item1, pass.Item3) :
+                infernoPass.Item1 is not null ? infernoPass :
+                ordinaryPass.Item1 is not null ? ordinaryPass : pieces is null ? (null, null) :
                 HellPartyEntryCost.Plan(expected.Inventory, hellTickets, ticketCount, pieces, now);
             if (ticketPlan.Item1 is null) return RejectFormal("hell-party-item-required");
             hellTicket = ticketPlan.Item1;
@@ -635,7 +669,15 @@ internal sealed partial class GameSession
             EvildomWarProfession = (expected.Job, expected.GrowType, expected.Level)
         };
         DungeonSpecialEntry? specialEntry = despair?.Entry;
+        if (dazzlement is not null) entry = entry! with { IsDazzlementTower = true };
         if (despair is not null) entry = entry! with { EntryItem = despair.Ticket };
+        if (despair is null && entry!.EntryItem is { } plannedEntryItem && pieces is not null &&
+            DungeonFreePassEntryCost.Select(checked((int)dungeonId),
+                new DungeonRequiredItem(plannedEntryItem.ItemId, plannedEntryItem.Count, plannedEntryItem.Third),
+                expected.Inventory, pieces, (timeProvider ?? TimeProvider.System).GetUtcNow(), freePasses) is { } resolvedEntryItem &&
+            (resolvedEntryItem.ItemId != plannedEntryItem.ItemId || resolvedEntryItem.Count != plannedEntryItem.Count ||
+             resolvedEntryItem.Flag != plannedEntryItem.Third))
+            entry = entry with { EntryItem = new(resolvedEntryItem.ItemId, resolvedEntryItem.Count, resolvedEntryItem.Flag) };
         if (dungeonId is 11006 or 11007)
         {
             // 关联支线已由原任务资格与普通路线核验，不把原生请求携带的任务号当成模式冲突。
@@ -700,7 +742,7 @@ internal sealed partial class GameSession
         return prepared is null ? null : prepared with { Practice = practiceAdmission, RequiredEvent = requiredEvent, ClassExperienceSelection = classExperience ? selection : null, Weekly = weekly,
             // 普通入场票已覆盖相同物品时，频道代价只保留次数；超星空通行证规划字段仍完整传入提交阶段。
             Dungeon = (assault is null ? prepared.Dungeon : prepared.Dungeon with { Assault = assault.Selection, AssaultRewards = assault.Rewards }) with { EvildomWarEntry = war, TagEvildomEntry = tagEntry, ImperialArenaEntry = imperialEntry, HellTicket = hellTicket, LegendTicket = legendTicket, HellPieces = pieces, CosmoPasses = cosmoPasses,
-                CosmoInvitationCount = cosmoDefinitionForCost?.CosmoInvitationCount ?? 0, CosmoStoneCount = cosmoDefinitionForCost?.CosmoStoneCount ?? 0, EntryPieces = pieces, SpecialEntry = specialEntry, Dazzlement = dazzlement,
+                CosmoInvitationCount = cosmoDefinitionForCost?.CosmoInvitationCount ?? 0, CosmoStoneCount = cosmoDefinitionForCost?.CosmoStoneCount ?? 0, EntryPieces = pieces, SpecialEntry = specialEntry, Dazzlement = dazzlement, DazzlementCatalog = dazzlement is null ? null : catalog.DazzlementTower,
                 Strongway2019Admission = strongway, EvildomWarChallengeEntry = challenge,
                 ChannelCost = channelCost is { Consume: not null } && entry.EntryItem is not null ? channelCost with { Consume = null } : channelCost } };
 
@@ -804,7 +846,8 @@ internal sealed partial class GameSession
             // 物理路线及伴侣集合均取队长已冻结快照，不能用成员重新读取的开关或空集合复验同一场景。
             var participantEntry = entry with { CharacterRevision = checked(expected.Revision + 1),
                 CompanionMapRows = source.Entry.CompanionMapRows, CompanionProfiles = source.Entry.CompanionProfiles,
-                AccountSupports = source.Entry.AccountSupports,
+                RevisedBeastEncounter = source.Entry.RevisedBeastEncounter,
+                CoinLimit = entry.IsRevisedBeast ? source.Entry.CoinLimit : entry.CoinLimit,
                 DropControlCaptured = source.Entry.DropControlCaptured, DropMultipliers = source.Entry.DropMultipliers };
             var participantAuthority = new NativeDungeonCombatAuthority();
             if (!SinglePlayerDungeonRun.TryCreate(participantEntry, state.LastAttempt + 1, epoch, source.Route, participantAuthority,
@@ -838,7 +881,8 @@ internal sealed partial class GameSession
             var participantDungeon = new FormalDungeon(participant.Entry, source.Route, participant, participantAuthority, source.MapSeed,
                 participantGround, source.Pools, draw ?? RandomNumberGenerator.GetInt32, source.PrepareDrops, participantDropPlans)
                 { NextObjectKey = shared.Session.PreparedParty(shared).NextKey, QuestDrops = questDrops, RewardItems = items ?? SessionItems ?? source.RewardItems, OrdinaryReturnPosition = ordinaryReturn, EntryPieces = pieces,
-                    HellRewardPlans = source.HellRewardPlans, CrackRewards = crackRewards ?? source.CrackRewards };
+                    HellRewardPlans = source.HellRewardPlans, CrackRewards = crackRewards ?? source.CrackRewards,
+                    ClearClockStartedTimestamp = source.ClearClockStartedTimestamp };
             return new(expected, epoch, participantDungeon, shared.Session.PreparedParty(shared).NextKey)
             { QuickSlotEnergySource = CaptureQuickSlotEnergy(expected, items) };
         }
@@ -1067,7 +1111,8 @@ internal sealed partial class GameSession
         var dungeon = new FormalDungeon(run!.Entry, route, run, authority, mapSeed,
             ground, pools, draw ?? RandomNumberGenerator.GetInt32, prepareDrops, dropPlans.ToImmutable())
             { NextObjectKey = next, QuestDrops = questDrops, RewardItems = items ?? SessionItems, OrdinaryReturnPosition = ordinaryReturn, HellRewardPlans = hellRewardPlans.ToImmutable(),
-                CrackRewards = crackRewards, AltarStartedTimestamp = (timeProvider ?? TimeProvider.System).GetTimestamp() };
+                CrackRewards = crackRewards, AltarStartedTimestamp = (timeProvider ?? TimeProvider.System).GetTimestamp(),
+                ClearClockStartedTimestamp = (timeProvider ?? TimeProvider.System).GetTimestamp() };
         return new(expected,epoch,dungeon,next)
         { QuickSlotEnergySource = CaptureQuickSlotEnergy(expected, items) };
     }
@@ -1143,7 +1188,7 @@ internal sealed partial class GameSession
             // #233 入场提交才扣强袭材料：授权必须仍是同一份选择，按当前背包重新规划后先提交扣除，再重基入场revision。
             if (assaultAuthorization is not { } authorization || !ReferenceEquals(authorization.Selection, assault) ||
                 authorization.CharacterId != character.Id) return null;
-            var spent = AssaultModeEntryPolicy.ConsumptionPlan(character.Inventory, assault.Requirement, authorization.Pieces, (timeProvider ?? TimeProvider.System).GetUtcNow());
+            var spent = AssaultModeEntryPolicy.ConsumptionPlan(character.Inventory, assault.EffectiveCost, authorization.Pieces, (timeProvider ?? TimeProvider.System).GetUtcNow());
             if (!spent.Accepted || spent.Plan is not { } plan) return null;
             character = repository.CommitInventory(owner, character, plan);
             assaultSlots = plan.ChangedSlots;
@@ -1273,9 +1318,15 @@ internal sealed partial class GameSession
         ushort entryFatigue = InfiniteFatigue ? (ushort)0 :
             DfoServer.Game.PcRoom.FatigueAccelerationRules.Cost(installing.Entry.StartFatigue,
                 accelerationPercent, character.Fatigue?.Remaining ?? 0);
-        if (installing.Dazzlement is { } dazzlement &&
-            (dazzlement != DazzlementTowerAdmission.At(IncountNow()) || repository.LoadDazzlementTower(owner).Rejection(character.Id, dazzlement) is not null))
-            return null;
+        if (installing.Dazzlement is { } dazzlement)
+        {
+            if (dazzlement != DazzlementTowerAdmission.At(IncountNow())) return null;
+            var (dazzlementState, dazzlementProgress) = repository.LoadDazzlementTowerSnapshot(owner, character.Id);
+            if (dazzlementState.Rejection(character.Id, dazzlement) is not null) return null;
+            if (installing.DazzlementCatalog is { } dazzlementCatalog &&
+                dazzlementProgress.EntryRejection(dazzlement, dazzlementCatalog) is not null)
+                return null;
+        }
         DfoServer.Game.Guild.GuildDungeonAdmission? guildAdmission = null;
         if (guildDungeons?.Find(installing.Entry.DungeonId) is not null)
         {
@@ -1298,7 +1349,7 @@ internal sealed partial class GameSession
                 entryCommit = repository.CommitDungeonEntry(owner, character, prepared.NextKey,
                     new DungeonEntryCharge(entryItems, entryFatigue, installing.Run.Snapshot.Identity, installing.Entry.StartMap.Id,
                         prepared.Weekly,installing.GriefAdmission) { Practice = prepared.Practice, QuickSlotEnergySource = prepared.QuickSlotEnergySource, BattlePassMissionClock = timeProvider ?? TimeProvider.System, GuildTraining = training?.Inventory, OrdinaryLukeEntry = installing.Entry.OrdinaryLukeDay is null ? null : installing.Entry, PreyNormalEntry = installing.Entry.PreyNormal is null ? null : installing.Entry,
-                AntonNormalEntry = installing.Entry.AntonNormal is null ? null : installing.Entry, Special = installing.SpecialEntry, Dazzlement = installing.Dazzlement, DungeonId = checked((int)installing.Entry.DungeonId), Hope = installing.Entry.Hope, Incount = entryIncount, TagEvildom = installing.TagEvildomEntry?.Admission, GuildDungeon = guildAdmission, ImperialArena = installing.ImperialArenaEntry?.Admission, Dimension = installing.Entry.Dimension,
+                AntonNormalEntry = installing.Entry.AntonNormal is null ? null : installing.Entry, Special = installing.SpecialEntry, Dazzlement = installing.Dazzlement, DazzlementCatalog = installing.DazzlementCatalog, DungeonId = checked((int)installing.Entry.DungeonId), Hope = installing.Entry.Hope, Incount = entryIncount, TagEvildom = installing.TagEvildomEntry?.Admission, GuildDungeon = guildAdmission, ImperialArena = installing.ImperialArenaEntry?.Admission, Dimension = installing.Entry.Dimension,
                 MockBattle = installing.Entry.MockBattle, SingleBinding = singleBinding,
                 RequiredEvent = prepared.RequiredEvent ?? (installing.Entry.MockBattle is { } mockEntry ? new(mockEntry.Schedule, timeProvider ?? TimeProvider.System) :
                     Strongway2019RequiredEvent(installing.Strongway2019Admission)) });
@@ -1357,7 +1408,15 @@ internal sealed partial class GameSession
         }
         installing.Run.FreezeFatigueAcceleration(PremiumPcRoom ? accelerationPercent : 0);
         Selected = committed;
-        installing = installing with { VariousBuffEntryEffects = variousEntry.Active };
+        long enteredAt = (timeProvider ?? TimeProvider.System).GetUtcNow().ToUnixTimeSeconds();
+        Character? standby = installing.TagEvildomEntry?.Admission.Standby ??
+            installing.ImperialArenaEntry?.Admission.Standby;
+        installing = installing with
+        {
+            VariousBuffEntryEffects = variousEntry.Active,
+            SkillSwitchInput = CaptureDungeonSkillSwitchInput(committed, installing, enteredAt),
+            StandbySkillSwitchInput = standby is null ? null : CaptureDungeonSkillSwitchInput(standby, installing, enteredAt)
+        };
         transientVariousBuffs = variousEntry.Transient;
 
         formalDungeon = installing;
@@ -1384,6 +1443,22 @@ internal sealed partial class GameSession
         receipt.Entry == (dungeon.Entry with { StartMap = dungeon.Run.Snapshot.CurrentMap }) &&
         !dungeon.Run.HasPendingSettlement && dungeon.Run.Snapshot.Identity.Epoch != long.MaxValue &&
         !dungeon.HasPendingFatigue && !dungeon.Ground.HasPendingOperation && pendingQuestCompletion is null;
+
+    public (DungeonSkillSwitchInput? Primary, DungeonSkillSwitchInput? Standby) ReadDungeonSkillSwitchInputs(ushort characterId) =>
+        owner.Execute<(DungeonSkillSwitchInput? Primary, DungeonSkillSwitchInput? Standby)>(() =>
+        {
+            if (!Ready || Phase is not (SessionPhase.Loading or SessionPhase.Dungeon or SessionPhase.Settlement) ||
+                formalDungeon is not { } dungeon || Selected?.Id != characterId || dungeon.Entry.CharacterId != characterId ||
+                !IsCurrentRaidDungeon(dungeon.Entry))
+                return default;
+
+            // 双角色副本的备用输入直接取本次准入，调用方只提交当前登录角色。
+            Guid instance = dungeon.Run.Snapshot.Identity.InstanceId;
+            var primary = dungeon.SkillSwitchInput;
+            var standby = dungeon.StandbySkillSwitchInput;
+            return (primary?.InstanceId == instance && primary.CharacterId == characterId ? primary : null,
+                standby?.InstanceId == instance ? standby : null);
+        });
 
     public FormalDungeonReceipt? CurrentFormalDungeonScene() => owner.Execute(() =>
         Ready && Selected is not null && formalDungeon is not null &&
@@ -1511,7 +1586,7 @@ internal sealed partial class GameSession
         return dungeon.Run.OperateRidable(dungeon.Run.Snapshot.Identity,operation,resourceId,new(mapX,mapY));
     });
 
-    public FormalDungeonReceipt? MoveFormalDungeon(byte x, byte y, byte moveKind = 0) => owner.Execute(() =>
+    public FormalDungeonReceipt? MoveFormalDungeon(byte x, byte y, byte moveKind = 0, bool helperForced = false) => owner.Execute(() =>
     {
         if (!CanMutatePartyDungeon || !Ready || Selected is null || Phase is not (SessionPhase.Dungeon or SessionPhase.Settlement) || formalDungeon is not { } dungeon || dungeon.CharacterDead && PartyDungeon is null ||
             dungeon.Ground.HasPendingOperation || dungeon.PendingTutorialClear is not null || HasPendingQuestScene) return null;
@@ -1540,7 +1615,7 @@ internal sealed partial class GameSession
         if (Phase != SessionPhase.Dungeon && !settlementLayer) return null;
         var result = moveKind == 1 || target == dungeon.Run.Snapshot.CurrentMap.Position && dungeon.Run.Snapshot.CurrentMap.Kind == "layered"
             ? dungeon.Run.MoveLayer(dungeon.Run.Snapshot.Identity,Guid.NewGuid(),target,moveKind == 1,settlementLayer)
-            : dungeon.Run.Move(dungeon.Run.Snapshot.Identity,Guid.NewGuid(),target);
+            : dungeon.Run.Move(dungeon.Run.Snapshot.Identity,Guid.NewGuid(),target,helperForced);
         if (result.Outcome != DungeonRunOutcome.Accepted) return null;
         CancelHostedDungeonEligibility();
         SetState(SessionPhase.Loading);
@@ -1652,7 +1727,7 @@ internal sealed partial class GameSession
             }
             SetState(dungeon.Run.Phase == SinglePlayerDungeonPhase.Settlement ? SessionPhase.Settlement : SessionPhase.Dungeon);
             if (death.ClearFact is not null)
-                dungeon.ClearTimeMilliseconds = checked((uint)System.Diagnostics.Stopwatch.GetElapsedTime(dungeon.StartedTimestamp).TotalMilliseconds);
+                dungeon.ClearTimeMilliseconds = ElapsedClearMilliseconds(dungeon);
             return AttachBossRushHud(new FormalDungeonDeathResult(DungeonRunOutcome.Accepted, FormalReceipt(), pending.Death.MonsterKey)
                 { ReportedTarget = target, ClearFact = death.ClearFact, CulledMonsterKeys = death.CulledMonsterKeys,
                     BossPositionUpdate = death.BossPositionUpdate }, dungeon, target);
@@ -1831,7 +1906,7 @@ internal sealed partial class GameSession
         if (pending.Monster.IsBoss)
             dungeon.KillBossExperience = checked(dungeon.KillBossExperience + reward.BaseAmount);
         if (committed.Death.ClearFact is not null)
-            dungeon.ClearTimeMilliseconds = checked((uint)System.Diagnostics.Stopwatch.GetElapsedTime(dungeon.StartedTimestamp).TotalMilliseconds);
+            dungeon.ClearTimeMilliseconds = ElapsedClearMilliseconds(dungeon);
         var floorDrops = loot?.Grounds ?? [];
         if (!directPickup.GroundKeys.IsEmpty)
         {
@@ -2008,6 +2083,7 @@ internal sealed partial class GameSession
         {
             RoomLoadingIdentity = snapshot.Phase == SinglePlayerDungeonPhase.Loading
                 ? snapshot.Identity : dungeon.Run.LastLoadingFact?.Identity,
+            SkillSwitchInput = dungeon.SkillSwitchInput,
             PassiveItems = dungeon.Ground.CurrentPassiveItems(),
             MonsterAi = dungeon.Run.CurrentMonsterAi,
             HelperLanding = dungeon.Run.InitialHelperLanding,
@@ -2024,4 +2100,14 @@ internal sealed partial class GameSession
             ClearTimeMilliseconds = dungeon.ClearTimeMilliseconds
         };
     }
+
+    static DungeonSkillSwitchInput? CaptureDungeonSkillSwitchInput(Character character, FormalDungeon dungeon, long enteredAt)
+    {
+        // 职业体验使用临时角色技能与穿戴，不能把本体的登记绑定给体验角色。
+        if (dungeon.Entry.IsClassExperience) return null;
+        return DungeonSkillSwitchInput.Capture(character, dungeon.Run.Snapshot.Identity.InstanceId, enteredAt);
+    }
+
+    uint ElapsedClearMilliseconds(FormalDungeon dungeon) =>
+        checked((uint)Math.Max(0, (timeProvider ?? TimeProvider.System).GetElapsedTime(dungeon.ClearClockStartedTimestamp).TotalMilliseconds));
 }

@@ -53,6 +53,26 @@ internal static class AssaultModePacketTests
             AssaultModeEntryPolicy.Select(catalog, actor, parent, day, pieces, now, _ => 2);
         var ok = Decide(Actor(95, [6119], 12));
         That(ok.Selection is { Parent: 7300, Mission: 7332 } && ok.Selection.Requirement.ItemCount == 10, "合格角色授权抽取的任务副本");
+        var passes = DungeonFreePassCost.Load(pvf);
+        var pass73 = passes.First(row => row.WorldMapId == 49 && row.SubKey == 73);
+        That(passes.Any(row => row.WorldMapId == 49 && row.SubKey == 71), "资源表包含强袭49/71与49/73通行证");
+        var passItem = new InventoryItem(20, new(InventoryListType.Main, 121), new(pass73.ItemId, ItemKind.Material, pass73.Count));
+        var passOnlyActor = Actor(95, [6119], 0) with { Inventory = new([passItem]) };
+        var passOnlyDecision = AssaultModeEntryPolicy.Select(catalog, passOnlyActor, 7300, 1, pieces, now, _ => 2, default, 0, passes);
+        That(passOnlyDecision.Accepted && passOnlyDecision.Selection?.Cost == new ItemMaterialCost(pass73.ItemId, pass73.Count) &&
+            passOnlyDecision.Selection?.EffectiveCost == new ItemMaterialCost(pass73.ItemId, pass73.Count),
+            "仅有强袭通行证无诞生之芽时按通行证准入并冻结Selection.Cost");
+        var bothActor = Actor(95, [6119], 12);
+        bothActor = bothActor with { Inventory = bothActor.Inventory with { Items = bothActor.Inventory.Items.Add(passItem) } };
+        var bothDecision = AssaultModeEntryPolicy.Select(catalog, bothActor, 7300, 1, pieces, now, _ => 2, default, 0, passes);
+        That(bothDecision.Accepted && bothDecision.Selection?.EffectiveCost == new ItemMaterialCost(pass73.ItemId, pass73.Count),
+            "强袭通行证与诞生之芽并存时优先消耗通行证");
+        var expiredActor = Actor(95, [6119], 12);
+        var expiredPass = passItem with { Core = passItem.Core with { ExpireTime = (int)now.AddMinutes(-1).ToUnixTimeSeconds() } };
+        expiredActor = expiredActor with { Inventory = expiredActor.Inventory with { Items = expiredActor.Inventory.Items.Add(expiredPass) } };
+        var expiredDecision = AssaultModeEntryPolicy.Select(catalog, expiredActor, 7300, 1, pieces, now, _ => 2, default, 0, passes);
+        That(expiredDecision.Accepted && expiredDecision.Selection?.EffectiveCost == new ItemMaterialCost(10161610, 10),
+            "过期强袭通行证跳过并回退消耗10个诞生之芽");
         That(Decide(Actor(94, [6119], 12)).Reason == AssaultModeRejection.LevelTooLow, "等级不足95拒绝");
         That(Decide(Actor(95, [], 12)).Reason == AssaultModeRejection.PrerequisiteQuest, "未完成6119拒绝");
         That(Decide(Actor(95, [6119], 9)).Reason == AssaultModeRejection.MissingItems &&

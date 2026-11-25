@@ -31,7 +31,7 @@ internal static class Strongway2019NpcTests
         That(body.Length == 65 && BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(1)) == 60 &&
             !body.AsSpan(5).Contains((byte)0) && Encoding.ASCII.GetString(body, 5, 60) ==
                 "[map] 38 1 [/map] [npc] 400001051 `[right]` 685 240 0 [/npc]",
-            "原NPC400001051放置于城镇38/地区1右向685/240，正文不含虚构资源或终止字节");
+            "NPC 400001051 恢复 2.2.1 正式模块中的城镇 38/地区 1、右向、685/240");
     }
 
     public static void RunCore()
@@ -176,7 +176,7 @@ internal static class Strongway2019NpcTests
         int before = Count;
         foreach (string mutation in new[] { "epoch", "event", "owner" })
         {
-            using var fixture = new Strongway2019MatchingTests.Fixture(towns);
+            using var fixture = new Strongway2019MatchingTests.Fixture(towns, rewardItems: resources.Items);
             var session = fixture.Team()[0];
             var actor = session.CaptureSocialActor()!;
             var events = new ServerEventService(new ServerEventRepository(fixture.DatabasePath), fixture.Clock);
@@ -219,7 +219,7 @@ internal static class Strongway2019NpcTests
 
     static async Task ReopenedBeforeInitializationWrittenAsync(TownCatalog towns, ItemResources resources)
     {
-        using var fixture = new Strongway2019MatchingTests.Fixture(towns);
+        using var fixture = new Strongway2019MatchingTests.Fixture(towns, rewardItems: resources.Items);
         var session = fixture.Team()[0];
         var actor = session.CaptureSocialActor()!;
         var events = new ServerEventService(new ServerEventRepository(fixture.DatabasePath), fixture.Clock);
@@ -268,7 +268,7 @@ internal static class Strongway2019NpcTests
 
     static async Task InventoryCommitDoesNotInvalidateQueuedNpcAsync(TownCatalog towns, ItemResources resources)
     {
-        using var fixture = new Strongway2019MatchingTests.Fixture(towns);
+        using var fixture = new Strongway2019MatchingTests.Fixture(towns, rewardItems: resources.Items);
         var session = fixture.Team()[0];
         var actor = session.CaptureSocialActor()!;
         var events = new ServerEventService(new ServerEventRepository(fixture.DatabasePath), fixture.Clock);

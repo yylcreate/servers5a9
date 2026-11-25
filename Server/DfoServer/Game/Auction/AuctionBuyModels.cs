@@ -193,16 +193,14 @@ internal enum AuctionBuyError
 }
 
 /// <summary>
-/// ★ **CMD 185 失败应答使用的错误码**。与 183/184 共用同一张客户端白名单，取值只有三档
-/// （不允许出现第四档，见 <see cref="AuctionBuyErrors.ToClientCode"/>）：
+/// CMD 185失败ACK沿用183/184的兼容白名单；当前领域映射选择两档：
 ///   - 静默 `0x7e`：**操作前提已经没了** —— 不存在 / 非在售 / 已过期 / 请求金额不符 / 一口价 `-1` /
 ///     条件更新 0 行（被别人买走、重复点击）；
 ///   - 通用 `0xd2`：**必须让玩家处理或知情** —— 金币不足、数据不可用、金额溢出、陈旧计划、
 ///     以及请求体不完整这类无法解释给玩家的情形（与 183/184 对不完整请求的做法一致）；
-///   - `0x69`：**只用于「买自己的挂牌」**（参考实现里该码就是这条语义，**D95 未实测其文本**）。
-/// ⚠ 185 回调自己的 errcode 分派表没有本客户端实测（183 那张表是反汇编 `0x1126cd0` 得到的），
-/// 沿用同一张表是保守选择：白名单里的码至少不会走进「未知码 = 成功」的分支 —— 那会让界面假装成交
-/// 而钱货没动，比什么都不回更糟。
+///   自买用静默ACK收尾后发送NOTI502专用文案；0x69实际为登录保护，不能复用。
+/// 匹配185消费者0235A3F0读取u16错误；静态文案与当前业务映射并非全部对应，
+/// 本次只为自买和已下架另发已确认的信息窗，保留其他既有拒绝策略。
 /// </summary>
 internal static class AuctionBuyErrors
 {
@@ -212,8 +210,8 @@ internal static class AuctionBuyErrors
     /// <summary>静默收尾：只刷新窗口、不弹框。</summary>
     public const byte Silent = AuctionRegisterErrors.Silent;
 
-    /// <summary>`0x69`：参考实现里就是「不能买自己的挂牌」。</summary>
-    public const byte SelfListing = 0x69;
+    /// <summary>失败ACK静默收尾；专用文案由已确认的NOTI502信息窗发送，105实际是登录保护。</summary>
+    public const byte SelfListing = Silent;
 
     public static byte ToClientCode(AuctionBuyError error) => error switch
     {
@@ -245,6 +243,7 @@ internal sealed record AuctionCustodyMail(
     long Created,
     long? Expires)
 {
+    public const string ExpiryTitle = "- 上架期限已过 -\n";
     // 仅新余额本金使用延续账本；每个来源只投一封活跃邮件，领取后在原事务续封。
     public long PrincipalGold { get; init; }
     public int PrincipalChunkLimit { get; init; }

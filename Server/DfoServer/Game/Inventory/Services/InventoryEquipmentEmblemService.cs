@@ -39,7 +39,8 @@ internal sealed class InventoryEquipmentEmblemService(ItemCatalog items, TimePro
                 !ItemSlotBoundService.Allows(before, material.Position, material.Core.Kind))
                 return InventoryResult.Reject(Rejection);
             var materialTemplate = items.Get(material.Core.ItemId);
-            if (materialTemplate.Id != material.Core.ItemId || materialTemplate.Kind != material.Core.Kind)
+            if (materialTemplate.Id != material.Core.ItemId || materialTemplate.Kind != material.Core.Kind ||
+                !materialTemplate.IsEquipmentSocketOpener)
                 return InventoryResult.Reject(Rejection);
 
             var consumed = InventoryDeleteService.Plan(before, material.Position, material.Core.ItemId, 1);
@@ -184,7 +185,7 @@ internal sealed class InventoryEquipmentEmblemService(ItemCatalog items, TimePro
 
     static bool TargetEligible(InventorySnapshot inventory, InventoryItem target, long utcSeconds) =>
         target.Uid > 0 && target.Core.Kind == ItemKind.Equipment && !target.Core.IsStackable &&
-        target.Core.EquipmentLockId == 0 && !target.IsExpired(utcSeconds) &&
+        target.Core.EquipmentLockId == 0 && !target.Core.IsRental && !target.IsExpired(utcSeconds) &&
         ItemSlotBoundService.Allows(inventory, target.Position, ItemKind.Equipment);
 
     static bool ValidState(ItemCore core, bool requireOpen)
@@ -201,7 +202,8 @@ internal sealed class InventoryEquipmentEmblemService(ItemCatalog items, TimePro
     static bool TrySocketSpec(ItemTemplate template, out SocketSpec spec)
     {
         spec = default;
-        if (template.Kind != ItemKind.Equipment)
+        if (template.Kind != ItemKind.Equipment || template.PvpFreeEquipment ||
+            template.EquipmentSlot is < 14 or > 23)
             return false;
         ushort type = template.EquipmentSlot switch
         {
@@ -209,8 +211,11 @@ internal sealed class InventoryEquipmentEmblemService(ItemCatalog items, TimePro
             15 or 19 => 2,
             18 or 21 => 1,
             17 or 20 => 8,
-            _ => 16
+            22 or 23 => 16,
+            _ => 0
         };
+        if (type == 0)
+            return false;
         spec = new(type, template.EquipmentSlot is 22 or 23 ? (byte)1 : (byte)2);
         return true;
     }

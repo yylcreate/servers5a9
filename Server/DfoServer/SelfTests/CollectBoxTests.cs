@@ -16,7 +16,7 @@ using static DfoServer.Testing.TestCheck;
 
 namespace DfoServer;
 
-internal static class CollectBoxTests
+internal static partial class CollectBoxTests
 {
     const string CatalogText = """
         [collect box info]
@@ -70,6 +70,8 @@ internal static class CollectBoxTests
             "同箱重复模板拒绝");
         Reject<InvalidDataException>(() => new CollectBoxCatalog(CatalogText.Replace("2 2", "200 2")),
             "客户端u8数量以上槽位拒绝");
+        Reject<InvalidDataException>(() => new CollectBoxCatalog(CatalogText.Replace("201 7", "201 201")),
+            "史诗显示箱缺少原生界面帧时拒绝加载");
 
         var state = CollectBoxState.Empty.Select(2).Add(2, 3, 104).Extend(2, baseline + 100);
         That(state.SelectedBox == 2 && state.Contains(2, 104) && state.Expiration(2) == baseline + 100,
@@ -181,7 +183,14 @@ internal static class CollectBoxTests
     public static void RunResources(TownCatalog towns, ItemResources resources)
     {
         var boxes = resources.CollectBoxes;
-        That(boxes.Entries.Length == 8 && boxes.Entries.Sum(box => box.Slots.Count(slot => slot.ItemId > 0)) == 84,
+        if (resources.EpicCollection is not null && resources.EpicCollectionNativeBox is null)
+        {
+            That(boxes.Entries.Select(box => box.Slots.Count(slot => slot.ItemId > 0)).SequenceEqual([245, 147, 185]),
+                "三个原生史诗箱保留完整装备格及倒序展示编号");
+            return;
+        }
+        var legacy = boxes.Entries.Where(box => box.Index != resources.EpicCollectionNativeBox?.Index).ToArray();
+        That(legacy.Length == 8 && legacy.Sum(box => box.Slots.Count(slot => slot.ItemId > 0)) == 84,
             "当前累计PVF八个收集箱及84个有效物品格完整，永久化不等于资源缺失");
         if (boxes.Entries.All(box => box.BaseExpiration is null && box.MaximumExpiration is null))
         {

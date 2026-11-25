@@ -154,7 +154,7 @@ internal sealed class LauncherForm : Form
                 WriteLog("尚未生成日志；启动服务后可打开日志目录。");
             else
             {
-                try { Process.Start(new ProcessStartInfo(directory) { UseShellExecute = true }); }
+                try { using var opened = Process.Start(new ProcessStartInfo(directory) { UseShellExecute = true }); }
                 catch (System.ComponentModel.Win32Exception error) { WriteLog("无法打开日志目录：" + error.Message); }
             }
         };
@@ -188,7 +188,8 @@ internal sealed class LauncherForm : Form
             var ready = await Task.Run(() => ownedServer.StartAsync(options, token));
             if (options.GmEnabled)
             {
-                gmWebUrl = $"http://127.0.0.1:{options.GmWebPort}/";
+                string gmWebHost = ready.ListenAddress is { Length: > 0 } bound && bound != "0.0.0.0" ? bound : "127.0.0.1";
+                gmWebUrl = $"http://{gmWebHost}:{options.GmWebPort}/";
                 WriteLog("GM 接口（服务端内嵌）：" + gmWebUrl);
             }
             string ip = ready.AdvertisedAddress ?? options.ServerIp;
@@ -298,6 +299,8 @@ internal sealed class LauncherForm : Form
             if (saved is null)
                 throw new InvalidDataException("设置为空");
             saved.Validate();
+            if (saved.GmPort is < 1 or > 65535 || saved.GmWebPort is < 1 or > 65535)
+                throw new InvalidDataException("GM 端口须在 1–65535 内。");
             serverIp.Text = saved.ServerIp;
             channel.Value = saved.ChannelPort;
             game.Value = saved.GamePort;

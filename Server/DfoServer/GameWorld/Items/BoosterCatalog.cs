@@ -97,6 +97,21 @@ internal sealed class BoosterCatalog(PvfArchive archive, IReadOnlyDictionary<int
         .Where(row => row.Text.Contains("[total usable count]", StringComparison.OrdinalIgnoreCase) &&
             Parse(row.Text) is { Available: true, DailyRetainedLimit: not null })
         .Select(row => row.Key).ToFrozenSet());
+    // 仅索引补丁注册的原生自选盒。私改 PVF 后仍需逐项匹配内容、数量及单选格式。
+    readonly Lazy<Dictionary<string, int>> mixedChoiceBoxes = new(() => stackable
+        .Where(pair => pair.Value.StartsWith("cash/95jp_mixed_choices/", StringComparison.OrdinalIgnoreCase))
+        .ToDictionary(pair => Path.GetFileNameWithoutExtension(pair.Value), pair => pair.Key, StringComparer.Ordinal));
+
+    public int? MixedChoiceBox(BoosterPackageSelection group)
+    {
+        string key = string.Join("_", group.Rewards.Select(row => $"{row.ItemId}x{row.Count}"));
+        if (!mixedChoiceBoxes.Value.TryGetValue(key, out var box) ||
+            Get(box).Selection is not { SelectionCount: 1, Categories: [{ PendingRule: null } category] } ||
+            !category.Rewards.Select(row => (row.ItemId, row.Count)).SequenceEqual(group.Rewards.Select(row => (row.ItemId, row.Count))))
+            return null;
+        return box;
+    }
+
     public IReadOnlyCollection<int> DailyRetainedTemplateIds => dailyRetainedTemplateIds.Value;
     public int DailyRetainedScannedTemplates => stackable.Count;
     // 契约在获取时生效，需要账号期限事务，不能作为普通消耗品发到背包。

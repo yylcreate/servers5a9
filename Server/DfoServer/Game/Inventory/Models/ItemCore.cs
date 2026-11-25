@@ -68,8 +68,9 @@ internal sealed record ItemCore(int ItemId, ItemKind Kind, int Value)
     public bool DestructionSoulForbidden { get; init; }
     public EchonSet? EchonSet { get; init; }
     [JsonIgnore] public byte Upgrade => (byte)(Attr & 0x1F);
-    [JsonIgnore] public bool IsStackable => Kind is ItemKind.Consumable or ItemKind.Material or ItemKind.Quest or
+    internal static bool IsStackableKind(ItemKind kind) => kind is ItemKind.Consumable or ItemKind.Material or ItemKind.Quest or
         ItemKind.CreatureConsumable or ItemKind.Emblem or ItemKind.Profession or ItemKind.GuardianGem or ItemKind.Rune;
+    [JsonIgnore] public bool IsStackable => IsStackableKind(Kind);
     [JsonIgnore] public int Count => IsStackable ? Value : 1;
     public bool IsExpired(long utcSeconds) => ExpireTime > 0 && ExpireTime <= utcSeconds;
     public void Validate()

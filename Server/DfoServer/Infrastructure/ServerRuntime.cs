@@ -36,7 +36,7 @@ internal static class ServerRuntime
     // 超时空之战的世界地图次数显示用；PVF 缺这份表时不下发，解析失败照常报错。
     static DungeonIncountCatalog? LoadIncounts(PvfArchive pvf) => pvf.Contains(DungeonIncountCatalog.Path) ? DungeonIncountCatalog.Load(pvf) : null;
 
-    // 网吧身份默认关闭：缺少 pc-room.json 或未显式启用时为关；仅 pc-room.json 为 {"enabled":true} 时开启。
+    // 网吧身份默认开启：缺少 pc-room.json 或未写 enabled 时为开；显式 false 才关闭，GM on/off 会落盘该文件。
     internal static bool PremiumPcRoomDefault(string dataDirectory)
     {
         string path = Path.Combine(dataDirectory, "pc-room.json");
@@ -46,14 +46,23 @@ internal static class ServerRuntime
             using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
             if (document.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object)
                 throw new InvalidDataException("pc-room.json 必须是 JSON 对象：" + path);
-            return document.RootElement.TryGetProperty("enabled", out var enabled) &&
-                enabled.ValueKind == System.Text.Json.JsonValueKind.True;
+            if (!document.RootElement.TryGetProperty("enabled", out var enabled)) return true;
+            return enabled.ValueKind switch
+            {
+                System.Text.Json.JsonValueKind.True => true,
+                System.Text.Json.JsonValueKind.False => false,
+                _ => false
+            };
         }
         catch (System.Text.Json.JsonException error)
         {
             throw new InvalidDataException("pc-room.json 必须是 JSON 对象：" + path, error);
         }
     }
+
+    // 与其它运行配置一样先写临时文件再替换；失败向上抛出，调用方不发布新值。
+    internal static void WritePremiumPcRoomDefault(string dataDirectory, bool enabled) =>
+        RuntimeConfigurationFile.Write(dataDirectory, "pc-room.json", "{\"enabled\":" + (enabled ? "true" : "false") + "}");
 
     static Stream OpenShipped(string logicalName) =>
         typeof(ServerRuntime).Assembly.GetManifestResourceStream(logicalName)
@@ -121,9 +130,13 @@ internal static class ServerRuntime
         bool enableMonsterMockBattle = true, SecretShopCatalog? secretShopRules = null)
     {
         quests = quests.WithCreatures(itemResources.Creatures).WithItems(itemResources.Items);
-        var questStages = QuestStageGraph.Build(quests);
+        var questStages = StartupStage.Run(log, "Quest stage graph", () => QuestStageGraph.Build(quests));
+        log.Write("startup", new { Stage = "Creature evolution index", State = "starting" });
+        var evolutionTimer = Stopwatch.StartNew();
         itemResources.Creatures.PrepareEvolutions();
-        var channels = LoadChannels(Path.Combine(options.ResourcesDirectory, "channel.txt"));
+        log.Write("startup", new { Stage = "Creature evolution index", State = "complete",
+            ElapsedMs = Math.Round(evolutionTimer.Elapsed.TotalMilliseconds, 3) });
+        var channels = StartupStage.Run(log, "Channel definitions", () => LoadChannels(Path.Combine(options.ResourcesDirectory, "channel.txt")));
         var gameChannels = new GameChannelListeners(options, channels);
         log.Write("startup", new { Stage = "Runtime assembly", State = "starting" });
         LogResourceSource(log, "Channel script", "channel.txt", options.ResourcesDirectory);
@@ -167,7 +180,7 @@ internal static class ServerRuntime
         var noticeSender = new GmNoticeSender(online);
         var accounts = new AuthenticationService(new AuthenticationRepository(Path.Combine(options.DataDirectory, "game.db")));
         accounts.EnsureDevelopmentAccount();
-        // 网吧身份默认关闭：仅当数据目录 pc-room.json 显式配置 {"enabled":true} 时默认开启；GM 的 pc-room on/off 只改当前进程（不落盘）。
+        // 网吧身份缺省开启；GM 的 pc-room on/off 先落盘 pc-room.json，重启沿上次选择。
         var supportStore = new Game.Settings.SupportCompanionStore(options.DataDirectory);
         var accountSupportStore = new AccountSupportSelectionStore(options.DataDirectory);
         var fatigueStore = new AccountFatigueStore(options.DataDirectory);
@@ -183,9 +196,10 @@ internal static class ServerRuntime
             inviteAntiEvil: returningAntiEvil.Compute);
         repository.ConfigureReturningAdventurers(returningCatalog, adventurerBenefits, returningAntiEvil.Compute, clock);
         var debugSettings = new GameDebugSettings(supportStore.Read(), supportStore.Write,
-            fatigueStore.Read(), fatigueStore.Write) { PremiumPcRoom = PremiumPcRoomDefault(options.DataDirectory),
-            SupportProfiles = GameWorld.Dungeons.SupportCompanionCatalog.Load(pvf), AdventurerBenefits = adventurerBenefits,
-            AccountSupports = new(accountSupportStore.Read(), accountSupportStore.Write) };
+            fatigueStore.Read(), fatigueStore.Write,
+            initialPremiumPcRoom: PremiumPcRoomDefault(options.DataDirectory),
+            persistPcRoom: enabled => WritePremiumPcRoomDefault(options.DataDirectory, enabled))
+        { SupportProfiles = GameWorld.Dungeons.SupportCompanionCatalog.Load(pvf), AdventurerBenefits = adventurerBenefits };
         debugSettings.ReturningAdventurers = new Game.Events.ReturningAdventurerService(repository, returningCatalog, adventurerBenefits,
             itemResources.Items, itemResources.GoldLimits, itemResources.EpicPieces, debugSettings, clock);
         var monsterBattleLevels = new DungeonBattleLevelConfiguration(options.DataDirectory);
@@ -231,6 +245,9 @@ internal static class ServerRuntime
         foreach (var repair in repository.RepairGuildLevels(guildParameters))
             log.Write("startup", new { Stage = "Guild level recovery", State = "complete", repair.GuildId,
                 repair.Tier, repair.PreviousLevel, repair.Level, repair.Experience });
+        foreach (var raise in repository.RaiseGuildCargoCapacity(guildParameters.CargoSizeLimit))
+            log.Write("startup", new { Stage = "Guild cargo capacity", State = "raised", raise.GuildId,
+                raise.PreviousCapacity, raise.Capacity });
         var guildDungeons = new GameWorld.Guilds.GuildDungeonCatalog(pvf);
         var titleService = new Game.Titles.TitleAchievementService(titleCatalog, quests, itemResources.Items, itemResources.GoldLimits, itemResources.EpicPieces);
         var titleProjection = new TitleProjection(titleService);
@@ -275,7 +292,8 @@ internal static class ServerRuntime
         log.Write("startup",new { Stage="Epic production compatibility",State="complete",epicPolicy.GreatSuccessPercent,
             Policy="Independent per processing operation; not original min/max scheduling" });
         var epicProductionProjection=new EpicProductionProjection(clock);
-        var collectBoxProjection = new CollectBoxProjection(itemResources.CollectBoxes, clock);
+        var collectBoxProjection = new CollectBoxProjection(itemResources.CollectBoxes, clock,
+            itemResources.EpicCollection, itemResources.EpicCollectionNativeBox);
         var incounts = LoadIncounts(pvf);
         var ticketRewardLimits = incounts is null ? null : ClearRewardLimitCatalog.Load(pvf);
         var weaponSkinService = new InventorySkinStorageService(itemResources.Items, itemResources.Skins,
@@ -388,7 +406,7 @@ internal static class ServerRuntime
             new GameWorld.Guilds.GuildRankingCatalog(pvf), guildDungeons, pvpRatingCatalog, clock);
         var guildProjection = new GuildProjection(inventoryProjection, presence, guildPanels);
         var guildInvitations = new Game.Guild.GuildInvitations();
-        var guildManagement = new Game.Guild.GuildManagementService(repository, online, guildInvitations, guildPermits);
+        var guildManagement = new Game.Guild.GuildManagementService(repository, online, guildInvitations, guildPermits, ranking: guildRanking);
         var guildApplications = new Game.Guild.GuildApplications(repository, guildManagement, clock, guildRanking);
         var guildManagementProjection = new GuildManagementProjection(guildManagement, guildPanels, presence) { Dungeons = guildDungeonProjection };
         var guildCargoService = new Game.Guild.GuildCargoService(repository, itemResources.Items, itemResources.GuildCargo, online,
@@ -408,6 +426,7 @@ internal static class ServerRuntime
             new GameWorld.Guilds.GuildHallWaitCatalog(pvf), online, guildContributionService, clock,
             error => log.Write("guild_hall_contribution_failed", new { Error = error.Message }), guildRanking,
             (session, characterId, at) => BattlePassMissionProjection.Post(session, characterId, online, at));
+        projection.GuildHallWait = guildHallWait;
         var guildNpcCatalog = new GameWorld.Guilds.GuildNpcCatalog(pvf);
         var guildNpcBenefits = new GameWorld.Guilds.GuildNpcBenefitCatalog(pvf);
         var guildNpcBenefitService = new Game.Guild.GuildNpcBenefitService(repository, guildNpcCatalog,
@@ -425,12 +444,14 @@ internal static class ServerRuntime
         var guildDungeonScrollHandler = new GuildDungeonScrollHandler(new Game.Guild.GuildDungeonScrollService(repository,
             itemResources.Items, guildDungeons, guildManagement, clock), inventoryProjection, log);
         var guildTeleportService = new Game.Guild.GuildTeleportService(repository, parties, towns, guildManagement, clock,
-            error => log.Write("guild_teleport_failed", new { Error = error.Message }));
-        var guildTeleportHandler = new GuildTeleportHandler(guildTeleportService, projection, log);
+            error => log.Write("guild_teleport_failed", new { Error = error.Message }),
+            guildParameters.TeleportCost, itemResources.EpicPieces);
+        var guildTeleportHandler = new GuildTeleportHandler(guildTeleportService, projection, log, inventoryProjection);
         projection.GuildPanels = guildPanels;
         projection.GuildDungeons = guildDungeonProjection;
         projection.GuildEconomy = guildEconomyProjection;
         projection.GuildNpcs = guildNpcProjection;
+        guildManagementProjection.GuildHallWait = guildHallWait;
         guildManagementProjection.AccountRefresh = context =>
         {
             if (context.Session.CaptureGuildManagement(requireTown: false) is not { } actor) return;
@@ -477,7 +498,17 @@ internal static class ServerRuntime
             antonMapPoolPaths: GameWorld.Raids.AntonRaidMapPaths.Paths,
             lukeResourceChoices: lukeStartPolicy?.Run is { } objectPolicy ? objectPolicy.ObjectChoices : null);
         if (raidCatalog.Find(1)?.Resources?.LukeObjects is { Issues.IsEmpty: false } objectEvidence)
-            log.Write("resource_warning", new { Source = "Luke static object evidence", Reasons = objectEvidence.Issues.ToArray(), objectEvidence.RoomFailures, objectEvidence.RouteWarnings, objectEvidence.BlockingRouteIssues });
+        {
+            var blocking = objectEvidence.BlockingRouteIssues;
+            log.Write(blocking.IsEmpty ? "resource_note" : "resource_warning", new
+            {
+                Source = "Luke static object evidence",
+                Reasons = objectEvidence.Issues.Distinct().ToArray(),
+                objectEvidence.RoomFailures,
+                KnownUnconsumedReferences = objectEvidence.RouteWarnings.Length,
+                BlockingRouteIssues = blocking
+            });
+        }
         if (raidCatalog.Find(1)?.Resources?.LukeCardSet is { Issues.IsEmpty: false } cardSetEvidence)
             log.Write("resource_warning", new { Source = "Luke cardset metadata", Reasons = cardSetEvidence.Issues.ToArray() });
         // 初始策略早于房间资源装配；牌组必须绑定准备后的共享目录，不能沿用初始空引用。
@@ -499,7 +530,7 @@ internal static class ServerRuntime
                 fixedRoute.Options.Version, fixedRoute.Options.ResourceFingerprint, fixedRoute.Options.Group,
                 fixedRoute.Options.ColumnDungeons, fixedRoute.Options.StepOffsets, fixedRoute.Options.InitialHp,
                 Failure = fixedRoute.Options.Failure.ToString(), Reset = fixedRoute.Options.Reset.ToString(), fixedRoute.Choices });
-        log.Write("startup", new { Stage = "Raid start settings", State = "complete", raidSettings.StartMinimumOverride,
+        log.Write("startup", new { Stage = "Raid start settings", State = "complete", StartMinimum = Game.Raids.RaidStartSettings.Minimum,
             raidSettings.AntonFormalEntryEnabled, raidSettings.AntonPhaseProgressEnabled, raidSettings.AntonRejoinEnabled,
             Reason = raidSettings.AntonFormalEntryEnabled ? "anton-entry-enabled-resource-gates-required" : "anton-entry-waiting-client-resources",
             PhaseProgress = raidSettings.AntonPhaseProgressEnabled ? "anton-phase-progress-enabled-local-seconds" : "anton-phase-progress-disabled",
@@ -507,6 +538,7 @@ internal static class ServerRuntime
             AntonStartMinimum = raidCatalog.Find(0)?.StartMinimum, LukeStartMinimum = raidCatalog.Find(1)?.StartMinimum });
         lukeStartPolicy = Game.Raids.LukeResourceCompletion.Resolve(lukeStartPolicy, raidCatalog.Find(1), itemResources.Items);
         projection.RaidClearLukeCycle = lukeStartPolicy?.Completion?.Cycle;
+        adventureWeeklyProjection.LukeCycle = lukeStartPolicy?.Completion?.Cycle;
         if (lukeStartPolicy?.ResourceCompletion is not null && lukeStartPolicy.Completion is { } resourceCompletion)
             log.Write("startup", new { Stage = "Luke resource completion policy", State = "complete", resourceCompletion.Source,
                 resourceCompletion.WeeklyClearLimit, resourceCompletion.Cycle,
@@ -567,7 +599,8 @@ internal static class ServerRuntime
             ? new Game.Raids.AntonResourceRewards(antonScript, itemResources.Items, itemResources.Boosters) : null;
         // 启动时解析全部奖励模板，避免开战持owner锁时首次读取PVF。
         if (antonRewards is not null) _ = antonRewards.Create(false);
-        var lukeStart = lukeStartPolicy is null ? null : new Game.Raids.LukeRaidStart(raidRegistry, parties, repository, towns, itemResources.EpicPieces, lukeStartPolicy, clock, itemResources.Items, lukeTimers, lukeChannelCards, dropControl.Settings);
+        var raidClearAnnouncements = new RaidClearAnnouncementProjection(online, log);
+        var lukeStart = lukeStartPolicy is null ? null : new Game.Raids.LukeRaidStart(raidRegistry, parties, repository, towns, itemResources.EpicPieces, lukeStartPolicy, clock, itemResources.Items, lukeTimers, lukeChannelCards, dropControl.Settings, raidClearAnnouncements.Publish);
         if (lukeStart?.UnavailableReason(raidCatalog.Find(1)) is { } unavailable)
         {
             log.Write("resource_warning", new { Source = "Luke raid start policy", Reason = unavailable });
@@ -587,7 +620,7 @@ internal static class ServerRuntime
         var pvpRecords = new Game.Pvp.PvpRecordQuery(repository, repository);
         var raidStart = new Game.Raids.AntonRaidStart(raidRegistry, parties, repository, towns, itemResources.EpicPieces, clock, raidSettings.AntonPhaseProgressEnabled, antonRewards,
             raidSettings.AntonPhaseProgressEnabled || preyReady || preyTeamReady || fiendwarReady ? lukeTimers : null,
-            preyRewards, fiendwarRewards, fiendwarMazeRandom, preyTeamRewards, dropControl.Settings, incounts, fiendwarFacilities)
+            preyRewards, fiendwarRewards, fiendwarMazeRandom, preyTeamRewards, dropControl.Settings, incounts, fiendwarFacilities, raidClearAnnouncements.Publish)
 #if DEBUG
             { DebugIgnorePreyEntryLimits = true, DebugIgnorePreyRewardLimits = true }
 #endif
@@ -646,7 +679,7 @@ internal static class ServerRuntime
         Game.Dungeons.PartyDungeonService? partyDungeons = null;
         EvildomWarCatalog? warCatalog = null;
         Game.Dungeons.EvildomWarRewardPolicy? warPolicy = null;
-        IGameCommandModule? settlement = null;
+        DungeonSettlementHandler? settlement = null;
         IGameCommandModule? questReplay = null;
         Func<GameSession, IGameConnectionActivity>? createActivity = null;
         DungeonPassiveDropPolicy? passiveDrops = null;
@@ -733,8 +766,8 @@ internal static class ServerRuntime
                 new SleepyHollowMaterialDropPolicy(SleepyHollowRewardCatalog.Load(dungeonCatalog, rooms), itemResources.Items.Get),hopeRewards,dimensionRewards,dropControl.Settings,legacyHell,riftEpics,
                 regional: new PandemoniumRegionalDropPolicy(dungeonCatalog.Get, itemResources.Items.Get, specialDrops),
                 assaultMaterials: new AssaultMaterialDropPolicy(assaultMode, itemResources.Items.Get),
-                epicRoadSimulated: epicRoad2019Enabled
-                    ? new EpicRoad2019SimulatedDropPolicy(dawnEpicPool, options.EpicRoad2019SimulatedDropsEnabled, harlemEpics.Super
+                epicRoadHiddenBoss: epicRoad2019Enabled
+                    ? new EpicRoad2019HiddenBossDropPolicy(harlemEpics.Super
                         ?? throw new InvalidDataException("超星河隐藏领主缺少 area54/list5 超界史诗池")) : null,
                 tayberrs: tayberrsDrops, carbonCrystal: new CarbonCrystalDropPolicy(itemResources.Items.Get));
             dropControl.Inspect = new DungeonDropInspection(dungeonCatalog, rooms, resourceDrops, dropControl.Settings).Query;
@@ -767,9 +800,7 @@ internal static class ServerRuntime
                 Equipment = itemResources.EpicPieceBonusDrops.Equipment.Count, Stackable = itemResources.EpicPieceBonusDrops.Stackable.Count,
                 itemResources.EpicPieceBonusDrops.MaximumBonus });
             log.Write("dungeon_drop_policy", new { Rule = DungeonResourceDropPolicy.Rule,
-                EpicRoadSimulatedEnabled = epicRoad2019Enabled && options.EpicRoad2019SimulatedDropsEnabled,
-                EpicRoadSimulatedRule = EpicRoad2019SimulatedDropPolicy.Rule,
-                EpicRoadHiddenBossRule = epicRoad2019Enabled ? EpicRoad2019SimulatedDropPolicy.HiddenRule : null,
+                EpicRoadHiddenBossRule = epicRoad2019Enabled ? EpicRoad2019HiddenBossDropPolicy.HiddenRule : null,
                 EquipmentWeights = "current_pvf_creation_rate", Retained = DungeonResourceDropPolicy.RetainedFields,
                 RegionalMaterialRule = PandemoniumRegionalDropPolicy.Rule, RegionalCardSource = DungeonSpecialDropCatalog.CardPath,
                 SleepyHollowMaterialRule = SleepyHollowMaterialDropPolicy.Rule,
@@ -815,7 +846,7 @@ internal static class ServerRuntime
                 evildomRewards: warPolicy, evildomRewardStore: repository, imperialArena: imperialArenaProjection, fiendwarRaid: fiendwarRun, raidStart: raidStart,
                 strongwayRoute: strongwayRoutes, strongwayMatching: strongwayMatching,
                 strongwayProjection: strongwayProjection, strongwayRewards: strongwayRewards, altarProjectionBusy: SqliteBusyRetry.IsBusy,
-                secretShop: secretShop);
+                secretShop: secretShop, announcementOnline: online);
             strongwayProjection.Depart = (context, holds) => ((DungeonHandler)dungeon).DepartStrongway2019Async(context, holds);
             strongwayHandler = new(strongwayMatching, strongwayProjection,
                 new Strongway2019MatchingEntryService(strongwayMatching, parties, repository, repository, clock),
@@ -841,7 +872,7 @@ internal static class ServerRuntime
         }
         var selectionContents = incounts is null ? null : new SelectionContentsProjection(
             new Game.Characters.SelectionContentsRules(dungeonCatalog.Despair, dungeonCatalog.GriefTower, incounts,
-                warCatalog, lukeStartPolicy?.Completion?.Cycle));
+                warCatalog, lukeStartPolicy?.Completion?.Cycle, adventureCatalog, dungeonCatalog.DazzlementTower));
         var skinService = new InventoryCreatureSkinService(itemResources.Items, clock);
         var levelUpItems = new LevelUpTicketHandler(
             new Game.Characters.LevelUpTicketService(itemResources.Items,growth,clock,characters,learning),
@@ -888,6 +919,9 @@ internal static class ServerRuntime
             error is InvalidDataException or IOException or UnauthorizedAccessException or System.Text.Json.JsonException or System.Data.Common.DbException)
         {
             battlePassSeason = null; battlePassStart = null; battlePassCatalog = null; battlePassProjection = null;
+            projection.BattlePassMissions = null;
+            events.ResetBattlePass();
+            repository.ResetBattlePass();
             log.Write("battle_pass_default_unavailable", new { Error = error.Message });
         }
         projection.BattlePass = battlePassProjection;
@@ -909,7 +943,7 @@ internal static class ServerRuntime
             new PvpRecordHandler(pvpRecords, online, log),
             new CharacterHandler(characters, projection, log, itemResources.GoldLimits, learning, tutorials, adventureProjection, expertJobs,
                 adventureWeeklyProjection, avatarPresetProjection, avatarPresetService, online, socialProjection, privateCharacters,
-                guildContribution, tagEvildomProjection, clock, arena, totalTeams, repository, partyDungeons, warCatalog, warPolicy, imperialArenaProjection, raidHandler, totalTeamProjection, pvpMissions, pvpMissionBook, itemResources.Items, selectionContents, strongwayProjection, battlePassProjection),
+                guildContribution, tagEvildomProjection, clock, arena, totalTeams, repository, partyDungeons, warCatalog, warPolicy, imperialArenaProjection, raidHandler, totalTeamProjection, pvpMissions, pvpMissionBook, itemResources.Items, selectionContents, strongwayProjection, battlePassProjection, inventoryProjection),
             new SocialHandler(repository, social, online, log),
             new PlayerInteractionHandler(parties, online, log, partyDungeons, raidHandler, projection, arena, tradeHandler),
             tradeHandler,
@@ -940,11 +974,11 @@ internal static class ServerRuntime
             new FiendwarSpawnHandler(),
             new AntonNativeHandler(),
             new CollectBoxHandler(new Game.CollectBox.CollectBoxService(itemResources.CollectBoxes, itemResources.Items,
-                itemResources.EpicPieces), collectBoxProjection, inventoryProjection, clock),
+                itemResources.EpicPieces), collectBoxProjection, inventoryProjection, clock, retired: itemResources.EpicCollection is not null),
             new EpicProductionHandler(epicProduction,epicAbilities,epicPolicy,itemResources.Items,itemResources.GoldLimits,itemResources.EpicPieces,
                 epicProductionProjection,inventoryProjection,clock),
             new InventoryHandler(new InventoryService(itemResources.Items, itemResources.GoldLimits, itemResources.EpicPieces, itemResources.Contracts, clock), inventoryProjection, log, tradeHandler,
-                knightShields),
+                knightShields, collectBoxProjection),
             new CubeContractHandler(new CubeContractService(itemResources.Contracts), inventoryProjection, log, clock),
             new ConsumableUseHandler(new InventoryConsumableUseService(itemResources.RecoveryConsumables, clock), log, tutorials, itemResources.Items, inventoryProjection,
                 new InventoryPremiumContractUseService(itemResources.Items, itemResources.Contracts, clock), creatures, creatureProjection, projection,
@@ -972,6 +1006,8 @@ internal static class ServerRuntime
                 itemResources.EpicPieces, clock), inventoryProjection, log),
             new TitleChangeHandler(new InventoryTitleChangeService(itemResources.Items, itemResources.TitleChanges, clock),
                 inventoryProjection, log),
+            new ItemChangeHandler(new InventoryItemChangeService(itemResources.Items, itemResources.GoldLimits,
+                itemResources.EpicPieces, clock), inventoryProjection, log),
             new DarkRevelationHandler(new InventoryDarkRevelationService(itemResources.DarkRevelations,
                 itemResources.EpicPieces, clock), itemResources.DarkRevelations, inventoryProjection, log),
             new EchonEquipmentHandler(new InventoryEchonEquipmentService(itemResources.Items, itemResources.Echon,
@@ -1037,7 +1073,7 @@ internal static class ServerRuntime
                 itemResources.EpicPieces, itemResources.GoldLimits, itemResources.ItemMakingSkills, clock), inventoryProjection, log),
             new SharedEffectItemHandler(inventoryBoosters, inventoryProjection, projection, log),
             new BoosterHandler(inventoryBoosters, inventoryProjection,
-                new InventoryAvatarPackageService(itemResources.Items, itemResources.AvatarPackages, itemResources.GoldLimits, itemResources.EpicPieces, debugSettings, clock), log, clock),
+                new InventoryAvatarPackageService(itemResources.Items, itemResources.AvatarPackages, itemResources.GoldLimits, itemResources.EpicPieces, debugSettings, clock, itemResources.Contracts), log, clock),
             new VendingHandler(new InventoryVendingService(itemResources.VendingMachines, itemResources.Items, itemResources.GoldLimits,
                 itemResources.EpicPieces, itemResources.Contracts, clock), inventoryProjection, log),
             new MagicBoxHandler(new InventoryMagicBoxService(itemResources.Items, itemResources.MagicBoxes, itemResources.GoldLimits, itemResources.EpicPieces,
@@ -1108,8 +1144,9 @@ internal static class ServerRuntime
                 new Game.Chat.NamedWhisperService(online, repository), guildContribution,
                 new SelfCharacterScoreProjection(new Game.Characters.CharacterInvestmentService(itemResources.Items,
                     itemResources.CharacterInvestmentMetadata, itemResources.CollectBoxes, itemResources.RandomOptions),
-                    new Game.Characters.CombatPowerService(itemResources.Items, itemResources.CharacterInvestmentMetadata, stats)), chatEmoticons,
-                promotionPage: promotionPage, learning: learning)
+                    new Game.Characters.CombatPowerService(itemResources.Items, itemResources.CharacterInvestmentMetadata, stats, characters,
+                        itemResources.CollectBoxes, itemResources.EpicCollection, itemResources.EpicCollectionNativeBox)), chatEmoticons,
+                promotionPage: promotionPage, learning: learning, helperShops: itemResources.Shops)
 #if DEBUG
                 { DebugDungeonKill = dungeon is DungeonHandler killHandler ? killHandler.DebugKillAsync : null }
 #endif
@@ -1140,7 +1177,13 @@ internal static class ServerRuntime
         log.Write("startup", new { Stage = "Command registration", State = "complete", Commands = commands.Count });
         var login = new LoginHandler(options, owners, accounts, channels, log);
         var native = new NativeChannel(options, online, log, new NpcFavorAppearanceService(npcFavor));
-        var game = new GameProtocolHandler(options, login, commands, repository, towns, online, projection, log, createActivity, mailboxProjection, quests, debugSettings, adventureProjection,questEffects,itemResources.Contracts,stats,inventoryProjection,clock,guildProjection,passiveDrops,devil,creatures,creatureProjection,questStages,itemResources.Boosters,native,itemResources.Items,itemResources.GoldLimits,itemResources.EpicPieces,experienceBonuses,weaponSkinProjection,expertStores,presence,incounts: incounts,levels: levelProjection,social: social,parties: parties,operationHope: operationHope,prepareDungeon: dungeon is DungeonHandler formal ? formal.PreparePartyContext : null,guildManagement: guildManagementProjection,guildInvitations: guildInvitations,guildCargo: guildCargoProjection,guildEconomy: guildEconomyProjection,guildTeleport: guildTeleportHandler,guildTeleportService: guildTeleportService,guildNpcs: guildNpcProjection,enableLukeRaidStart: lukeStart is not null,arena: arena,guildDungeons: guildDungeons,pvpRatings: pvpRatings,tagEvildomRun: tagEvildomRun,imperialArena: imperialArenaProjection, monsterBattleLevels: monsterBattleLevels.Settings, monsterAi: monsterAi.Settings, itemCycles: serverItemCycles,lukeRejoin: lukeRejoin,guildNpcBenefits: guildNpcBenefitService, trade: tradeHandler, pvpMissions: pvpMissions, missionBook: pvpMissionBook, serverEvents: events, promotionStore: repository, settingsProjection: settingsProjection, consumables: itemResources.RecoveryConsumables, springTreasure: springTreasure, strongway2019: strongwayCatalog, strongway2019AntiEvil: strongwayAntiEvil, strongwayMatching: strongwayMatching, strongwayProjection: strongwayProjection, pcRoom: itemResources.PcRoom, pcRoomTimePoint: pcRoomTimePoint, riftNamedEpics: riftNamedEpics, endlessAdventure: endlessAdventure, dailyAttendance: dailyAttendance, weeklyAttendance: weeklyAttendance, monsterMockBattle: monsterMockBattle, epicPieceBonuses: itemResources.EpicPieceBonusDrops, dropControl: dropControl.Settings, accountSupportSkills: learning, accountSupportBoxes: itemResources.CollectBoxes, accountSupportGuildEconomy: guildEconomyService, accountSupportGuildNpcs: guildNpcService);
+        Action<GameConnectionContext>? prepareDungeon = dungeon is DungeonHandler formal ? context =>
+        {
+            formal.PreparePartyContext(context);
+            settlement?.PreparePartyContext(context);
+        } : null;
+        var game = new GameProtocolHandler(options, login, commands, repository, towns, online, projection, log, createActivity, mailboxProjection, quests, debugSettings, adventureProjection,questEffects,itemResources.Contracts,stats,inventoryProjection,clock,guildProjection,passiveDrops,devil,creatures,creatureProjection,questStages,itemResources.Boosters,native,itemResources.Items,itemResources.GoldLimits,itemResources.EpicPieces,experienceBonuses,weaponSkinProjection,expertStores,presence,incounts: incounts,levels: levelProjection,social: social,parties: parties,operationHope: operationHope,prepareDungeon: prepareDungeon,guildManagement: guildManagementProjection,guildInvitations: guildInvitations,guildCargo: guildCargoProjection,guildEconomy: guildEconomyProjection,guildTeleport: guildTeleportHandler,guildTeleportService: guildTeleportService,guildNpcs: guildNpcProjection,enableLukeRaidStart: lukeStart is not null,arena: arena,guildDungeons: guildDungeons,pvpRatings: pvpRatings,tagEvildomRun: tagEvildomRun,imperialArena: imperialArenaProjection, monsterBattleLevels: monsterBattleLevels.Settings, monsterAi: monsterAi.Settings, itemCycles: serverItemCycles,lukeRejoin: lukeRejoin,guildNpcBenefits: guildNpcBenefitService, trade: tradeHandler, pvpMissions: pvpMissions, missionBook: pvpMissionBook, serverEvents: events, promotionStore: repository, settingsProjection: settingsProjection, consumables: itemResources.RecoveryConsumables, springTreasure: springTreasure, strongway2019: strongwayCatalog, strongway2019AntiEvil: strongwayAntiEvil, strongwayMatching: strongwayMatching, strongwayProjection: strongwayProjection, pcRoom: itemResources.PcRoom, pcRoomTimePoint: pcRoomTimePoint, riftNamedEpics: riftNamedEpics, endlessAdventure: endlessAdventure, dailyAttendance: dailyAttendance, weeklyAttendance: weeklyAttendance, monsterMockBattle: monsterMockBattle, epicPieceBonuses: itemResources.EpicPieceBonusDrops, dropControl: dropControl.Settings,
+            collectBoxes: collectBoxProjection);
         if (options.EnableHostedDungeonEligibility)
             game.AttachHostedDungeonEligibility(new HostedDungeonEligibilityCoordinator(
                 new HostedDungeonEligibilityOptions
@@ -1162,7 +1205,9 @@ internal static class ServerRuntime
                 new GmAccountManagement(new AuthenticationRepository(Path.Combine(options.DataDirectory, "game.db")), owners),
                 new GmProgressManagement(repository, owners, pvpRatingCatalog),
                 new GmSocialManagement(repository, repository, owners, guildNpcCatalog, marriageCatalog, itemResources.Items, guildManagement.Publish),
-                raidStartConfiguration, new GmAppearanceManagement(repository, owners, itemResources.Items, itemResources.Skins, itemResources.GoldLimits, itemResources.EpicPieces)), stop, capture, options,
+                raidStartConfiguration, new GmAppearanceManagement(repository, owners, itemResources.Items, itemResources.Skins, itemResources.GoldLimits, itemResources.EpicPieces),
+                new GmInventoryManagement(repository, owners, online,
+                    new InventoryService(itemResources.Items, itemResources.GoldLimits, itemResources.EpicPieces, itemResources.Contracts, clock), mailbox)), stop, capture, options,
                 available => { rechargeWebAvailable = available; webReady.TrySetResult(); },
                 error => log.Write("client_web_failed", new { Address = options.ListenAddress, Port = options.RechargeWebPort,
                     Reason = error.GetType().Name, error.Message, Continuing = "Game listeners remain enabled" }),
@@ -1222,7 +1267,7 @@ internal static class ServerRuntime
                     if (strongwayHandler is not null)
                     {
                         try { await strongwayHandler.MaintainAsync(stop); }
-                        catch (Exception error) when (error is System.Data.Common.DbException or IOException)
+                        catch (Exception error) when (error is System.Data.Common.DbException or IOException or InvalidOperationException)
                         {
                             log.Write("strongway2019_maintenance_failed", new { Error = error.GetType().Name, error.Message });
                         }
@@ -1233,7 +1278,16 @@ internal static class ServerRuntime
                     // 每轮有限配对；双方连接忙时跳过，不创建独立后台任务或等待socket。
                     for (int paired = 0; paired < 32; paired++)
                     {
-                        var entry = await arena.PrepareNextOrdinaryMatchingAsync(time.GetUtcNow(), stop);
+                        Game.Pvp.PvpMatchingRoomEntry? entry;
+                        try
+                        {
+                            entry = await arena.PrepareNextOrdinaryMatchingAsync(time.GetUtcNow(), stop);
+                        }
+                        catch (Exception error) when (error is System.Data.Common.DbException or IOException or InvalidOperationException)
+                        {
+                            log.Write("pvp_matching_prepare_failed", new { Error = error.GetType().Name, error.Message });
+                            break;
+                        }
                         if (entry is null) break;
                         try
                         {
@@ -1259,8 +1313,15 @@ internal static class ServerRuntime
         {
             var missingMaps = towns.Areas.Values.SelectMany(area => area.Phases.Prepend(area.Default))
                 .Where(map => map.Error is not null).Select(map => new { map.Path, map.Error }).Distinct().ToArray();
-            if (missingMaps.Length != 0)
-                log.Write("resource_warning", new { Stage = "Town maps", Count = missingMaps.Length, MissingMaps = missingMaps });
+            // 勇士对决已下架，只有原城镇表保留了该历史入口。其他地图缺失继续报警。
+            const string retiredGate = "map/gcontents/191030_dnfaos/town/gate_dnfaos.map";
+            var retired = missingMaps.Where(map => string.Equals(map.Path, retiredGate, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(map.Error, "map-resource-missing: " + retiredGate, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (retired.Length != 0)
+                log.Write("resource_note", new { Stage = "Town maps", Reason = "retired-village-event-gate", MissingMaps = retired });
+            var activeMissing = missingMaps.Except(retired).ToArray();
+            if (activeMissing.Length != 0)
+                log.Write("resource_warning", new { Stage = "Town maps", Count = activeMissing.Length, MissingMaps = activeMissing });
             log.Write("ready", new
             {
                 options.ChannelPort,

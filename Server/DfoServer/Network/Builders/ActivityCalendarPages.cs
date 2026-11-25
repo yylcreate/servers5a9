@@ -9,6 +9,8 @@ internal static class ActivityCalendarPages
         var pages = new List<EventInfoDesignPage>();
         foreach (ushort id in enabled.Distinct().Order())
         {
+            // 不提供资源不完整的2019设计页；不能借此关闭共用312的原强者之路玩法。
+            if (id == ServerEventService.Strongway2019Id || ServerEventService.Retired(id)) continue;
             var definition = ServerEventDefinition.Find(id);
             string title = id == 2484 ? "DNF礼遇特权" : definition?.Name ?? throw new InvalidDataException("未登记的日历活动");
             var (route, description) = id switch
@@ -22,12 +24,9 @@ internal static class ActivityCalendarPages
                 2484 => ("95jp privilege service/0/0", "查看礼遇资格、每日奖励与累计登录奖励。"),
                 64 => ("design popup window/2/0", "通关后购买黄金卡牌，可获得双份物品奖励。"),
                 266 => ("design popup window/2/0", "打开商城的积分商城页，按商品价格兑换奖励。"),
-                312 => ("agit war spec event/0/0", "完成五档强者之路任务，领取简单、英雄及匹配奖励礼盒。"),
                 2037 => ("design popup window/2/0", "开启赛丽亚幸运盒累计幸运值，达到阶段可获得双倍奖励。"),
                 2395 => ("design popup window/2/0", "前往魔界营地的红尾乔纳森，使用时空石商店。"),
                 2514 => ("design popup window/2/0", "50级并完成前置任务后，在赛丽亚旅馆寻找神秘猫咪与巴斯泰托。"),
-                2522 => ("design popup window/2/0", "在黑市寻找奇怪的增幅器，兑换权能碎片材料并进行专用增幅，最高+31。"),
-                10005 => ("design popup window/2/0", "前往星河裂缝活动NPC，按活动资格进入地下城。"),
                 _ => throw new InvalidDataException("该活动已有独立日历页面或尚无日历声明")
             };
             string content = "[text_control] 2 ``` " + title + " ``` 12 36 `COLOR_WHITE` ``` " +

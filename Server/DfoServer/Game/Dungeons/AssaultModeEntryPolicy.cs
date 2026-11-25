@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Inventory.Models;
 using DfoServer.Game.Inventory.Services;
@@ -27,6 +28,8 @@ internal sealed record AssaultModeSelection(uint Parent, uint Mission, AssaultMo
 {
     public bool Hidden { get; init; }
     public int DayKey { get; init; }
+    public ItemMaterialCost? Cost { get; init; }
+    public ItemMaterialCost EffectiveCost => Cost ?? new(Requirement.ItemId, Requirement.ItemCount);
 }
 
 // 当日强袭计数：Clears=NOTI1536 b0（普通任务通关次数），Hidden=b1（隐藏关卡通关次数）。
@@ -47,7 +50,8 @@ internal static class AssaultModeEntryPolicy
     public const byte ClientAssaultDifficulty = 2;
 
     public static AssaultModeDecision Select(AssaultModeCatalog catalog, Character character, uint parent, int day,
-        EpicPieceCatalog pieces, DateTimeOffset utcNow, Func<int, int> draw, AssaultDailyCounts counts = default, int dayKey = 0)
+        EpicPieceCatalog pieces, DateTimeOffset utcNow, Func<int, int> draw, AssaultDailyCounts counts = default, int dayKey = 0,
+        ImmutableArray<DungeonFreePassCost> passes = default)
     {
         if (parent > int.MaxValue || !catalog.Missions.TryGetValue((int)parent, out var missions) || missions.IsEmpty)
             return new(null, AssaultModeRejection.NotAssaultDungeon);
@@ -85,14 +89,19 @@ internal static class AssaultModeEntryPolicy
             return new(null, AssaultModeRejection.LevelTooLow, character.Level + "<" + chosen.MinimumLevel);
         if (!QuestEligibility.Completed(character).Contains(AssaultModeCatalog.PrerequisiteQuestId))
             return new(null, AssaultModeRejection.PrerequisiteQuest);
-        if (!ConsumptionPlan(character.Inventory, chosen, pieces, utcNow).Accepted)
+        var cost = DungeonFreePassEntryCost.SelectAssault(chosen, character.Inventory, pieces, utcNow, passes);
+        if (!ConsumptionPlan(character.Inventory, cost, pieces, utcNow).Accepted)
             return new(null, AssaultModeRejection.MissingItems, chosen.ItemId + "x" + chosen.ItemCount);
-        return new(new(parent, checked((uint)chosen.MissionDungeonId), chosen) { Hidden = hidden, DayKey = dayKey }, AssaultModeRejection.None);
+        return new(new(parent, checked((uint)chosen.MissionDungeonId), chosen) { Hidden = hidden, DayKey = dayKey, Cost = cost }, AssaultModeRejection.None);
     }
 
     public static InventoryResult ConsumptionPlan(InventorySnapshot inventory, AssaultModeMissionRequirement requirement,
         EpicPieceCatalog pieces, DateTimeOffset utcNow) =>
-        InventoryMaterialConsumptionService.Plan(inventory, [new ItemMaterialCost(requirement.ItemId, requirement.ItemCount)], pieces, utcNow);
+        ConsumptionPlan(inventory, new ItemMaterialCost(requirement.ItemId, requirement.ItemCount), pieces, utcNow);
+
+    public static InventoryResult ConsumptionPlan(InventorySnapshot inventory, ItemMaterialCost cost,
+        EpicPieceCatalog pieces, DateTimeOffset utcNow) =>
+        InventoryMaterialConsumptionService.Plan(inventory, [cost], pieces, utcNow);
 
     // 计数键：本机自然日（重置时刻待确认）。
     public static int DayKey(DateTimeOffset localNow) => DateOnly.FromDateTime(localNow.DateTime).DayNumber;

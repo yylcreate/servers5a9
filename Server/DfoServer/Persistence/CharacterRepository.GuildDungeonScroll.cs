@@ -82,11 +82,15 @@ internal sealed partial class CharacterRepository : IGuildDungeonScrollStore
         if (membership != plan.Membership) return new(14);
         if (ScrollReceipt(db, tx, actor, requestId, membership, plan.Source.Position.Index, plan, out bool matches))
             return matches ? new(0, state, ReadGuildDungeonProgress(db, tx, membership.GuildId), true) : new(14);
-        var previous = ReadGuildDungeonProgress(db, tx, membership.GuildId).Counts
+        var currentProgress = ReadGuildDungeonProgress(db, tx, membership.GuildId);
+        var effectiveCounts = currentProgress.Counts.ToDictionary(row => row.DungeonId, row => row.Effective(catalog, now).Units);
+        // ARAD.exe ACK 515 (028C0AE0) action=167：错误7显示100000741「未开放的地下城不能使用。」，错误95显示100000770「该地下城的净化率为100%， 无法使用。」。
+        if (!catalog.IsUnlocked(dungeon.Id, effectiveCounts)) return new(7);
+        var previous = currentProgress.Counts
             .FirstOrDefault(row => row.DungeonId == dungeon.Id) ?? new GuildDungeonClearCount(dungeon.Id, 0);
-        uint units = previous.Effective(catalog, now).Units;
+        uint units = effectiveCounts.GetValueOrDefault(dungeon.Id);
         uint limit = checked((uint)(((long)dungeon.GaugeLimit + dungeon.GaugeOnClear - 1) / dungeon.GaugeOnClear));
-        if (units >= limit) return new(22);
+        if (units >= limit) return new(95);
         uint increment = checked((uint)plan.Definition.Increment);
         uint afterUnits = units + Math.Min(increment, limit - units);
         uint afterClears = previous.Clears > uint.MaxValue - increment ? uint.MaxValue : previous.Clears + increment;

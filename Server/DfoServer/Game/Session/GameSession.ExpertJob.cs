@@ -178,6 +178,8 @@ internal sealed partial class GameSession
     public InventoryResult CommitExpertJobAction(DfoServer.Game.ExpertJob.ExpertJobActionPlan plan, QuestCatalog? tutorialQuests = null) => owner.Execute(() =>
     {
         if (!CanUsePersonalExpertJob() || !ReferenceEquals(Selected, plan.Expected)) return InventoryResult.Reject(19);
+        if (plan.Inventory.EquipmentDisjoint is { Mode: DisjointMode.HelperMachine })
+            return CommitInventory(plan.Expected, new InventoryResult(true, 0, plan.Inventory), 19);
         if (plan.Succeeded && tutorialQuests is not null && expertJobStoreOpen &&
             QuestExpertJobProgress.TutorialQuest(plan.Expected.ExpertJobType) is { } questId)
             plan = plan with { Tutorial = QuestLifecyclePlan.ObserveExpertJobTutorial(plan.Expected, tutorialQuests, questId) };

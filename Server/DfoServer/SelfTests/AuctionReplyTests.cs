@@ -11,7 +11,7 @@ namespace DfoServer;
 
 // 拍卖行搜索应答的记录布局已在匹配客户端实机定案：CMD 应答 186、信封 8B 头、168B 记录、
 // 道具块 @43 宽 83B（物品核心布局 + value/attr 反排）。这里锁定服务端按合同编码的字节，
-// 并保留探针候选布局的编码回归。**剩余时间字段仍未确认**，不作为断言对象。
+// 并保留探针候选布局及已静态确认的u8小时数编码回归，显示效果待实机验证。
 // CMD 182 均价查询应答同样在这里锁定：参考实现的 57B 布局与双应答顺序是**候选**（D95 未验证），
 // 因此断言只锁「候选编码正确、默认候选就是参考实现、双应答顺序是先 mode=0 再 mode=1」。
 internal static class AuctionReplyTests
@@ -65,7 +65,7 @@ internal static class AuctionReplyTests
         var contract = AuctionPackets.EncodeListing(listing, AuctionSearchRecordProbe.Contract, now);
         That(BitConverter.ToInt32(contract, 13) == 15_000,
             "★ 记录 [13..16] = 一口价**总额**（单价 5000 × 数量 3），不是单价");
-        That(Convert.ToHexString(contract) == Convert.ToHexString(AuctionPackets.EncodeListing(listing)),
+        That(Convert.ToHexString(contract) == Convert.ToHexString(AuctionPackets.EncodeListing(listing, now: now)),
             "对照候选 contract 与不带探针的合同编码逐字节相同");
         That(BitConverter.ToInt32(AuctionPackets.EncodeListing(listing with { BuyoutPrice = -1 }, null, now), 13) == -1,
             "纯竞拍（一口价 -1）原样写 -1：客户端据此跳过「比一口价高」校验并显示竞拍入口");
@@ -90,6 +90,15 @@ internal static class AuctionReplyTests
         var remain = AuctionPackets.EncodeListing(listing, AuctionSearchRecordProbe.RemainSeconds, now);
         That(BitConverter.ToInt32(remain, 156) == 86_400 && WithinField(contract, remain, 156, 4),
             "remain156 只把 [156..159] 写成剩余秒数");
+        foreach (var (seconds, hours) in new (long, byte)[] { (86_400, 24), (172_800, 48), (86_399, 24), (1, 1), (0, 0), (-1, 0), (3600L * 256, 255) })
+        {
+            var timed = listing with { ExpiresAtUnix = now + seconds };
+            That(AuctionPackets.EncodeListing(timed, now: now)[42] == hours, "搜索行+42为剩余小时u8，向上取整并限定线格式范围");
+            That(AuctionPackets.EncodeMyListing(timed, AuctionMyListReply.Registed151, now)[29] == hours,
+                "我的上架紧凑行+29转换到共享行+42");
+            That(AuctionPackets.EncodeMyListing(timed, AuctionMyListReply.Bidding159, now)[37] == hours,
+                "我的竞价紧凑行+37转换到共享行+42");
+        }
 
         That(AuctionSearchRecordProbe.All.All(candidate => candidate.Note.Length != 0), "每个搜索记录候选都写明假设与用途");
         That(AuctionSearchRecordProbe.All.Select(candidate => candidate.Field).Distinct().Count() == AuctionSearchRecordProbe.All.Count,

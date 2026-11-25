@@ -92,6 +92,11 @@ internal static class ExpertJobProtocolTests
         Reject<InvalidDataException>(() => ExpertJobRequests.ReadEmpty([1]), "C2S 239/600 拒绝多余字节");
         Reject<InvalidDataException>(() => ExpertJobRequests.ReadCreateStore([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
             "C2S 598 模式只接受 0 或 3");
+        Reject<InvalidDataException>(() => ExpertJobRequests.ReadCreateStore([0, 1, 0, 0, 0, 0x81, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+            "C2S 598 非法CP936名称受控拒绝，不抛DecoderFallbackException");
+        Reject<InvalidDataException>(() => ExpertJobRequests.ReadCreatePrivateStore([
+            1, 0, 0, 0, 0x81, 1, 0, 0, 9, 0, 0xD5, 0x0B, 0, 0, 5, 0, 0, 0, 0xE8, 0x03, 0, 0
+        ]), "C2S 85 非法CP936标题受控拒绝，不抛DecoderFallbackException");
         var board = new DfoServer.Game.ExpertJob.ExpertJobStoreBoard();
         var privateCreate = ExpertJobRequests.ReadCreatePrivateStore([
             4, 0, 0, 0, (byte)'S', (byte)'h', (byte)'o', (byte)'p',

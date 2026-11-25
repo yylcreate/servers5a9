@@ -739,7 +739,7 @@ internal sealed partial class AuctionService(IAuctionListingStore store, Auction
         var custody = ImmutableArray.CreateBuilder<AuctionCustodyMail>();
         if (TransferBlocked(core, template) is { } transferError)
             return AuctionBuyDecision.Reject(AuctionBuyError.Unavailable, transferError);
-        core = StackableTradePolicy.AfterTransfer(core, template);
+        core = ApplyTransferPolicy(core, template);
         var itemText = $"- 恭喜您成功竞拍到[{template.Name}]。";
         var overlong = AuctionCustodyMail.TextTooLong(SystemSender, itemText);
         if (overlong is not null)
@@ -872,7 +872,7 @@ internal sealed partial class AuctionService(IAuctionListingStore store, Auction
 
         int remainingCount = listing.ItemCount - request.Count;
         var purchasedCore = core.IsStackable ? core with { Value = request.Count } : core;
-        purchasedCore = StackableTradePolicy.AfterTransfer(purchasedCore, template);
+        purchasedCore = ApplyTransferPolicy(purchasedCore, template);
         var remainingEntry = remainingCount > 0
             ? itemEntrySnapshot(core with { Value = remainingCount }).ToImmutableArray()
             : ImmutableArray<byte>.Empty;
@@ -990,7 +990,8 @@ internal sealed partial class AuctionService(IAuctionListingStore store, Auction
             {
                 if (TryGoldPrincipal(listing, out long principal) && listing.DepositGold >= 0)
                     rows.Add(new(listing.ListingId, listing.ItemTemplateId,
-                        GoldPrincipalMail(ReturnKey(listing.ListingId), seller, principal + listing.DepositGold, now))
+                        GoldPrincipalMail(ReturnKey(listing.ListingId), seller, principal + listing.DepositGold, now,
+                            ExpiryMailText(AuctionGoldTickets.All.First(ticket => ticket.ItemId == listing.ItemTemplateId).Name)))
                         { Source = listing with { ItemEntry = listing.ItemEntry.ToArray() } });
                 else skipped.Add($"挂牌 {listing.ListingId}：本金来源或押金不可用");
                 continue;
@@ -1025,9 +1026,7 @@ internal sealed partial class AuctionService(IAuctionListingStore store, Auction
                 skipped.Add($"挂牌 {listing.ListingId}：条目快照解不出物品核心（{error.GetType().Name}）");
                 continue;
             }
-            string text = listing.DepositGold > 0
-                ? $"拍卖行到期未售（挂牌 {listing.ListingId}）：道具已退回，保证金 {listing.DepositGold} 金币已退还"
-                : $"拍卖行到期未售（挂牌 {listing.ListingId}）：道具已退回";
+            string text = ExpiryMailText(template.Name);
             if (AuctionCustodyMail.TextTooLong(SystemSender, text) is { } overlong)
             {
                 skipped.Add($"挂牌 {listing.ListingId}：{overlong}");
@@ -1041,6 +1040,8 @@ internal sealed partial class AuctionService(IAuctionListingStore store, Auction
         }
         return new AuctionExpiryPlan(seller.Id, rows.ToImmutable(), skipped.ToImmutable(), now);
     }
+
+    static string ExpiryMailText(string itemName) => $"{AuctionCustodyMail.ExpiryTitle}您上架的[{itemName}]已过上架期限。";
 
     /// <summary>
     /// 提交到期结算：挂牌置为已过期 + 退回邮件在**同一个外层事务**里（由
@@ -1165,6 +1166,13 @@ internal sealed partial class AuctionService(IAuctionListingStore store, Auction
     }
 
     /// <summary>把 PVF 的 `[free]` / `[trade limit]` 之类的书写归一成小写裸词（与邮箱模块同一套写法）。</summary>
+    static ItemCore ApplyTransferPolicy(ItemCore core, ItemTemplate template)
+    {
+        if (NormalizeAttachType(template.AttachType) == "trade limit" && core.Attr >> 5 != 0)
+            core = core with { Attr = (byte)((core.Attr & 31) | (((core.Attr >> 5) - 1) << 5)) };
+        return StackableTradePolicy.AfterTransfer(core, template);
+    }
+
     static string NormalizeAttachType(string value) => value.Replace("`", "").Trim().Trim('[', ']').Trim().ToLowerInvariant();
 
     /// <summary>

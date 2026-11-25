@@ -2,6 +2,25 @@ namespace DfoServer.Game.Raids;
 
 internal sealed partial class AntonRaidBattle
 {
+    // 通关后的招募区出口不是战场旅行；只消费本人已完成的领奖/电影义务，不等待其他成员。
+    internal bool CanExitFiendwarWaiting(RaidActor actor)
+    {
+        lock (gate)
+        {
+            if (Kind != RaidKind.Fiendwar || !actor.IsCurrent || !members.ContainsKey(actor) ||
+                current.Fiendwar is not { Cleared: true, Failed: false } || current.ClockFaulted || current.PhaseExpired ||
+                current.State is not (AntonRaidBattleState.Reward or AntonRaidBattleState.Completed) || pendingTransition is not null ||
+                current.FiendwarPositions.GetValueOrDefault(actor.Character, -1) != FiendwarBaseArea ||
+                dungeonRuns.Values.Any(run => run.Active.Contains(actor)) || fiendwarPending.ContainsKey(actor.Character) ||
+                fiendwarMovements.ContainsKey(actor.Character) ||
+                !lukePhaseCommits.ContainsKey(current.Phase) || LukeEligibility(actor.Character, current.Phase) is not { } eligibility)
+                return false;
+            return eligibility.Eligible
+                ? !eligibility.Offers.IsEmpty && eligibility.Offers.All(offer => rewards.Contains((actor.Character, current.Phase, offer.Kind)))
+                : fiendwarMovieElapsed || lukeMovieCompleted.Contains((current.Phase, actor.Character));
+        }
+    }
+
     // 系统退场只消费原Run的已提交结果；桥是城镇落点，不在此创建另一侧遭遇。
     internal FiendwarMovement? ReserveFiendwarReturn(RaidActor actor, Guid? run)
     {

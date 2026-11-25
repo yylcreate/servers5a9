@@ -26,7 +26,7 @@ internal static class WeeklyAttendanceTcpTests
             clock: clock, useDefaultActivities: true, monsterMockBattle: false);
         var repository = new CharacterRepository(fixture.Database);
         var events = new ServerEventService(new ServerEventRepository(fixture.Database), clock);
-        foreach (ushort id in new ushort[] { 64, 312, 2520, 10005, 2257, 228, 2370 }) events.Override(id, false);
+        foreach (ushort id in new ushort[] { 64, 312, 2520, 2257, 228, 2370 }) events.Override(id, false);
         using (var owner = new AccountOwners().Acquire(fixture.Options.DevelopmentAccount, () => { }))
         {
             var candidate = CharacterCreation.Prepare("WeeklyGiftA", resources.Characters.Get(0),
@@ -142,7 +142,7 @@ internal static class WeeklyAttendanceTcpTests
                     using var zlib = new ZLibStream(input, CompressionMode.Decompress);
                     using var output = new MemoryStream();
                     zlib.CopyTo(output);
-                    byte[] data = output.ToArray();
+                    byte[] data = ActivityCalendarWireChecks.LegacyDirectory(output.ToArray());
                     shown = Enumerable.Range(0, U16(data)).Any(i => U16(data, 2 + 15 * i) == 2208);
                 }
                 else if (packet.Kind == 0 && packet.Opcode != 706) client.ValidateServiceDayNotice(packet);

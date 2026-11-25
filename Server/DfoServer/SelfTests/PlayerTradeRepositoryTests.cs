@@ -130,13 +130,13 @@ internal static class PlayerTradeRepositoryTests
         var (first, second) = WhileWriterQueued(scene.DatabasePath, null, () => scene.Commit());
         var loadedFirst = scene.Repository.LoadCharacter(scene.FirstOwner, first.Slot);
         var loadedSecond = scene.Repository.LoadCharacter(scene.SecondOwner, second.Slot);
-        That(first.Inventory.Gold == 1500 && second.Inventory.Gold == 1500 &&
+        That(first.Inventory.Gold == 1485 && second.Inventory.Gold == 1500 &&
             first.Inventory.Items.Single().Uid == scene.SecondItem.Uid && first.Inventory.Items.Single().ExpireTime == scene.SecondItem.ExpireTime &&
             second.Inventory.Items.Single().Uid == scene.FirstItem.Uid && second.Inventory.Items.Single().ExpireTime == scene.FirstItem.ExpireTime &&
-            loadedFirst.Inventory.Gold == 1500 && loadedFirst.Inventory.Items.Single().Uid == scene.SecondItem.Uid &&
+            loadedFirst.Inventory.Gold == 1485 && loadedFirst.Inventory.Items.Single().Uid == scene.SecondItem.Uid &&
             loadedSecond.Inventory.Gold == 1500 && loadedSecond.Inventory.Items.Single().Uid == scene.FirstItem.Uid &&
             loadedFirst.Revision == first.Revision && loadedSecond.Revision == second.Revision,
-            "writer 排队但尚未跨截止时，双方金币和期限实例一起成交并重读一致");
+            "writer 排队但尚未跨截止时，双方金币（含3%手续费）和期限实例一起成交并重读一致");
         scene.Integrity();
     }
 
@@ -159,7 +159,7 @@ internal static class PlayerTradeRepositoryTests
         That(RejectCommit(scene) is not null && scene.Snapshot() == before, "过期后重试同一报价仍然取消且不写库");
         clock.Set(start);
         var (first, second) = WhileWriterQueued(scene.DatabasePath, null, () => scene.Commit());
-        That(first.Inventory.Gold == 1500 && second.Inventory.Gold == 1500 &&
+        That(first.Inventory.Gold == 1485 && second.Inventory.Gold == 1500 &&
             first.Inventory.Items.Single().Uid == scene.SecondItem.Uid && second.Inventory.Items.Single().Uid == scene.FirstItem.Uid &&
             scene.Repository.LoadCharacter(scene.FirstOwner, first.Slot).Inventory.Items.Single().Uid == scene.SecondItem.Uid &&
             scene.Repository.LoadCharacter(scene.SecondOwner, second.Slot).Inventory.Items.Single().Uid == scene.FirstItem.Uid,

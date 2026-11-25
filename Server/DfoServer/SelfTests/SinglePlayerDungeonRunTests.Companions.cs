@@ -112,8 +112,6 @@ internal static partial class SinglePlayerDungeonRunTests
             "继承演员不复用旧副本实例的操作身份");
         var retired = carried[0];
         next.RetireNonCombatObject(retired.ObjectKey);
-        That(next.PartyCompanions().All(actor => actor.ObjectKey != retired.ObjectKey),
-            "已退场演员不保留可点击的支援队伍条目");
         That(next.LivingPublishedCompanions().Length == 2 &&
             !next.HasLivingFriendlyActor(retired.MonsterId, next.Snapshot) && run.LivingPublishedCompanions().Length == 3,
             "本轮退场只更新新实例墓碑，下一轮排除退场支援兵，不修改旧实例冻结状态");

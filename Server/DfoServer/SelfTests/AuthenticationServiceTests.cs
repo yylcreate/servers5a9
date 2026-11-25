@@ -51,7 +51,16 @@ internal static class AuthenticationServiceTests
         var updatedService = new AuthenticationService(store);
         updatedService.ChangePassword("mixed", "next-password");
         var changed = updatedService.Verify("mixed", "next-password", IPAddress.Loopback, "fixture", TimeSpan.FromMinutes(1));
-        TestCheck.That(changed.Succeeded && changed.Identity!.AuthGeneration == 4 && store.Entries["mixed"].Password.Iterations == 120000, "admin updates advance revision and use current derivation policy");
+        var changedIdentity = changed.Identity!;
+        TestCheck.That(changed.Succeeded && changedIdentity.AuthGeneration == 4 &&
+            updatedService.StillValid(changedIdentity) && store.Entries["mixed"].Password.Iterations == 120000,
+            "admin updates advance revision and use current derivation policy");
+        updatedService.Disable("mixed");
+        TestCheck.That(!updatedService.StillValid(changedIdentity), "StillValid rejects disabled account");
+        updatedService.Enable("mixed");
+        TestCheck.That(!updatedService.StillValid(changedIdentity), "StillValid rejects stale revision after account state mutation");
+        updatedService.ChangePassword("mixed", "next-password-2");
+        TestCheck.That(!updatedService.StillValid(changedIdentity), "StillValid rejects stale revision after password change");
         TestCheck.That(updatedService.Verify("alice", NativeLoginWire.Digest, IPAddress.Loopback, "fixture", TimeSpan.FromMinutes(1)).Succeeded, "verification uses stored iterations rather than new-account policy");
         foreach (Action action in new Action[] { () => service.Disable("missing"), () => service.Enable("missing"), () => service.ChangePassword("missing", "password") })
             Reject<KeyNotFoundException>(action);

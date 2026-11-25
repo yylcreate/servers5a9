@@ -18,6 +18,7 @@ internal static class BoosterTcpTests
         Inventory.BoosterTests.Run(resources.Towns, resources.Characters, resources.ItemResources);
         Inventory.BoosterDungeonPlacesTests.Run(resources.Towns, resources.ItemResources);
         var itemResources = resources.ItemResources;
+        MileageShopTests.RunMaterialBags(itemResources);
         var resourceWalletBox = itemResources.Boosters.Get(2683799);
         That(resourceWalletBox.Available && resourceWalletBox.Selection is null && resourceWalletBox.PackageRewards.IsDefaultOrEmpty &&
             resourceWalletBox.Pools is [{ Draws: 1, Rewards: [{ ItemId: 2681762, Weight: > 0, Count: > 0 }] }],
@@ -529,8 +530,11 @@ internal static class BoosterTcpTests
                 BoosterSelectionTcpTests.SendSelect(client, child.Position.Index, chosen.Select(row => row.ItemId).ToArray(),
                     category.Category, category.Subcategory);
                 ExpectAck(client, child.Core.ItemId, child.Position.Index, chosen.Select(row => (row.ItemId, row.Count)).ToArray());
-                client.Expect(0, 14); client.Barrier();
+                client.Expect(0, 14);
                 var opened = Read(actor.Slot);
+                ExpectCollectionUpdate(client, items, received, opened);
+                received = opened;
+                client.Barrier();
                 That(opened.Inventory.Find(child.Position) is null && chosen.All(row => opened.Inventory.Items.Any(item =>
                     item.Core.ItemId == row.ItemId && item.Core.DisjointForbidden && !item.Core.DestructionSoulForbidden &&
                     item.Core.Upgrade == row.Upgrade && item.Core.GenuineUpgrade == row.Refinement)),
@@ -555,10 +559,13 @@ internal static class BoosterTcpTests
     {
         const int sourceId = 490704573;
         var items = resources.ItemResources;
+        var sourceTemplate = items.Items.Get(sourceId);
         var now = fixture.UtcNow;
-        var source = InventoryRewardGrantService.Create(items.Items.Get(sourceId),utcNow:now);
-        var expired = InventoryRewardGrantService.Create(items.Items.Get(sourceId),utcNow:now.AddDays(-31));
-        That(source.ExpireTime == now.AddDays(30).ToUnixTimeSeconds() && expired.IsExpired(now.ToUnixTimeSeconds()),
+        var source = InventoryRewardGrantService.Create(sourceTemplate, utcNow: now);
+        var expired = InventoryRewardGrantService.Create(sourceTemplate, utcNow: now.AddDays(-31));
+        That(sourceTemplate.Expiration.Days == 30 &&
+            source.ExpireTime == sourceTemplate.Expiration.Resolve(now, stackable: ItemCore.IsStackableKind(sourceTemplate.Kind)) &&
+            expired.IsExpired(now.ToUnixTimeSeconds()),
             "TCP代表角色的正常与过期源均由真实30天模板创建");
         Character created;
         using (var owner = owners.Acquire(fixture.Options.DevelopmentAccount,() => { }))
@@ -904,6 +911,27 @@ internal static class BoosterTcpTests
             fixture.Snapshot("SELECT * FROM sqlite_sequence ORDER BY name");
     }
 
+    static void ExpectCollectionUpdate(TcpPeer peer, DfoServer.Infrastructure.ItemResources items, Character before, Character after)
+    {
+        if (!before.Inventory.EpicCollection.SetEquals(after.Inventory.EpicCollection) &&
+            items.EpicCollection is { } epic)
+        {
+            var owned = after.Inventory.EpicCollection;
+            if (items.EpicCollectionNativeBox is { } nativeBox)
+            {
+                var state = DfoServer.Network.Projection.CollectBoxProjection.BuildNativeState(epic, nativeBox, owned);
+                peer.Expect(0, 1030, DfoServer.Network.Builders.CollectBoxPackets.State(nativeBox, state, nativeBox.Index, 0));
+            }
+            else foreach (var box in items.CollectBoxes.Entries.OrderByDescending(box => box.Index))
+            {
+                var registered = box.Slots.Where(slot => owned.Contains(slot.ItemId))
+                    .Select(slot => new DfoServer.Game.CollectBox.CollectedBoxItem(box.Index, slot.PhysicalSlot, slot.ItemId));
+                peer.Expect(0, 1030, DfoServer.Network.Builders.CollectBoxPackets.State(box,
+                    new(0, [..registered], []), 0, 0));
+            }
+        }
+    }
+
     static void EpicMarker(TcpTestFixture fixture, TcpTestResources resources, CharacterRepository repo, AccountOwners owners)
     {
         const int sourceId = 490703923;
@@ -929,8 +957,9 @@ internal static class BoosterTcpTests
                 "鸿运随机礼盒批量两次抽取的ACK总量与真实候选一致");
             byte[] delta = peer.Expect(0, 14).Body;
             Entry(delta, 65, -1, 0);
-            peer.Barrier();
             var saved = Read();
+            ExpectCollectionUpdate(peer, items, actor, saved);
+            peer.Barrier();
             That(saved.Inventory.Find(Bag(65)) is null && saved.Inventory.Gold == 12345 && saved.Inventory.Items.Length == 2 &&
                 saved.Inventory.Items.GroupBy(item => item.Core.ItemId).Select(group => (Id: group.Key, Count: group.Count()))
                     .OrderBy(row => row.Id).SequenceEqual(rewards.OrderBy(row => row.Id)),

@@ -78,6 +78,7 @@ internal sealed record InventorySnapshot(ImmutableArray<InventoryItem> Items, us
     public AccountCargoState AccountCargo { get; init; } = new();
     public ImmutableArray<ShopPurchaseCount> ShopPurchases { get; init; } = [];
     public EpicPieceBook EpicPieces { get; init; } = EpicPieceBook.Empty;
+    public ImmutableSortedSet<int> EpicCollection { get; init; } = ImmutableSortedSet<int>.Empty;
     public InventoryItem? Find(InventorySlot slot) => Items.SingleOrDefault(item => item.Position == slot);
     public void Validate(bool allocating = false)
     {

@@ -20,6 +20,7 @@ internal sealed record EvildomWarAdmission(EvildomWarCatalog Catalog, PartySnaps
     public EvildomWarRewardPlan? RewardPlan { get; set; }
     public EvildomWarRewardCommit? RewardCommit { get; set; }
     public bool RewardPublished { get; set; }
+    public bool ClearAnnouncementClaimed { get; set; }
     public EvildomWarHiddenRewardCommit? HiddenRewardCommit { get; set; }
     public Guid BindingToken { get; init; } = Guid.NewGuid();
     public IEvildomWarStore? Store { get; init; }
@@ -310,6 +311,14 @@ internal sealed partial class GameSession
 
     internal bool ShouldPublishEvildomWarReward(EvildomWarRewardReceipt receipt) =>
         CanPublishEvildomWarReward(receipt) && !receipt.Admission.RewardPublished;
+
+    internal bool TryClaimEvildomWarClearAnnouncement(EvildomWarRewardReceipt receipt) => owner.Execute(() =>
+    {
+        if (!CanPublishEvildomWarReward(receipt) || receipt.Admission.ClearAnnouncementClaimed ||
+            !ReferenceEquals(receipt.Admission.Battle.Completion, receipt.Commit.Plan.Completion)) return false;
+        receipt.Admission.ClearAnnouncementClaimed = true;
+        return true;
+    });
 
     internal void ConfirmEvildomWarRewardPublished(EvildomWarRewardReceipt receipt) => owner.Execute(() =>
     {

@@ -567,6 +567,15 @@ internal static class DungeonMapPoolTests
             ticketReason == "dazzlement-tower-entry-unproven","7601 一旦带上未证明的票据行就不能进");
         That(!DungeonEntryPlan.TryCreate(dazzlement with { DisableFatigueConsumption = false }, dazzleCharacter, 7601, 0, 0, out _, out string dazzleFatigue) &&
             dazzleFatigue == "dazzlement-tower-entry-unproven","7601 的无疲劳标记不成立时不能进");
+        var dazzlementCatalog = catalog.DazzlementTower;
+        That(dazzlementCatalog.MaxLayer == 7 && dazzlementCatalog.BasicRewardItemId == 10307465 &&
+            dazzlementCatalog.BaseLayerDungeonId == 7601 && dazzlementCatalog.OpenSlotKeyItemId == 10307466 &&
+            dazzlementCatalog.Dungeons.Length == 33 &&
+            dazzlementCatalog.OpenRewardSlots[3] == 1 && dazzlementCatalog.OpenRewardSlots[5] == 2 &&
+            dazzlementCatalog.OpenRewardSlots[7] == 3 &&
+            dazzlementCatalog.Dungeons.All(entry => catalog.Get(entry.DungeonId).IsDazzlementTower &&
+                DungeonEntryPlan.TryCreate(catalog, dazzleCharacter, checked((uint)entry.DungeonId), 0, 0, out _, out _)),
+            "etc/towerofdazzlement.etc 专表与全部 33 座眩惑副本均可按 0x4A 无疲劳合同解析");
         var lukePhase = catalog.Get(5054);
         var lukeNormal = catalog.Get(5101);
         That(lukePhase.DungeonType == "dungeon" && lukeNormal.DungeonType == "dungeon" &&

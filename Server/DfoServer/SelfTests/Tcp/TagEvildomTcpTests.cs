@@ -3,7 +3,9 @@ using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Inventory.Models;
 using DfoServer.Game.Skills;
+using DfoServer.GameWorld.Characters;
 using DfoServer.GameWorld.Items;
+using DfoServer.Network.Builders.Inventory;
 using DfoServer.Persistence;
 using static DfoServer.Testing.TestCheck;
 using static DfoServer.Testing.TcpPeer;
@@ -23,16 +25,18 @@ internal static partial class TagEvildomTcpTests
         var profile = resources.Characters.Get(0);
         var template = profile.Equipment.First(row => row.Template.EquipmentSlot is >= 12 and <= 25).Template;
         var equipment = new ItemCore(template.Id, ItemKind.Equipment, 12345) { Durability = 12 };
+        ushort standbySkill = SwitchingSupportSkillCatalog.Load(resources.Archive).Skills(0, 1).Min();
         Character primary, standby;
         using (var owner = new AccountOwners().Acquire(fixture.Options.DevelopmentAccount, () => { }))
         {
             Character Create(string name, byte level, bool equipped = false, bool secondTree = false)
             {
                 var plan = CharacterCreation.Prepare(name, profile, resources.Towns.Room, resources.Towns.InitialReturn, resources.Learning.Get);
-                var learning = SkillPointLedger.Synchronize(0, 0, level, plan.InitialLearning with { BonusSp = 0, BonusTp = 0 }, resources.Learning);
+                byte growType = secondTree ? (byte)1 : (byte)0;
+                var learning = SkillPointLedger.Synchronize(0, growType, level, plan.InitialLearning with { BonusSp = 0, BonusTp = 0 }, resources.Learning);
                 if (secondTree)
                 {
-                    var changed = SkillLearning.Plan(0, 0, level, learning, new(1, 0, [new(5, false, 1)]), resources.Learning);
+                    var changed = SkillLearning.Plan(0, growType, level, learning, new(1, 0, [new(5, false, 1)]), resources.Learning);
                     That(changed.Success, "备用第二树按真实资源学习并与第一树分离");
                     learning = changed.State! with { SelectedTree = 1 };
                 }
@@ -40,12 +44,14 @@ internal static partial class TagEvildomTcpTests
                 var inventory = equipped
                     ? plan.Inventory with { Gold = 10_000_000u, Items = [new(0, new(InventoryListType.Equipment, template.EquipmentSlot), equipment)] }
                     : plan.Inventory with { Gold = 10_000_000u };
-                return repository.Create(owner, plan with { Level = level, InitialLearning = learning, Inventory = inventory });
+                return repository.Create(owner, plan with { Level = level, GrowType = growType, InitialLearning = learning, Inventory = inventory });
             }
             // 主角也带一件真实受损装备：线上作废已装双Actor的是进场前修理扣金币，夹具必须能复现这条路径。
             primary = Create("TagFirst", 95, equipped: true);
             Create("TagLow", 94);
             standby = Create("TagSecond", 95, equipped: true, secondTree: true);
+            standby = repository.CommitSkillSwitchInventory(owner,
+                new(standby, new(standbySkill, []), null, "tag_standby_skill_switch_fixture"));
             Create("TagTooLow", 93);
         }
         ResourceRoutes(resources, primary, standby);
@@ -106,10 +112,21 @@ internal static partial class TagEvildomTcpTests
             foreach (uint dungeon in new uint[] { 9608, 400000095 })
             {
                 var map = EnterTag(peer, dungeon);
+                ushort snapshotOpcode = SkillSwitchInventoryPackets.DungeonEntryOpcode;
+                byte[] Query(ushort role) => Build(writer => { writer.Write("DSW1"u8); writer.Write(role); writer.Write(1UL); });
+                peer.Send(snapshotOpcode, Query(primary.Id));
+                byte[] frozen = peer.Expect(0, snapshotOpcode).Body;
+                That(frozen.Length >= 58 && U16(frozen, 4) == standby.Id && U16(frozen, 6) == standbySkill && frozen[43] == 1,
+                    "再战备用角色的快照使用其真实技能和第二技能树");
+                peer.Send(snapshotOpcode, Query(standby.Id));
+                peer.Send(snapshotOpcode, Query(ushort.MaxValue));
+                peer.Barrier();
                 // Loading的生命请求不改状态，1468按项目通用拒绝解除pending。
                 peer.Send(1468, [1]); peer.Expect(1, 1468, [0, 19, 0]);
                 FormalDungeonTcpTests.Load(peer); peer.Barrier();
                 peer.Send(1468, [1]); peer.Expect(1, 1468, [1]); peer.Expect(0, 1407, [1]);
+                peer.Send(snapshotOpcode, Query(primary.Id));
+                peer.Expect(0, snapshotOpcode, frozen);
                 peer.Send(1468, [1]); peer.Expect(1, 1468, [1]); peer.Barrier();
                 peer.Send(1469, [0]); peer.Barrier();
                 peer.Send(1469, [0]); peer.Barrier();
@@ -119,6 +136,8 @@ internal static partial class TagEvildomTcpTests
                 peer.Send(1469, [1]); peer.Expect(0, 1407, [0]);
                 peer.Send(1469, [0]); peer.Expect(1, 1469, [1]); peer.Barrier();
                 ReturnTag(peer);
+                peer.Send(snapshotOpcode, Query(primary.Id));
+                peer.Barrier();
                 clock.Advance(TimeSpan.FromSeconds(12)); peer.Barrier();
                 That(Economy(fixture) == beforeEntry && fixture.Query("SELECT count(*) FROM account_tag_evildom_clearances") is [[0L]],
                     "双难度真实15/16/37、切角/单角12秒复活/双死42仅推进原Run，不扣疲劳币、不发奖励；回城自动重建下一轮pair");
@@ -220,7 +239,7 @@ internal static partial class TagEvildomTcpTests
             "1394当前主角隐式复用，备用一份，ignoredPrefix不是名册index");
         int width = reader.ReadInt32();
         Bytes(reader.ReadBytes(width), DfoServer.Game.Characters.CharacterName.Encoding.GetBytes(standby.Name), "备用真实CP936名称");
-        Bytes(reader.ReadBytes(10), [95, 0, 0, 0, 0, 0, 0, 0, 0, 0], "备用职业/等级/当前未启用附属状态固定边界");
+        Bytes(reader.ReadBytes(10), [standby.Level, standby.Job, standby.GrowType, 0, 0, 0, 0, 0, 0, 0], "备用职业/等级/当前未启用附属状态固定边界");
         That(reader.ReadInt32() == 89, "TAG属性使用真实89B组件带长度");
         byte[] attributes = reader.ReadBytes(89);
         That(U32(attributes, 0) > 0 && U32(attributes, 4) > 0 && attributes[84] == 100,

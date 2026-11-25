@@ -108,7 +108,8 @@ internal sealed partial class CharacterRepository
         var slot = plan.ChangedSlots[0];
         var after = plan.AfterIndex.Find(slot) ?? throw new InvalidDataException("丢弃拾取缺目标实例");
         var before = plan.BeforeIndex.Find(slot);
-        if (slot.List is not (InventoryListType.Main or InventoryListType.Pet or InventoryListType.GuildMedal) ||
+        if (slot.List is not (InventoryListType.Main or InventoryListType.Pet or InventoryListType.GuildMedal or InventoryListType.Talisman) ||
+            DfoServer.Game.Inventory.Services.ItemSlotBoundService.IsEquippedRune(slot) ||
             after.Avatar is not null || after.Creature is not null ||
             (before is null ? after.Uid != 0 || after.Core != ground.Core :
                 !ground.Core.IsStackable || after.Uid != before.Uid ||

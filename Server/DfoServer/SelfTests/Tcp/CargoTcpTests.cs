@@ -150,6 +150,62 @@ internal static class CargoTcpTests
             Transfer(peer, 12, 1, 1, 0, 0, 121, 0, 19);
             That(U32(peer.Expect(0, 14).Body, 9) == 600 && U32(peer.Expect(0, 14).Body, 5) == uint.MaxValue,
                 "partial withdrawal merges full quantity and clears account stack");
+            // #1308：取出拖到已占用背包格与反向存入一致——同模板自动堆叠，否则改投第一个可用背包格。
+            var occupiedMainSlots = () => fixture.Query(
+                    "SELECT slot_index FROM character_inventory_slots WHERE character_id=$p0 AND list_type=0", peer.Id)
+                .Select(row => checked((short)(long)row[0])).ToHashSet();
+            var occupiedBefore = occupiedMainSlots();
+            short takeoutTarget = (short)Enumerable.Range(3, 5).First(index => !occupiedBefore.Contains((short)index));
+            const string mainValue = "SELECT json_extract(i.item_core,'$.Value') FROM character_inventory_items i " +
+                "JOIN character_inventory_slots s USING(item_uid) WHERE s.character_id=$p0 AND s.list_type=0 AND s.slot_index=$p1";
+            void DrainMoveDeltas() => peer.Barrier(packet => That(packet.Kind == 0 && packet.Opcode is 13 or 14 or 1681,
+                $"取出及其恢复的移格只补快捷栏投影、库存差量或新堆获得播报；实际kind={packet.Kind} opcode={packet.Opcode} bytes={packet.Body.Length}"));
+            Transfer(peer, 0, beadSlot, beadId, 1, 12, takeoutTarget, takeoutTarget, 1);
+            DrainMoveDeltas();
+            Transfer(peer, 0, 121, 3299, 5, 0, takeoutTarget, 0, 5);
+            DrainMoveDeltas();
+            That(fixture.Query(mainValue, peer.Id, takeoutTarget) is [[5L]], "同模板堆先落位到目标背包格");
+            Transfer(peer, 0, 121, 3299, 7, 12, 1, 1, 7);
+            DrainMoveDeltas();
+            // 取出发送器029E10D0按目标格号从源仓库读模板回显，此处客户端写账号仓库同号格的宝珠编号。
+            Transfer(peer, 12, 1, 1, 7, 0, takeoutTarget, beadId, 7);
+            That(U32(peer.Expect(0, 14).Body, 9) == 12 && U32(peer.Expect(0, 14).Body, 5) == uint.MaxValue,
+                "取出拖到已有相同物品格接受源仓库同号格模板回显并自动堆叠");
+            Transfer(peer, 12, takeoutTarget, takeoutTarget, 1, 0, beadSlot, 0, 1);
+            That(U32(peer.Expect(0, 14).Body, 9) == 2 && U32(peer.Expect(0, 14).Body, 5) == uint.MaxValue,
+                "回显格中的不同物品按0编号正常取回并合堆");
+            Transfer(peer, 0, takeoutTarget, 3299, 12, 0, 121, 3299, 12);
+            DrainMoveDeltas();
+            That(fixture.Query(mainValue, peer.Id, 121) is [[600L]], "目标格材料回合并入原堆恢复夹具");
+            // 已有同模板堆时，取出拖到不同物品占用格并入已有堆而非目标格。
+            Transfer(peer, 0, 121, 3299, 4, 12, 1, 1, 4);
+            DrainMoveDeltas();
+            Transfer(peer, 12, 1, 1, 4, 0, 13, 0, 4, actualTargetSlot: 121);
+            DrainMoveDeltas();
+            That(fixture.Query(mainValue, peer.Id, 121) is [[600L]] &&
+                fixture.Query("SELECT COUNT(*) FROM character_inventory_slots WHERE character_id=$p0 AND list_type=0 AND slot_index=13",
+                    peer.Id) is [[1L]],
+                "取出拖到不同物品占用格并入已有同模板堆，不覆盖被占目标格");
+            // 无同模板可并的装备改投第一个可用背包格；ACK19回写实际落点。
+            peer.Send(19, Build(w =>
+            {
+                w.Write((byte)12); w.Write((short)0); w.Write(weaponId); w.Write(1);
+                w.Write((byte)0); w.Write((short)13); w.Write(0); w.Write(0); w.Write(-1); w.Write((ushort)0);
+            }));
+            var relocatedAck = peer.Expect(1, 19).Body;
+            That(relocatedAck[0] == 1 && relocatedAck[1] == 12 && U16(relocatedAck, 2) == 0 &&
+                U32(relocatedAck, 4) == 1 && relocatedAck[8] == 0 && U16(relocatedAck, 9) != 13,
+                "无同模板可取物拖到占用格不再拒绝，ACK19回写改投的实际落点");
+            short relocated = checked((short)U16(relocatedAck, 9));
+            DrainMoveDeltas();
+            That(fixture.Query("SELECT COUNT(*) FROM character_inventory_slots WHERE character_id=$p0 AND list_type=0 AND slot_index=$p1",
+                    peer.Id, relocated) is [[1L]] &&
+                fixture.Query("SELECT character_id FROM character_inventory_items WHERE item_uid=$p0", weaponUid) is [[long _]],
+                "装备改投后落在ACK回写格，UID与完整核心归属不变");
+            Transfer(peer, 0, relocated, weaponId, 1, 12, 0, 0, 1);
+            DrainMoveDeltas();
+            That(fixture.Query("SELECT COUNT(*) FROM character_inventory_slots WHERE list_type=12 AND slot_index=0") is [[1L]],
+                "武器放回账号仓库槽0恢复夹具");
             peer.Send(408, Build(w => w.Write(stepSlot)));
             peer.Expect(1, 408, [1]);
             That(U32(peer.Expect(0, 14).Body, 5) == uint.MaxValue, "逐档券成功后清空真实来源槽");
@@ -202,8 +258,8 @@ internal static class CargoTcpTests
             Cargo(sibling[6].Body, 2, 8, 0, 0);
             Cargo(sibling[7].Body, 12, 24, 750, 1);
             Transfer(peer, 12, 0, weaponId, 1, 0, 3, 0, 1);
-            That(peer.Expect(0, 14).Body[0] == 0 && U32(peer.Expect(0, 14).Body, 5) == uint.MaxValue,
-                "sibling can withdraw shared equipment into quick bar");
+            That(peer.Expect(0, 13).Body[0] == 0 && U32(peer.Expect(0, 14).Body, 5) == uint.MaxValue,
+                "装备取入快捷栏发布已提交主背包全量，账号仓库源槽清空");
             peer.Expect(1, 714, [1, 0, 3, 0]);
             peer.Send(308, Build(w => w.Write(750)));
             peer.Expect(1, 308, [1, 0, 0, 0, 0]);
@@ -219,7 +275,9 @@ internal static class CargoTcpTests
             Cargo(entry[7].Body, 12, 24, 0, 0);
             peer.Barrier();
             Transfer(peer, 0, 3, weaponId, 1, 2, 7, 7, 1);
-            peer.Expect(0, 14); peer.Expect(0, 14);
+            That(U32(peer.Expect(0, 14).Body, 5) == uint.MaxValue && peer.Expect(0, 13).Body[0] == 0,
+                "装备离开快捷栏先清空格再发布已提交主背包全量");
+            peer.Expect(0, 14);
             SortPersonal(peer, weaponId);
         }
         using (var peer = Open(fixture))
@@ -440,6 +498,25 @@ internal static class CargoTcpTests
             peer.Expect(1, 714, [1, list, 7, 0]);
             peer.Barrier();
             That(Assets() == assets, "仓内拆合与锁恢复后完整核心、归属、总数量及钱包回到原值");
+            // 仓内拆出多堆后执行 SORT_ITEM，自动合并兼容堆并恢复后续夹具位置。
+            Transfer(peer, list, 1, 3299, 2, list, 3, 0, 2);
+            peer.Expect(0, 13);
+            Transfer(peer, list, 1, 3299, 1, list, 5, 0, 1);
+            peer.Expect(0, 13);
+            peer.Send(20, Build(w => { w.Write(6); w.Write(new byte[] { 0x10, list, 0x18, 20, 0x20, 0 }); }));
+            peer.Expect(1, 20, [1, 4, 0, 0, 0, 8, list, 16, 0]);
+            var coalescedCargo = peer.Expect(0, 13).Body;
+            Cargo(coalescedCargo, list, 8, list == 12 ? 750u : 0, 2);
+            int coalescedHeader = list == 12 ? 9 : 5;
+            That(U16(coalescedCargo, coalescedHeader) == 0 && U32(coalescedCargo, coalescedHeader + 2) == weaponId &&
+                U16(coalescedCargo, coalescedHeader + 123) == 1 && U32(coalescedCargo, coalescedHeader + 123 + 2) == 3299 &&
+                U32(coalescedCargo, coalescedHeader + 123 + 6) == 6 &&
+                fixture.Query("SELECT item_uid FROM character_inventory_slots WHERE list_type=$p0 AND slot_index=1", list) is [[long mergedUid]] &&
+                mergedUid == materialUid,
+                "仓库整理自动合并分散兼容堆并保留首堆UID " + list);
+            peer.Barrier(packet => That(packet.Kind != 0 || packet.Opcode is not (14 or 1681), "仓库整理合并只发NOTI13，不发14/1681"));
+            Transfer(peer, list, 0, weaponId, 1, list, 7, 0, 1);
+            peer.Barrier();
             Transfer(peer, list, 1, 3299, 6, 0, 121, 3299, 6);
             That(U32(peer.Expect(0, 14).Body, 9) == 600 && U32(peer.Expect(0, 14).Body, 5) == uint.MaxValue,
                 "互换回原位后材料正常取回并清仓库源，不改变原后续夹具余额");

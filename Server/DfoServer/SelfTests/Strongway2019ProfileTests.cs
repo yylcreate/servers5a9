@@ -23,7 +23,7 @@ internal static class Strongway2019ProfileTests
     {
         int before = Count;
         var activity = new Strongway2019Catalog(pvf);
-        using var f = new Strongway2019MatchingTests.Fixture(towns, activity);
+        using var f = new Strongway2019MatchingTests.Fixture(towns, activity, rewardItems: items.Items);
         var first = f.Team(); var second = f.Team();
         var session = second[0];
         var actor = session.CaptureSocialActor()!;

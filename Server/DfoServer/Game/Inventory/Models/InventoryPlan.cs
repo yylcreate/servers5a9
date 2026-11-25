@@ -148,4 +148,14 @@ internal sealed class InventoryCommitReceipt(Character character, long generatio
     public SkillSwitchInventoryState PreviousSkillSwitchInventory { get; init; } = character.SkillSwitchInventory;
     readonly Lazy<InventoryIndex> index = new(() => new(character.Inventory));
     public InventoryIndex Index => index.Value;
+
+    public InventoryCommitReceipt WithDungeonState(DfoServer.Game.Session.SessionPhase phase,
+        DfoServer.Game.Dungeons.DungeonRunIdentity? dungeonIdentity) =>
+        new(Character, Generation, SelectionEpoch)
+        {
+            Phase = phase,
+            DungeonIdentity = dungeonIdentity,
+            PreviousQuests = PreviousQuests,
+            PreviousSkillSwitchInventory = PreviousSkillSwitchInventory
+        };
 }

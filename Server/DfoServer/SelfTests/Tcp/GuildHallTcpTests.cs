@@ -46,10 +46,15 @@ internal static class GuildHallTcpTests
     {
         int before = Count;
         Location[] route = Route(towns, hallArea).Select(Point).ToArray();
+        bool IsHallArea(Location loc) => towns.IsGuildHall(loc, new HashSet<int>());
         // 使用同一真实PVF有向门与已有连接，主动36出入；不把存档恢复当作主动进大厅的覆盖。
-        for (int i = 1; i < route.Length; i++) Travel(peer, route[i - 1], route[i]);
+        for (int i = 1; i < route.Length; i++)
+            Travel(peer, route[i - 1], route[i], towns,
+                expectCleared: IsHallArea(route[i - 1]) && !IsHallArea(route[i]));
         Drain(master); Drain(peer); Drain(foreign);
-        for (int i = route.Length - 2; i >= 0; i--) Travel(peer, route[i + 1], route[i]);
+        for (int i = route.Length - 2; i >= 0; i--)
+            Travel(peer, route[i + 1], route[i], towns,
+                expectDeadline: !IsHallArea(route[i + 1]) && IsHallArea(route[i]));
         var reentered = Drain(master);
         That(reentered.Any(packet => IsActor(packet, peerId) ||
             packet is { Kind: 0, Opcode: 23, Body.Length: >= 4 } && U16(packet.Body, 0) == peerId),
@@ -84,7 +89,11 @@ internal static class GuildHallTcpTests
         var saved = fixture.Query("SELECT town,area,x,y FROM characters WHERE id=$p0", peerId)[0];
         var outside = new Location(Convert.ToByte(saved[0]), Convert.ToByte(saved[1]), Convert.ToUInt16(saved[2]), Convert.ToUInt16(saved[3]));
         That(outside.Town == street.Town && outside.Area == street.Area, "大厅迁出保留可真实返回的普通街道");
-        for (int i = route.Length - 2; i >= 0; i--) Travel(peer, i == route.Length - 2 ? outside : route[i + 1], route[i]);
+        for (int i = route.Length - 2; i >= 0; i--)
+        {
+            var from = i == route.Length - 2 ? outside : route[i + 1];
+            Travel(peer, from, route[i], towns, expectDeadline: !IsHallArea(from) && IsHallArea(route[i]));
+        }
         Drain(master); Drain(peer);
         peer.Send(153, [0, .. Dstr("")]);
         ExpectReply(peer, 153, [1, 1, .. Dstr("Cargo wire"), 0, .. Dstr("CargoWireB")], out var beforeAck);
@@ -108,8 +117,9 @@ internal static class GuildHallTcpTests
         var rows = packets.ToArray();
         int area = Array.FindIndex(rows, packet => packet is { Kind: 0, Opcode: 23 } && packet.Body.Length >= 4 && U16(packet.Body, 0) == characterId);
         int transition = Array.FindIndex(rows, packet => packet is { Kind: 0, Opcode: 24 });
-        That(area >= 0 && transition > area && rows.Any(packet => packet is { Kind: 0, Opcode: 151 }),
-            reason + "后发送普通23→24切图并清会籍，不靠重选角色迁出");
+        That(area >= 0 && transition > area && rows.Any(packet => packet is { Kind: 0, Opcode: 151 }) &&
+            rows.Any(packet => packet is { Kind: 0, Opcode: 1775, Body: [0, 0, 0, 0] }),
+            reason + "后发送普通23→24切图、清会籍并下发NOTI 1775=0清除祝福倒计时");
     }
 
     static List<WirePacket> ReadEvacuation(TcpPeer peer, List<WirePacket>? received = null)
@@ -139,13 +149,25 @@ internal static class GuildHallTcpTests
         Drain(peer);
     }
 
-    static void Travel(TcpPeer peer, Location source, Location target)
+    static void Travel(TcpPeer peer, Location source, Location target, TownCatalog towns,
+        bool expectCleared = false, bool expectDeadline = false)
     {
         peer.Send(36, Area(source, target));
         var packets = Drain(peer);
         int area = packets.FindIndex(packet => packet is { Kind: 0, Opcode: 23 } && packet.Body.Length >= 4 && packet.Body[2] == target.Town && packet.Body[3] == target.Area);
         int transition = packets.FindIndex(packet => packet is { Kind: 0, Opcode: 24 } && packet.Body.Length >= 2 && packet.Body[0] == target.Town && packet.Body[1] == target.Area);
         That(area >= 0 && transition > area, "主动CMD36在真实路线提交后按23→24切图");
+        if (expectCleared)
+            That(packets.Any(packet => packet is { Kind: 0, Opcode: 1775, Body: [0, 0, 0, 0] }),
+                "主动离开公会大厅后下发NOTI 1775=0清除0xC44倒计时");
+        if (expectDeadline)
+        {
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            That(packets.Any(packet => packet is { Kind: 0, Opcode: 1775, Body.Length: 4 } &&
+                System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(packet.Body) is var dl &&
+                dl >= now && dl <= now + 310),
+                "主动进入公会大厅后立即下发NOTI 1775下一周期Unix秒数");
+        }
     }
 
     static byte[] Area(Location source, Location target) => Build(writer =>

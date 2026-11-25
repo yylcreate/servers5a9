@@ -155,6 +155,10 @@ internal static partial class AuctionGoldConsignTests
             panel => off.NextMyList(panel), log, new OnlineSessionDirectory());
         var commands = new GameCommandRegistry(); handler.Register(commands); commands.Seal();
         var session = new GameSession(f.Repository, towns, f.BuyerOwner); session.Select(f.Buyer.Slot); session.MarkReady();
+        var alarms = new List<MailboxReceipt>();
+        session.MailboxArrived = alarms.Add;
+        // 本金金额来自券模板与数量，历史坏条目不能在成交提交后破坏提示与ACK。
+        f.Execute("UPDATE auction_listings SET item_entry=X'00' WHERE listing_id=" + listing.ListingId);
         using var stop = new CancellationTokenSource(); using var stream = new MemoryStream();
         var sent = new List<(ushort Opcode, byte[] Body, string Action)>();
         await using var sender = new GameConnectionSender(f.BuyerOwner, stream, stop, 0,
@@ -167,6 +171,16 @@ internal static partial class AuctionGoldConsignTests
         That(ack >= 0 && wallet > ack && CurrencyWallet.Get(session.Selected!.Inventory, CurrencyKind.Cera) == 0 &&
             session.Selected.Inventory.Gold == 0, "真实命令表17B金市成交先ACK mode1，再NOTI53权威Cera钱包");
         That(sent.All(packet => packet.Opcode != 13 && packet.Opcode != 14), "Cera购买不发伪造金币/背包变化槽");
+        That(alarms.Count == 1 && alarms[0].AuctionNotice is { Mode: 1, Action: AuctionMailAction.Bought } &&
+            alarms[0].AuctionNotice!.Item.ItemId == GoldTicket, "本金购买提醒按mode1显示券名，不解析坏实体快照");
+        sent.Clear();
+        await commands.DispatchAsync(context, new Packet(1, 185, GoldBody(listing)));
+        string text = "金币寄售中不存在该物品。";
+        byte[] encoded = System.Text.Encoding.GetEncoding(936).GetBytes(text);
+        That(sent.Count == 2 && sent[0].Opcode == 185 && sent[0].Body.SequenceEqual<byte>([0, 0x7e, 0]) &&
+            sent[1].Opcode == 502 && sent[1].Body[0] == 0 && BitConverter.ToInt32(sent[1].Body, 1) == encoded.Length &&
+            sent[1].Body.AsSpan(5).SequenceEqual(encoded) && alarms.Count == 1,
+            "重复金市购买先失败ACK再独立信息窗，正文区分市场、不重复发邮件提醒");
     }
 
     static void BalanceGoldMigration()
@@ -203,12 +217,17 @@ internal static partial class AuctionGoldConsignTests
         f.Execute($"UPDATE auction_listings SET posted_at_unix={f.Now - 120},expires_at_unix={f.Now - 60} WHERE listing_id={expiry.ListingId}");
         var plan = f.Service.PlanExpire(f.Seller, f.Now);
         That(plan.Rows.Single().Mail.PrincipalGold == 1_010_000, "到期按实收本金及押金规划延续来源");
+        string expectedText = $"- 上架期限已过 -\n您上架的[{AuctionGoldTickets.All.Single(ticket => ticket.ItemId == GoldTicket).Name}]已过上架期限。";
+        That(plan.Rows.Single().Mail.Text == expectedText, "本金到期邮件使用固定两行正文和券名");
         f.Execute("UPDATE auction_listings SET deposit_gold=0 WHERE listing_id=" + expiry.ListingId);
         That(f.Service.SettleExpired(f.SellerOwner, f.Seller, plan).SettledCount == 0, "旧押金/来源内容变化时到期计划不能退款");
         var fresh = f.Service.PlanExpire(f.Seller, f.Now);
         That(f.Service.SettleExpired(f.SellerOwner, f.Seller, fresh).SettledCount == 1 &&
             f.QueryLong("SELECT total_gold FROM auction_gold_deliveries WHERE source_key='auction:return:" + expiry.ListingId + "'") == 1_000_000,
             "新计划只退该行实收本金，零押金不造钱");
+        var returned = f.Repository.LoadMailbox(f.SellerOwner, f.Seller.Id, f.Now).Entries
+            .Single(mail => mail.Text == expectedText);
+        That(returned.SenderName == "金币寄售" && returned.Gold == 1_000_000, "本金到期正文与系统发件人原样落库");
         var first = RegisterBalance(f);
         BuyBalance(f, first);
         var second = RegisterBalance(f);
@@ -227,6 +246,17 @@ internal static partial class AuctionGoldConsignTests
         That(f.QueryLong("SELECT count(*) FROM auction_gold_deliveries WHERE recipient_id=" + f.Buyer.Id) == 0 &&
             f.QueryLong("SELECT count(*) FROM mailbox_messages WHERE recipient_id=" + f.Buyer.Id) == 0,
             "删角同事务清理当前封及待续发来源，不保留悬挂本金");
+        f.Repository.RebalanceAuctionGoldMails(f.SellerOwner, f.Seller, 100_000, f.Now);
+        var adjusted = f.Repository.LoadMailbox(f.SellerOwner, f.Seller.Id, f.Now).Entries.Single(mail => mail.Id == returned.Id);
+        That(adjusted.Text == expectedText && adjusted.Gold == 100_000, "到期本金上限校正保留固定正文");
+        f.Seller = f.Repository.CommitInventory(f.SellerOwner, f.Seller,
+            new(f.Seller.Inventory, f.Seller.Inventory with { Gold = 0 }, "gm_gold", new(f.Seller)));
+        That(f.Mailbox.PlanClaim(f.SellerOwner, f.Seller, [returned.Id], DateTimeOffset.FromUnixTimeSeconds(f.Now), out var returnedClaim) == MailboxError.None,
+            "到期本金校正后的当前封可领取");
+        f.Seller = f.Mailbox.Claim(f.SellerOwner, f.Seller, returnedClaim!).Character!;
+        uint continuedId = checked((uint)f.QueryLong("SELECT active_mail_id FROM auction_gold_deliveries WHERE source_key='auction:return:" + expiry.ListingId + "'"));
+        That(continuedId != returned.Id && f.Repository.LoadMailbox(f.SellerOwner, f.Seller.Id, f.Now).Entries
+            .Single(mail => mail.Id == continuedId).Text == expectedText, "到期本金续封仍保持固定正文");
         Conserved(f);
     }
 }

@@ -21,6 +21,9 @@ internal sealed record LaunchSettings(string ServerIp, int ChannelPort, int Game
         int[] ports = GmEnabled ? [ChannelPort, GamePort, GmPort, GmWebPort] : [ChannelPort, GamePort];
         if (ports.Any(port => port is < 1 or > 65535) || ports.Distinct().Count() != ports.Length)
             throw new InvalidDataException("已启用的端口须在 1–65535 内，且不能重复。");
+        int[] nonRechargePorts = GmEnabled ? [ChannelPort, GamePort, GmPort] : [ChannelPort, GamePort];
+        if (nonRechargePorts.Contains(23104))
+            throw new InvalidDataException("频道、游戏或 GM 命令端口不能占用默认充值端口 23104。");
         if (string.IsNullOrWhiteSpace(PvfPath) || string.IsNullOrWhiteSpace(DataDirectory))
             throw new InvalidDataException("请选择 PVF 文件和存档目录。");
     }
@@ -73,7 +76,7 @@ internal sealed class ServerProcess(string root, Action<string> log) : IAsyncDis
         if (!IPAddress.IsLoopback(listen))
             listen = IPAddress.Any;
         foreach (var (address, port) in new[] { (listen, settings.ChannelPort), (listen, settings.GamePort) }
-            .Concat(settings.GmEnabled ? new[] { (IPAddress.Loopback, settings.GmPort), (IPAddress.Loopback, settings.GmWebPort) } : []))
+            .Concat(settings.GmEnabled ? new[] { (IPAddress.Loopback, settings.GmPort), (listen, settings.GmWebPort) } : []))
         {
             var check = new TcpListener(address, port);
             try { check.Start(); }
@@ -120,7 +123,7 @@ internal sealed class ServerProcess(string root, Action<string> log) : IAsyncDis
             deadline.Token.ThrowIfCancellationRequested();
             if (process.HasExited)
             {
-                await Task.WhenAll(output, errors);
+                await DrainAsync(output, errors, TimeSpan.FromSeconds(3));
                 throw new IOException($"游戏服务启动失败（退出码 {process.ExitCode}），请查看下方输出及 Logs/server.jsonl。");
             }
             try
@@ -143,6 +146,13 @@ internal sealed class ServerProcess(string root, Action<string> log) : IAsyncDis
     {
         while (await reader.ReadLineAsync() is { } line)
             log(line.Length > 4096 ? line[..4096] + "…" : line);
+    }
+
+    static async Task DrainAsync(Task? output, Task? errors, TimeSpan timeout)
+    {
+        if (output is null || errors is null) return;
+        try { await Task.WhenAll(output, errors).WaitAsync(timeout); }
+        catch (TimeoutException) { }
     }
 
     public async ValueTask DisposeAsync()
@@ -176,19 +186,36 @@ internal sealed class ServerProcess(string root, Action<string> log) : IAsyncDis
         }
         finally
         {
-            // 即使停止标记无法写入，也只回收持有的子进程，避免丢失进程所有权。
-            if (!process.HasExited)
-            {
-                try { process.Kill(); }
-                catch (InvalidOperationException) when (process.HasExited) { }
-            }
-            await process.WaitForExitAsync();
-            if (output is not null && errors is not null)
-                await Task.WhenAll(output, errors);
-            process.Dispose();
+            // 即使停止标记无法写入或结束竞态失败，也必须回收进程句柄并清理临时停止标记。
+            var owned = process;
             process = null;
-            if (wroteStop && File.Exists(marker))
-                File.Delete(marker);
+            if (owned is not null)
+            {
+                try
+                {
+                    if (!owned.HasExited)
+                    {
+                        try { owned.Kill(); }
+                        catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
+                        {
+                            if (!owned.HasExited)
+                                log("结束服务进程返回异常：" + error.Message);
+                        }
+                    }
+                    try { await owned.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)); }
+                    catch (TimeoutException) { log("等待服务进程退出超时，继续释放启动器资源。"); }
+                    await DrainAsync(output, errors, TimeSpan.FromSeconds(3));
+                }
+                finally
+                {
+                    owned.Dispose();
+                    if (wroteStop)
+                    {
+                        try { if (File.Exists(marker)) File.Delete(marker); }
+                        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+                    }
+                }
+            }
         }
     }
 }

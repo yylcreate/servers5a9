@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Diagnostics;
 using System.Reflection;
 using System.Buffers.Binary;
 using DfoServer.Game.Accounts;
@@ -190,8 +191,13 @@ internal static class FiendwarNeutralTcpTests
         That(firstMonsters.Contains(107013145u) && !firstMonsters.Contains(107013152u),
             "区域20并存时首次进入中立怪兽人队长，选图冻结中立serial");
         takeoverFrames.AddRange(Read("after coexistence first clear"));
-        for (int budget = 0; ProbeRun().Snapshot.Identity.InstanceId == sourceRun.Snapshot.Identity.InstanceId && budget < 8; budget++)
+        // 释放退休窗口后异步发送泵仍需调度；持续处理真实握手直到新Run或明确超时，不以快速屏障轮数代替等待。
+        for (var wait = Stopwatch.StartNew(); wait.Elapsed < TimeSpan.FromSeconds(5) &&
+            ProbeRun().Snapshot.Identity.InstanceId == sourceRun.Snapshot.Identity.InstanceId;)
+        {
             takeoverFrames.AddRange(Read("automatic takeover ready"));
+            if (ProbeRun().Snapshot.Identity.InstanceId == sourceRun.Snapshot.Identity.InstanceId) Thread.Sleep(1);
+        }
         var enemyRun = ProbeRun();
         int? resourceCoinLimit = raid.EntryCatalog!.Find(291100354)!.CoinLimit;
         That(resourceCoinLimit is > 0 and <= byte.MaxValue && enemyRun.Entry.CoinLimit == resourceCoinLimit,

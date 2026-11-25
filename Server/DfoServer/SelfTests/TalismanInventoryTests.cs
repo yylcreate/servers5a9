@@ -340,7 +340,64 @@ internal static class TalismanInventoryTests
         var vector = stream.ToArray();
         That(vector.Length == 25 && vector[0] == 6 && BinaryPrimitives.ReadInt32LittleEndian(vector.AsSpan(1)) == RuneId &&
             vector.AsSpan(5).IndexOfAnyExcept((byte)0) < 0, "本人装备尾向量固定六位置，未装孔不压缩错位");
+
+        That(!InventoryDeleteService.Plan(afterEquip.Inventory, new(InventoryListType.Equipment, 34), StoneId, 1).Accepted,
+            "护石孔位仍有已装符文时禁止直接删除已装备护石");
+        That(!InventoryDeleteService.Plan(afterEquip.Inventory, new(InventoryListType.Talisman, 210), RuneId, 1).Accepted,
+            "已装符文槽210-215禁止直接通用删除");
+        var unequippedRuneInv = afterEquip.Inventory with
+        {
+            Items = afterEquip.Inventory.Items.Where(item => item.Position != new InventorySlot(InventoryListType.Talisman, 210)).ToImmutableArray()
+        };
+        That(InventoryDeleteService.Plan(unequippedRuneInv, new(InventoryListType.Equipment, 34), StoneId, 1).Accepted,
+            "卸清符文后的护石允许按普通删除规划清理");
+        VerifyDiscardPickupTalisman();
+
         Console.WriteLine($"PASS {Count - start} talisman inventory checks");
+    }
+
+    static void VerifyDiscardPickupTalisman()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "s5a9-talisman-pickup-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var repo = new DfoServer.Persistence.CharacterRepository(Path.Combine(root, "game.db"));
+            var owners = new DfoServer.Game.Accounts.AccountOwners();
+            using var owner = owners.Acquire("talisman-pickup", () => { });
+            var room = new DfoServer.GameWorld.Towns.Location(1, 0, 100, 100);
+            var created = repo.Create(owner, new("TalisPick", room, room)
+            {
+                DungeonState = DfoServer.Game.Characters.CharacterDungeonState.NewOrdinary
+            });
+            var identity = new DfoServer.Game.Dungeons.DungeonRunIdentity(created.Id, 10, created.DungeonState!.LastAttempt, Guid.NewGuid(), 1);
+            var map = new DfoServer.GameWorld.Dungeons.DungeonMap("fixture", new(0, 0), 1, "map/fixture.map");
+            var groundCore = new ItemCore(StoneId, ItemKind.Talisman, 1);
+            var originItem = new InventoryItem(1, new(InventoryListType.Talisman, 0), groundCore);
+            var ground = new DfoServer.Game.Dungeons.DungeonGroundObject(Guid.NewGuid(), identity,
+                new(created.Id, 1, map, 10, 10, 0), new DfoServer.Game.Dungeons.DungeonGroundContent(groundCore))
+            {
+                ResourceIdentity = "inventory",
+                InventoryOrigin = new(originItem, 1, created.Revision)
+            };
+            var prepared = new DfoServer.Game.Dungeons.DungeonGroundPickupPreparation(identity, ground);
+
+            var badSlot = new InventorySlot(InventoryListType.Talisman, 210);
+            var badPlan = new InventoryPlan(created.Inventory,
+                created.Inventory with { Items = created.Inventory.Items.Add(new(0, badSlot, groundCore)) },
+                "dungeon_pickup");
+            Reject<InvalidDataException>(() => repo.CommitDungeonPickup(owner, created, prepared, badPlan),
+                "丢弃拾取拒绝写进已装符文保留槽210-215");
+
+            var goodSlot = new InventorySlot(InventoryListType.Talisman, 0);
+            var goodPlan = new InventoryPlan(created.Inventory,
+                created.Inventory with { Items = created.Inventory.Items.Add(new(0, goodSlot, groundCore)) },
+                "dungeon_pickup");
+            var committed = repo.CommitDungeonPickup(owner, created, prepared, goodPlan);
+            That(!committed.Duplicate && committed.Character.Inventory.Find(goodSlot)?.Core == groundCore,
+                "丢弃拾取允许写回普通护石背包槽");
+        }
+        finally { TestFiles.DeleteDirectory(root, true); }
     }
 
     // 直接卸下护石的规则矩阵由核心自测与 talisman TCP 组共同调用；TCP 不重复承载完整领域矩阵。
