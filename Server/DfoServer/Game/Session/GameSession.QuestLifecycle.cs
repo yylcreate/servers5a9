@@ -372,7 +372,7 @@ internal sealed partial class GameSession
             // 0155C6F8 发事件 0x28（载荷 6401,0），02011CB0 按通道 0 的低 9 位次数调用 0200EE50；
             // kind 0 时 0200F0BB 写通道 0x10、value 归 0，02280690 发 7 字节 33。无通道形状不是这条路径。
             if (condition is { Channel: 0x10, Value: 0, Reserved: 0 } && QuestDazzlementStorage.Matches(quest) &&
-                capture.Phase == SessionPhase.Town && HasDialogueNpc(quest.Npc))
+                quest.Id != 6402 && capture.Phase == SessionPhase.Town && HasDialogueNpc(quest.Npc))
                 return QuestLifecyclePlan.SetCondition(expected,quest,0);
             // 普通寻物不足时原生0202C532发送value1；两种Boolean都只触发实际库存重算。
             // 会面仍只接受value0，不能借寻物的回退形状推进其它条件。

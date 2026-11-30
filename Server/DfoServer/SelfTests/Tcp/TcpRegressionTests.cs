@@ -433,12 +433,17 @@ internal static class TcpRegressionTests
         ("dungeon-revive", FormalDungeonTcpTests.RunReviveAsync),
         ("dungeon-altars", FormalDungeonTcpTests.RunAltarsAsync),
         ("altar-seeking-entry", FormalDungeonTcpTests.RunAltarSeekingEntryAsync),
-        ("lost-land", FormalDungeonTcpTests.RunLostLandAsync),
+        ("lost-land", async (options, root, resources) =>
+        {
+            LostLandCrystalDropTests.RunResources(resources.ItemResources.Items);
+            await FormalDungeonTcpTests.RunLostLandAsync(options, root, resources);
+        }),
         ("dungeon-enter-count", FormalDungeonTcpTests.RunEnterCountsAsync),
         ("dungeon-incount-retry", FormalDungeonTcpTests.RunIncountRetryAsync),
         ("daybreak-entry", FormalDungeonTcpTests.RunDaybreakAsync),
         ("dungeon-despair", FormalDungeonTcpTests.RunDespairAsync),
         ("dungeon-dazzlement", FormalDungeonTcpTests.RunDazzlementAsync),
+        ("dungeon-card-delay", FormalDungeonTcpTests.RunDelayedCardDeliveryAsync),
         ("hero-tomb-entry", FormalDungeonTcpTests.RunHeroTombAsync),
         ("assault-result-menu", FormalDungeonTcpTests.RunAssaultResultMenuAsync),
         ("assault-hunt-quest", (_, _, resources) =>
@@ -675,6 +680,7 @@ internal static class TcpRegressionTests
         ("cargo", CargoTcpTests.RunAsync),
         ("cargo-purchase", CargoPurchaseTcpTests.RunAsync),
         ("shop", ShopTcpTests.RunAsync),
+        ("common-exchange-vouchers", ShopTcpTests.RunCommonExchangeVouchersAsync),
         ("anton-entry-material", ShopTcpTests.RunAntonEntryMaterialAsync),
         ("cash-shop", CashShopTcpTests.RunAsync),
         ("privilege-service", CashShopTcpTests.PrivilegeAsync),

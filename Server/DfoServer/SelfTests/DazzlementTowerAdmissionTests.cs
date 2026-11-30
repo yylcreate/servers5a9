@@ -119,6 +119,24 @@ internal static class DazzlementTowerAdmissionTests
             "1592 C2S 33B 请求解析符合 ARAD.exe 006F6980");
         That(!DazzlementTowerPackets.TryParseClaimRequest(new byte[5], out _), "1592 非33B畸形载荷拒绝");
 
+        byte[] basicOnlyPayload = new byte[33];
+        basicOnlyPayload[0] = 4;
+        BitConverter.GetBytes(-1).CopyTo(basicOnlyPayload, 1);
+        BitConverter.GetBytes(10307465u).CopyTo(basicOnlyPayload, 5);
+        for (int slot = 1; slot <= 3; slot++)
+            BitConverter.GetBytes(-1).CopyTo(basicOnlyPayload, 1 + slot * 8);
+        That(DazzlementTowerPackets.TryParseClaimRequest(basicOnlyPayload, out var parsedBasicOnly) &&
+            !progress.TryPlanClaim(next, catalog, parsedBasicOnly, out _, out _, out _, out ushort basicOnlyErr) &&
+            basicOnlyErr == 19,
+            "有已解锁可选槽未领时，仅选0号位基础奖励须拒绝(错误19)并保留后续领取资格");
+
+        var legacyBasicClaimed = progress with { BasicRewardClaimed = true };
+        That(legacyBasicClaimed.TryPlanClaim(next, catalog, parsedClaim, out var legacyRecovered, out var legacyGrants, out var legacySlots, out _) &&
+            legacySlots.SequenceEqual([1, 2, 3]) && legacyGrants.Length == 3 &&
+            legacyGrants.All(row => row.ItemId != catalog.BasicRewardItemId) &&
+            legacyRecovered.Week == next.Week && legacyRecovered.ClearedFloors == 0 && !legacyRecovered.HasUnclaimedUnlockedReward,
+            "旧档BasicRewardClaimed已置位但可选槽未领时，选中全部可选槽可幂等跳过0号位完成回收并恢复本周入场");
+
         That(progress.TryPlanClaim(next, catalog, parsedClaim, out var claimedProgress, out var grants, out var claimedSlots, out _) &&
             claimedSlots.SequenceEqual([0, 1, 2, 3]) &&
             grants.Length == 4 && grants[0] == (10307465, 35) &&

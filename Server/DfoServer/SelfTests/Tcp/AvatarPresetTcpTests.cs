@@ -319,6 +319,20 @@ internal static class AvatarPresetTcpTests
                 fixture.Query("SELECT item_uid FROM character_inventory_slots WHERE list_type=1 AND slot_index=105") is [[var unloadedUid]] &&
                 Convert.ToInt64(unloadedUid) == spareUid && Assets() == assetsBeforeUnload,
                 "真正卸装只移动原UID，全部核心与详情不变且穿戴槽真实为空");
+
+            // 验证删除/分解预设引用的时装后，0x063F 同步剔除失效引用且预设可继续正常切换。
+            peer.Send(18, DeleteAvatarBody((short)105, legs.Id));
+            peer.Expect(1, 18);
+            That(peer.Expect(0, 14).Body is [1, ..], "删除预设1引用的背包装扮返回14空槽差量");
+            var prunedRow0 = ParseRecord(peer.Expect(0, Update).Body);
+            var prunedRow1 = ParseRecord(peer.Expect(0, Update).Body);
+            That(prunedRow0 is { Slot: 0, Parts.Length: 0 } && prunedRow1 is { Slot: 1, Parts.Length: 0 },
+                "删除背包装扮后所有引用它的预设槽均自动剔除失效部位并下发 0x063F");
+            peer.Barrier();
+            peer.Send(Select, [1]);
+            var healedApply = ReadSelection(peer);
+            That(Parse(healedApply[^1].Body) is { ActiveSlot: 1 }, "失效引用剔除后选择预设 1 成功切换，不再卡死错误 19");
+            peer.Barrier();
         }
 
         string State() => fixture.Snapshot("SELECT id,revision,avatar_preset_state FROM characters") +
@@ -371,6 +385,32 @@ internal static class AvatarPresetTcpTests
         text.CopyTo(body, 5);
         return body;
     }
+    static byte[] DeleteAvatarBody(short slot, int itemId)
+    {
+        using var entry = new MemoryStream();
+        using var ew = new BinaryWriter(entry);
+        WriteVarintField(ew, 1, 1u);
+        WriteVarintField(ew, 2, checked((uint)slot));
+        WriteVarintField(ew, 3, checked((uint)itemId));
+        WriteVarintField(ew, 4, 1u);
+        var entryBytes = entry.ToArray();
+        using var payload = new MemoryStream();
+        using var pw = new BinaryWriter(payload);
+        WriteVarintField(pw, 1, 18u);
+        WriteVarintField(pw, 2, (uint)InventoryListType.Avatar);
+        pw.Write((byte)26);
+        WriteVarint(pw, checked((uint)entryBytes.Length));
+        pw.Write(entryBytes);
+        WriteVarintField(pw, 4, 0u);
+        var msg = payload.ToArray();
+        var packet = new byte[4 + msg.Length];
+        BinaryPrimitives.WriteUInt32LittleEndian(packet, checked((uint)msg.Length));
+        msg.CopyTo(packet, 4);
+        return packet;
+        static void WriteVarintField(BinaryWriter w, int field, uint value) { w.Write((byte)(field << 3)); WriteVarint(w, value); }
+        static void WriteVarint(BinaryWriter w, uint value) { while (value >= 0x80) { w.Write((byte)(value | 0x80)); value >>= 7; } w.Write((byte)value); }
+    }
+
     static byte[] UseBody(ushort slot) => Build(writer =>
     {
         writer.Write(slot); writer.Write((byte)0); writer.Write(0u); writer.Write(CapacityAction);

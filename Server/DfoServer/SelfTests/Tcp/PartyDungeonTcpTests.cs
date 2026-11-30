@@ -162,9 +162,13 @@ internal static partial class PartyDungeonTcpTests
         bool checkFatigue = count == 2 && !rollback;
         bool checkFrames = count == 2 && !rollback && !rejectRetry;
         var frameClock = checkFrames ? new FrameClock() : null;
-        await using var fixture = new TcpTestFixture(source with { DevelopmentDungeonEntryProbe = DungeonEntryProbeMode.Disabled },
-            Path.Combine(root, "party-dungeon-" + count + (rollback ? "-rollback" : rejectRetry ? "-retry-rejected" : "")),
-            gm: checkFatigue, resources: resources, clock: frameClock);
+        var cardClock = rejectRetry ? new Inventory.DailyBoosterTestClock(DateTimeOffset.UtcNow) : null;
+        await using var fixture = new TcpTestFixture(source with
+        {
+            DevelopmentDungeonEntryProbe = DungeonEntryProbeMode.Disabled,
+            CardSelectionWindow = cardClock is not null ? source.EffectiveCardSelectionWindow : source.CardSelectionWindow
+        }, Path.Combine(root, "party-dungeon-" + count + (rollback ? "-rollback" : rejectRetry ? "-retry-rejected" : "")),
+            gm: checkFatigue, resources: resources, clock: (TimeProvider?)cardClock ?? frameClock);
         await fixture.StartAsync();
         string[] accounts = count == 4 ? ["partyalpha", "partybeta", "partygamma", "partydelta"] : ["partyalpha", "partybeta"];
         if (checkFatigue)
@@ -581,7 +585,8 @@ internal static partial class PartyDungeonTcpTests
                             DungeonSettlementProtocolTests.CardMembers(p.Body)[0].Free == 0)),
                         "迟到打开翻牌页只同步已选席位，不重发初始牌面");
                     peer.Send(71, [0, 3]);
-                    That(All(peer).Values.All(updates => updates.All(p => p is not { Kind: 0, Opcode: 34 or 35 }) &&
+                    That(All(peer).Values.All(updates => updates.All(p => p is not { Kind: 0, Opcode: 34 or 35 } &&
+                            (cardClock is null || p is not { Kind: 0, Opcode: 14 })) &&
                         updates.Any(p => p is { Kind: 1, Opcode: 71, Body: [1, ..] } &&
                             DungeonSettlementProtocolTests.CardMembers(p.Body)[slot].Free == slot)),
                         "每人独立选同一列免费牌，自己和队友只收到席位揭示，不重入结算");
@@ -602,6 +607,14 @@ internal static partial class PartyDungeonTcpTests
                     string assets = fixture.Snapshot("SELECT * FROM character_inventory_items ORDER BY item_uid");
                     alpha.Send(72, [1, 0]);
                     var returned = All(alpha);
+                    foreach (var (peer, rows) in returned)
+                    {
+                        int inventory = Array.FindIndex(rows, p => p is { Kind: 0, Opcode: 14 });
+                        int ack = Array.FindIndex(rows, p => p is { Kind: 1, Opcode: 72, Body: [1, 1, 2] });
+                        That(inventory >= 0 && ack > inventory, "队长提前再挑战时，每个成员先收到本人已提交的翻牌资产");
+                        BoosterTcpTests.Entry(rows[inventory].Body, 0, 0,
+                            Convert.ToInt32(fixture.Query("SELECT gold FROM characters WHERE id=$p0", peer.Id)[0][0]));
+                    }
                     That(returned.Values.All(rows => rows.Any(p => p is { Kind: 1, Opcode: 72, Body: [1, 1, 2] }) &&
                         rows.Any(p => p is { Kind: 0, Opcode: 24 }) && rows.All(p => p.Opcode is not (28 or 29))) &&
                         fixture.Snapshot("SELECT * FROM character_dungeon_state ORDER BY character_id") == entries &&

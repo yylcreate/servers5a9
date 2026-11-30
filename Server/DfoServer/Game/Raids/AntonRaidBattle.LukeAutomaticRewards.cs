@@ -30,6 +30,9 @@ internal sealed partial class AntonRaidBattle
         if (HasPreyAutomaticRewards && PreyMovieRewardsRequestedLocked() &&
             (!AllRewardsConfirmed(current.Phase) || LukeMovieBarrierReadyLocked()))
             return TimeSpan.Zero;
+        if (HasFiendwarMovieBarrierLocked() &&
+            lukePhaseCommits[current.Phase].Members.Any(CanDeliverFiendwarRewardAfterMovieLocked))
+            return FiendwarMovieDeadlineRemainingLocked();
         return grace;
     }
 
@@ -38,10 +41,15 @@ internal sealed partial class AntonRaidBattle
     {
         if (lukeFlow is null && !(Kind == RaidKind.Fiendwar && HasFiendwarMovieBarrierLocked()) && !HasPreyAutomaticRewards ||
             current.ClockFaulted || current.State != AntonRaidBattleState.Reward) return null;
+        return RewardMovieRemainingLocked(120);
+    }
+
+    TimeSpan RewardMovieRemainingLocked(int extraSeconds)
+    {
         if (lukeRewardPhase != current.Phase)
         { lukeRewardPhase = current.Phase; lukeRewardAnchor = lukeClock.GetTimestamp(); }
         int movie = script.Headers.Single(row => row.Tag == "[movie end time]").Values.Max(row => row.Number);
-        return TimeSpan.FromTicks(Math.Max(0, (TimeSpan.FromSeconds(checked(movie + 120)) -
+        return TimeSpan.FromTicks(Math.Max(0, (TimeSpan.FromSeconds(checked(movie + extraSeconds)) -
             lukeClock.GetElapsedTime(lukeRewardAnchor!.Value)).Ticks));
     }
 
@@ -52,7 +60,9 @@ internal sealed partial class AntonRaidBattle
             if (LukeRewardRemainingLocked() != TimeSpan.Zero || !lukePhaseCommits.TryGetValue(current.Phase, out var committed)) return [];
             if (HasPreyMovieBarrierLocked() && !PreyMovieRewardsRequestedLocked() &&
                 LukeRewardGraceRemainingLocked() != TimeSpan.Zero) return [];
-            return committed.Members.Where(row => row.Eligible)
+            bool preserveFiendwarSelection = Kind == RaidKind.Fiendwar && LukeRewardGraceRemainingLocked() != TimeSpan.Zero;
+            return committed.Members.Where(row => row.Eligible &&
+                (!preserveFiendwarSelection || CanDeliverFiendwarRewardAfterMovieLocked(row)))
                 .Select(row => (originalLukeMembers[row.Character].Owner.Account, row)).ToArray();
         }
     }

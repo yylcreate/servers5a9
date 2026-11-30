@@ -4,7 +4,7 @@ function Get-DevelopmentGroupCatalog([string]$Repository) {
     $path = Join-Path $Repository 'Server/DfoServer/SelfTests/Tcp/TcpRegressionTests.cs'
     $text = [IO.File]::ReadAllText($path)
     # 整个已审核入口文件钉住指纹，含条件编译/多声明/注释变化均拒绝，不猜C#语义。
-    if ((Get-ResultDigest $text.Replace("`r`n","`n")) -cne '5678abe8dd10825e9185537faf11f609a48e2add412504a4425e79f0f8605f57') { throw '注册入口文件已变化，须重新审核；请使用原CLI完整入口。' }
+    if ((Get-ResultDigest $text.Replace("`r`n","`n")) -cne 'a2000a04ac4155fd0502e238eab42bf759ebaa1655c360281bd9cc6df149f643') { throw '注册入口文件已变化，须重新审核；请使用原CLI完整入口。' }
     $groups = [regex]::Match($text, '(?s)\bGroups\s*=\s*\[(.*?)\n\s*\];')
     $targeted = [regex]::Match($text, '(?s)\bTargetedOnly\s*=\s*new\(StringComparer.Ordinal\)\s*\{(.*?)\};')
     if (-not $groups.Success -or -not $targeted.Success) { throw '当前注册表声明形状未知。' }

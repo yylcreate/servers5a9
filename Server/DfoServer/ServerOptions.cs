@@ -58,6 +58,9 @@ internal sealed record ServerOptions
     // 显式稳定季标识；未配置时不装配等级奖励模块。
     public string? BattlePassSeasonKey { get; init; }
     public DateTimeOffset? BattlePassSeasonStart { get; init; }
+    // 普通翻牌：原生首秒不显示数字，再显示3、2、1。测试夹具可关闭延迟投影。
+    public TimeSpan? CardSelectionWindow { get; init; }
+    public TimeSpan EffectiveCardSelectionWindow => CardSelectionWindow ?? TimeSpan.FromSeconds(4);
     public string ProtocolVersion => "matched-client";
 
     public static ServerOptions Load(IReadOnlyDictionary<string, string>? arguments = null)

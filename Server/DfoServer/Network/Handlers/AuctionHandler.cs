@@ -765,13 +765,13 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
         catch (InvalidDataException error)
         {
             log.Write("auction_buy_rejected", new { Mode = 1, Reason = error.Message, Length = packet.Body.Length });
-            await context.Reply(CmdPacketType.AUCTION_BIDDING, AuctionPackets.BuyFailure(AuctionBuyErrors.Generic, 1), "auction_buy_rejected");
+            await context.Reply(CmdPacketType.AUCTION_BIDDING, AuctionPackets.BuyFailure(AuctionBuyErrors.Silent, 1), "auction_buy_rejected");
             return CommandResult.Handled;
         }
         var character = context.Session.Selected;
         if (character is null || !context.Session.Ready || context.Session.Phase != SessionPhase.Town || context.BlocksTownActions)
         {
-            await context.Reply(CmdPacketType.AUCTION_BIDDING, AuctionPackets.BuyFailure(AuctionBuyErrors.Generic, 1), "auction_buy_rejected");
+            await context.Reply(CmdPacketType.AUCTION_BIDDING, AuctionPackets.BuyFailure(AuctionBuyErrors.Silent, 1), "auction_buy_rejected");
             return CommandResult.Handled;
         }
         var listing = auctions.FindListing(request.ListingId);
@@ -781,7 +781,7 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
             log.Write("auction_buy_rejected", new { Mode = 1, request.ListingId, request.Amount, request.ExtraRaw,
                 Reason = decision.Error.ToString(), decision.Detail });
             await context.Reply(CmdPacketType.AUCTION_BIDDING,
-                AuctionPackets.BuyFailure(AuctionBuyErrors.ToClientCode(decision.Error), 1), "auction_buy_rejected");
+                AuctionPackets.BuyFailure(AuctionWireFailure(AuctionBuyErrors.ToClientCode(decision.Error)), 1), "auction_buy_rejected");
             await NotifyBuyRejection(context, character, decision.Error, 1);
             return CommandResult.Handled;
         }
@@ -790,7 +790,7 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
         {
             log.Write("auction_buy_rejected", new { Mode = 1, request.ListingId, Reason = commit.Buy.Error.ToString(), commit.Buy.Detail });
             await context.Reply(CmdPacketType.AUCTION_BIDDING,
-                AuctionPackets.BuyFailure(AuctionBuyErrors.ToClientCode(commit.Buy.Error), 1), "auction_buy_rejected");
+                AuctionPackets.BuyFailure(AuctionWireFailure(AuctionBuyErrors.ToClientCode(commit.Buy.Error)), 1), "auction_buy_rejected");
             await NotifyBuyRejection(context, character, commit.Buy.Error, 1);
             return CommandResult.Handled;
         }
@@ -822,12 +822,12 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
             log.Write("auction_buy_rejected", new
             {
                 Reason = error.Message,
-                ClientCode = AuctionBuyErrors.Generic,
+                ClientCode = AuctionBuyErrors.Silent,
                 Length = body.Length,
                 Body = Convert.ToHexString(body)
             });
             await context.Reply(CmdPacketType.AUCTION_BIDDING,
-                AuctionPackets.BuyFailure(AuctionBuyErrors.Generic), "auction_buy_rejected");
+                AuctionPackets.BuyFailure(AuctionBuyErrors.Silent), "auction_buy_rejected");
             return CommandResult.Handled;
         }
         var character = context.Session.Selected;
@@ -844,7 +844,7 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
                 Blocked = context.BlocksTownActions
             });
             await context.Reply(CmdPacketType.AUCTION_BIDDING,
-                AuctionPackets.BuyFailure(AuctionBuyErrors.Generic), "auction_buy_rejected");
+                AuctionPackets.BuyFailure(AuctionBuyErrors.Silent), "auction_buy_rejected");
             return CommandResult.Handled;
         }
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -853,7 +853,7 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
         var decision = auctions.PlanBuy(character, listing, request, now);
         if (decision.Options is null)
         {
-            byte code = AuctionBuyErrors.ToClientCode(decision.Error);
+            byte code = AuctionWireFailure(AuctionBuyErrors.ToClientCode(decision.Error));
             log.Write("auction_buy_rejected", new
             {
                 Reason = decision.Error.ToString(),
@@ -891,7 +891,7 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
         var commit = context.Session.BuyListing(auctions, character, plan);
         if (commit.Buy.Character is null)
         {
-            byte code = AuctionBuyErrors.ToClientCode(commit.Buy.Error);
+            byte code = AuctionWireFailure(AuctionBuyErrors.ToClientCode(commit.Buy.Error));
             log.Write("auction_buy_rejected", new
             {
                 Reason = commit.Buy.Error.ToString(),
@@ -991,7 +991,7 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
                 Blocked = context.BlocksTownActions
             });
             await context.Reply(CmdPacketType.AUCTION_BUY_ITEM_APIECE,
-                AuctionPackets.BuyApieceFailure(AuctionBuyErrors.Generic), "auction_buy_apiece_rejected");
+                AuctionPackets.BuyApieceFailure(AuctionBuyErrors.Silent), "auction_buy_apiece_rejected");
             return CommandResult.Handled;
         }
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -999,7 +999,7 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
         var decision = auctions.PlanBuyApiece(character, listing, request, now);
         if (decision.Options is null)
         {
-            byte code = AuctionBuyErrors.ToClientCode(decision.Error);
+            byte code = AuctionWireFailure(AuctionBuyErrors.ToClientCode(decision.Error));
             log.Write("auction_buy_apiece_rejected", new
             {
                 Reason = decision.Error.ToString(),
@@ -1027,7 +1027,7 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
         var commit = context.Session.BuyListing(auctions, character, plan);
         if (commit.Buy.Character is null)
         {
-            byte code = AuctionBuyErrors.ToClientCode(commit.Buy.Error);
+            byte code = AuctionWireFailure(AuctionBuyErrors.ToClientCode(commit.Buy.Error));
             log.Write("auction_buy_apiece_rejected", new
             {
                 Reason = commit.Buy.Error.ToString(),
@@ -1081,12 +1081,38 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
             AuctionBuyError.NotFound or AuctionBuyError.NotActive or AuctionBuyError.Expired or AuctionBuyError.RaceLost =>
                 mode == 1 ? "金币寄售中不存在该物品。" : "拍卖行中不存在该物品。",
             AuctionBuyError.SelfBuy => "无法购买自己上架的物品。",
+            AuctionBuyError.InsufficientGold => "金币不足，无法购买。",
+            AuctionBuyError.Unavailable or AuctionBuyError.TemplateMismatch => "商品信息无法使用，请刷新后重试。",
+            AuctionBuyError.StalePlan => "商品状态已变化，请刷新后重试。",
             _ => null
         };
-        // ACK完成原窗口失败收尾；独立信息窗保持两个市场的准确文案，不将dstr编号当成wire错误码。
-        return text is null ? Task.CompletedTask : context.NotifyNotice(ServerNoticeDisplay.Information, text,
-            "auction_buy_prompt", () => context.Session.Ready && ReferenceEquals(context.Session.Selected, character));
+        return NotifyAuctionRejection(context, character, text);
     }
+
+    // 保留客户端可识别的失败ACK，用信息窗口提供实际的业务原因。
+    static byte AuctionWireFailure(byte code) =>
+        code == AuctionRegisterErrors.Generic ? AuctionRegisterErrors.Silent : code;
+
+    static string? RegisterRejection(AuctionRegisterError error) => error switch
+    {
+        AuctionRegisterError.ItemNotTradable => "该道具无法上架，请检查绑定、锁定和交易限制。",
+        AuctionRegisterError.PriceOutOfRange => "上架价格超出允许范围。",
+        AuctionRegisterError.ListingLimit => "在售商品数量已达上限。",
+        AuctionRegisterError.InsufficientGold => "金币不足，无法支付上架保证金。",
+        AuctionRegisterError.StalePlan => "背包中的道具状态已变化，请刷新后重试。",
+        _ => null
+    };
+
+    static string? CancelRejection(AuctionCancelError error) => error switch
+    {
+        AuctionCancelError.InventoryRejected => "背包空间不足，无法取回道具。",
+        AuctionCancelError.Unavailable or AuctionCancelError.StalePlan => "商品状态已变化，请刷新后重试。",
+        _ => null
+    };
+
+    static Task NotifyAuctionRejection(GameConnectionContext context, Character character, string? text) =>
+        text is null ? Task.CompletedTask : context.NotifyNotice(ServerNoticeDisplay.Information, text,
+            "auction_rejection_prompt", () => context.Session.Ready && ReferenceEquals(context.Session.Selected, character));
 
     void NotifyDeliveredMail(GameConnectionContext context, AuctionListingBuyResult result, AuctionBuyPlan plan)
     {
@@ -1184,7 +1210,7 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
                 Body = Convert.ToHexString(body)
             });
             await context.Reply(CmdPacketType.AUCTION_REGIST_ITEM,
-                AuctionPackets.RegisterFailure(AuctionRegisterErrors.Generic), "auction_register_rejected");
+                AuctionPackets.RegisterFailure(AuctionRegisterErrors.Silent), "auction_register_rejected");
             return CommandResult.Handled;
         }
         var duration = AuctionDurationResolution.Resolve(request.DurationHours);
@@ -1203,14 +1229,14 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
                 Blocked = context.BlocksTownActions
             });
             await context.Reply(CmdPacketType.AUCTION_REGIST_ITEM,
-                AuctionPackets.RegisterFailure(AuctionRegisterErrors.Generic), "auction_register_rejected");
+                AuctionPackets.RegisterFailure(AuctionRegisterErrors.Silent), "auction_register_rejected");
             return CommandResult.Handled;
         }
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var decision = auctions.PlanRegister(character, request, now);
         if (decision.Options is null)
         {
-            byte code = AuctionRegisterErrors.ToClientCode(decision.Error);
+            byte code = AuctionWireFailure(AuctionRegisterErrors.ToClientCode(decision.Error));
             log.Write("auction_register_rejected", new
             {
                 Reason = decision.Error.ToString(),
@@ -1234,6 +1260,7 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
                 AuctionGoldLimit = character.Inventory.AuctionGoldLimit
             });
             await context.Reply(CmdPacketType.AUCTION_REGIST_ITEM, AuctionPackets.RegisterFailure(code), "auction_register_rejected");
+            await NotifyAuctionRejection(context, character, RegisterRejection(decision.Error));
             return CommandResult.Handled;
         }
         var plan = decision.Options;
@@ -1242,9 +1269,10 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
         var commit = context.Session.RegisterListing(auctions, character, plan);
         if (commit.Listing.Character is null)
         {
-            byte code = AuctionRegisterErrors.ToClientCode(commit.Listing.Error);
+            byte code = AuctionWireFailure(AuctionRegisterErrors.ToClientCode(commit.Listing.Error));
             log.Write("auction_register_rejected", new { Reason = commit.Listing.Error.ToString(), ClientCode = code, Stale = true });
             await context.Reply(CmdPacketType.AUCTION_REGIST_ITEM, AuctionPackets.RegisterFailure(code), "auction_register_rejected");
+            await NotifyAuctionRejection(context, character, RegisterRejection(commit.Listing.Error));
             return CommandResult.Handled;
         }
         log.Write("auction_register", new
@@ -1314,7 +1342,7 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
                 Body = Convert.ToHexString(body)
             });
             await context.Reply(CmdPacketType.AUCTION_REGIST_CANCEL,
-                AuctionPackets.CancelFailure(AuctionCancelErrors.Generic), "auction_cancel_rejected");
+                AuctionPackets.CancelFailure(AuctionCancelErrors.Silent), "auction_cancel_rejected");
             return CommandResult.Handled;
         }
         var character = context.Session.Selected;
@@ -1331,7 +1359,7 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
                 Blocked = context.BlocksTownActions
             });
             await context.Reply(CmdPacketType.AUCTION_REGIST_CANCEL,
-                AuctionPackets.CancelFailure(AuctionCancelErrors.Generic), "auction_cancel_rejected");
+                AuctionPackets.CancelFailure(AuctionCancelErrors.Silent), "auction_cancel_rejected");
             return CommandResult.Handled;
         }
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -1340,7 +1368,7 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
         var decision = auctions.PlanCancel(character, listing, request, now);
         if (decision.Options is null)
         {
-            byte code = AuctionCancelErrors.ToClientCode(decision.Error);
+            byte code = AuctionWireFailure(AuctionCancelErrors.ToClientCode(decision.Error));
             log.Write("auction_cancel_rejected", new
             {
                 Reason = decision.Error.ToString(),
@@ -1359,6 +1387,7 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
                 CharacterId = character.Id
             });
             await context.Reply(CmdPacketType.AUCTION_REGIST_CANCEL, AuctionPackets.CancelFailure(code), "auction_cancel_rejected");
+            await NotifyAuctionRejection(context, character, CancelRejection(decision.Error));
             return CommandResult.Handled;
         }
         var plan = decision.Options;
@@ -1367,9 +1396,10 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
         var commit = context.Session.CancelListing(auctions, character, plan);
         if (commit.Listing.Character is null)
         {
-            byte code = AuctionCancelErrors.ToClientCode(commit.Listing.Error);
+            byte code = AuctionWireFailure(AuctionCancelErrors.ToClientCode(commit.Listing.Error));
             log.Write("auction_cancel_rejected", new { Reason = commit.Listing.Error.ToString(), ClientCode = code, Stale = true });
             await context.Reply(CmdPacketType.AUCTION_REGIST_CANCEL, AuctionPackets.CancelFailure(code), "auction_cancel_rejected");
+            await NotifyAuctionRejection(context, character, CancelRejection(commit.Listing.Error));
             return CommandResult.Handled;
         }
         log.Write("auction_cancel", new

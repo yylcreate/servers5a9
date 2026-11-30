@@ -29,6 +29,8 @@ internal sealed record DungeonPlannedMonster(
     public bool IsBoss => !IsDummyMapBoss && CanReportDeath && (Source?.RankKind == "[boss]" || AiCharacter?.RankKind == "[boss]" || AltarActor?.Rank == 3);
     // 本版dummy按Boss生成；经验与掉落仍沿旧端的精英品级，不把显示修复变成奖励调整。
     public byte RewardType => IsDummyMapBoss ? (byte)1 : AiCharacter is null ? SpawnType : checked((byte)(SpawnType - 5));
+    // 随机提升会改变生成品级，但原MAP行仍是普通怪；固定精英、Named和假Boss不属于这组。
+    public bool IsRandomChampion => SpawnType == 1 && Source is { RankKind: "[normal]", IsNamed: false };
     public bool IsScriptedBoss => Source?.RankKind == "[boss]" && Source.Modifiers.SequenceEqual(new[] { "[dummy]" });
     // 实验性：深渊派对波次怪（真实敌对怪：阻挡清房/开门，给经验与掉落）。非空即由 WithHellWaves 产生，START_MAP 里按"隐藏模板行"发，不进普通怪行。
     public DungeonHellWaveMonster? HellWave { get; init; }

@@ -25,7 +25,7 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
     MarriageProjection? marriage = null, ServerEventService? events = null, MileageShopCatalog? mileageShop = null,
     Func<CashShopPromotionCatalog>? promotionCatalog = null, CashShopPromotionPageService? promotionPages = null, ItemCatalog? items = null,
     DfoServer.Game.Inventory.Services.InventoryKnightShieldService? knightShields = null, bool epicRoadAvailable = false,
-    CashShopCatalog? cashShop = null)
+    CashShopCatalog? cashShop = null, IReadOnlySet<int>? commonBalanceMaterials = null)
 {
     const ushort JonathanVisibleEvent = 2395;
     internal const ushort BattlePassEventId = 2520;
@@ -51,25 +51,34 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
     }
     internal async Task AccountMaterialsAsync(GameConnectionContext context, Character character,
         DfoServer.Game.Currency.AccountWallet? before = null, Func<bool>? canSend = null,
-        DfoServer.Game.Inventory.Models.InventorySnapshot? beforeInventory = null)
+        DfoServer.Game.Inventory.Models.InventorySnapshot? beforeInventory = null, bool includeCommonInventory = true)
     {
-        foreach (var body in AccountMaterialPackets.Balances(character.Inventory.AccountWallet, before))
+        long epoch = context.Session.SelectionEpoch;
+        int[] calendarIds = CurrentCalendarMaterialIds(context);
+        bool CalendarCurrent() => canSend?.Invoke() != false && context.Session.SelectionEpoch == epoch &&
+            context.Session.Selected?.Id == character.Id && CurrentCalendarMaterialIds(context) == calendarIds;
+        var inventory = character.Inventory;
+        foreach (var body in AccountMaterialPackets.Balances(inventory.AccountWallet, before))
             await context.Notify(NotiPacketType.ACCOUNT_MATERIAL_STORAGE_INFO, body,
                 before is null ? "account_material_initialize" : "account_material_committed", canSend);
-        if (context.ActivityCalendarItems is { } calendar && calendar.Epoch == context.Session.SelectionEpoch && calendar.ItemIds.Length != 0)
+        const byte raidList = ActivityCalendarItemPackets.RaidList;
+        if (calendarIds.Length != 0)
         {
-            bool CalendarCurrent() => canSend?.Invoke() != false && context.Session.SelectionEpoch == calendar.Epoch &&
-                context.Session.Selected?.Id == character.Id && context.ActivityCalendarItems?.ItemIds == calendar.ItemIds;
-            long nowUnix = timer.GetUtcNow().ToUnixTimeSeconds();
-            foreach (var (list, ids) in CalendarLists(calendar.ItemIds))
-            {
-                if (before is null)
-                    await context.Notify(NotiPacketType.ITEM_LIST, ActivityCalendarItemPackets.Full(list, character.Inventory.AccountWallet, ids, character.Inventory, nowUnix),
-                        "activity_calendar_items_resync", CalendarCurrent);
-                else foreach (var (body, obtained) in ActivityCalendarItemPackets.Changes(list, before, character.Inventory.AccountWallet, ids, beforeInventory, character.Inventory))
-                    await context.Notify(obtained ? NotiPacketType.UPDATE_ITEM_LIST : NotiPacketType.UPDATE_ITEM_LIST_NOT_NOTICE,
-                        body, obtained ? "activity_calendar_item_obtained" : "activity_calendar_item_committed", CalendarCurrent);
-            }
+            int[] ids = CalendarMaterialIds(calendarIds, common: false);
+            if (before is null)
+                await context.Notify(NotiPacketType.ITEM_LIST,
+                    ActivityCalendarItemPackets.Full(raidList, inventory.AccountWallet, ids), "activity_calendar_items_resync", CalendarCurrent);
+            else foreach (var (body, obtained) in ActivityCalendarItemPackets.Changes(raidList, before, inventory.AccountWallet, ids))
+                await context.Notify(obtained ? NotiPacketType.UPDATE_ITEM_LIST : NotiPacketType.UPDATE_ITEM_LIST_NOT_NOTICE,
+                    body, obtained ? "activity_calendar_item_obtained" : "activity_calendar_item_committed", CalendarCurrent);
+        }
+        if (includeCommonInventory)
+        {
+            if (before is not null)
+                await PublishCommonMaterialChangesAsync(context, before, beforeInventory, inventory, calendarIds, CalendarCurrent);
+            else if (calendarIds.Length != 0 || commonBalanceMaterials is { Count: > 0 })
+                await context.Notify(NotiPacketType.ITEM_LIST, SpecialFull(context, inventory,
+                    DfoServer.Game.Inventory.Models.InventoryListType.AccountCommon), "activity_calendar_items_resync", CalendarCurrent);
         }
         if (items is null) return;
         var now = timer.GetUtcNow();
@@ -346,7 +355,8 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
         await context.Notify(NotiPacketType.ITEM_LIST, InventoryPackets.SpecialFull(c.Inventory, DfoServer.Game.Inventory.Models.InventoryListType.Pet), "pet_inventory_initialize");
         await context.Notify(NotiPacketType.ITEM_LIST, InventoryPackets.SpecialFull(c.Inventory, DfoServer.Game.Inventory.Models.InventoryListType.GuildMedal), "medal_inventory_initialize");
         await context.Notify(NotiPacketType.ITEM_LIST, InventoryPackets.SpecialFull(c.Inventory, DfoServer.Game.Inventory.Models.InventoryListType.Talisman), "talisman_inventory_initialize");
-        await context.Notify(NotiPacketType.ITEM_LIST, InventoryPackets.SpecialFull(c.Inventory, DfoServer.Game.Inventory.Models.InventoryListType.AccountCommon), "account_common_inventory_initialize");
+        await context.Notify(NotiPacketType.ITEM_LIST, SpecialFull(context, c.Inventory,
+            DfoServer.Game.Inventory.Models.InventoryListType.AccountCommon), "account_common_inventory_initialize");
         if (Math.Max(c.TeleportCooldowns.PartyAuraUntil, Math.Max(c.TeleportCooldowns.AuraUntil, c.TeleportCooldowns.UpgradeAuraUntil)) >
             timer.GetUtcNow().ToUnixTimeMilliseconds())
             await context.Notify(NotiPacketType.AURA_TYPE_COOLTIME, TeleportPackets.Cooldown(c, timer.GetUtcNow().ToUnixTimeMilliseconds()),
@@ -355,7 +365,7 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
         await context.Notify(NotiPacketType.UPGRADE_CARRY_GOLD, CurrencyPackets.GoldLimit(c.Inventory), "gold_limit_initialize");
         await context.Notify(NotiPacketType.CERA, CurrencyPackets.Cera(c.Inventory.AccountWallet), "account_cera_initialize");
         await DungeonCardMembershipProjection.RefreshAsync(context, frozenAt: appearanceTime);
-        await AccountMaterialsAsync(context, c);
+        await AccountMaterialsAsync(context, c, includeCommonInventory: false);
         await context.Notify(NotiPacketType.MILEAGE_DATA, MileagePackets.State(c.Inventory.AccountWallet), "account_mileage_initialize");
         await context.Notify(NotiPacketType.EPIC_BOOK_INFO, EpicBookPackets.Info(c.Inventory.EpicPieces, pieces), "epic_book_initialize");
         await context.Notify(NotiPacketType.WISH_ITEM_INFO, EpicWishPackets.Info(c.EpicWishes), "epic_wish_initialize");

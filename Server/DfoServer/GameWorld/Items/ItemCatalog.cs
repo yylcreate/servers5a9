@@ -124,6 +124,19 @@ internal sealed partial class ItemCatalog
     }
 
     public ItemTemplate Get(int id) => Get(id, null);
+
+    // 商店投影目录仅需要兑换价，不为读取材料构建每个商品的完整模板。
+    internal ImmutableArray<ItemMaterialCost> ReadShopMaterials(int id)
+    {
+        if (TryGetLoaded(id, out var template)) return template.ShopPrice.Materials;
+        bool isEquipment = equipment.TryGetValue(id, out string? path);
+        if (!isEquipment && !stackable.TryGetValue(id, out path)) return [];
+        string fullPath = (isEquipment ? "equipment/" : "stackable/") + path;
+        return pvf.Contains(fullPath) ? ItemShopPrice.ReadMaterials(ReadItemScript(fullPath, isEquipment)) : [];
+    }
+
+    PvfDocument ReadItemScript(string fullPath, bool equipmentItem) =>
+        equipmentItem ? EquipmentFile.ReadScript(pvf.ReadText, fullPath) : new PvfDocument(pvf.ReadText(fullPath));
     // 事务中的任务条件只查询已经在规划阶段装载的不可变事实，不触发PVF读取。
     public bool TryGetLoaded(int id, [NotNullWhen(true)] out ItemTemplate? template) => templates.TryGetValue(id, out template);
 
@@ -607,8 +620,7 @@ internal sealed partial class ItemCatalog
         bool isEquipment = equipment.TryGetValue(id, out string? path);
         if (!isEquipment && !stackable.TryGetValue(id, out path))
             throw new InvalidDataException("PVF 物品不存在: " + id);
-        var text = parsed ?? (isEquipment ? EquipmentFile.ReadScript(pvf.ReadText, "equipment/" + path) :
-            new PvfDocument(pvf.ReadText("stackable/" + path)));
+        var text = parsed ?? ReadItemScript((isEquipment ? "equipment/" : "stackable/") + path, isEquipment);
         string stackableType = isEquipment ? "" : ReadStackableType(pvf.ReadText("stackable/" + path));
         byte slot = 0;
         ItemKind kind;

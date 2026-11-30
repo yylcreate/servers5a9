@@ -79,7 +79,7 @@ internal sealed partial class AntonRaidBattle
         lease.SetRetry(null);
         if (LukeRewardRemainingLocked() is { } lukeReward)
         {
-            lease.Schedule(FiendwarMovieRemainingLocked() is { } movie && movie < lukeReward ? movie :
+            lease.Schedule(FiendwarMovieRemainingLocked() is { } movie && movie > TimeSpan.Zero && movie < lukeReward ? movie :
                 lukeReward > TimeSpan.Zero ? lukeReward : TimeSpan.FromSeconds(1));
             return;
         }

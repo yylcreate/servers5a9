@@ -235,5 +235,44 @@ else:
         result, data, output = native(code)
         check(result == 0 and data['exitCode'] == 0, '私有 job 拒绝显式 breakaway')
 
+        nested_log, nested_receipt = root / 'nested.log', root / 'nested.json'
+        nested = [sys.executable, str(helper), '--working-directory', str(root),
+                  '--log', str(nested_log), '--receipt', str(nested_receipt),
+                  '--timeout-seconds', '5', '--', sys.executable, '-c', 'print("nested job")']
+        result, data, output = native('import subprocess; subprocess.run(' + repr(nested) + ', check=True)')
+        check(result == 0 and b'nested job' in nested_log.read_bytes(), '私有 job 内再次创建私有 job')
+        nested_data = json.loads(nested_receipt.read_text(encoding='utf-8'))
+        check(nested_data['state'] == 'completed' and nested_data['descendantsTerminated'] is True,
+              '内外两层 job 都在后代结束后确认终态')
+
+        import _winapi
+        import time
+        marker = root / 'kill-owned-pid'
+        hard_log, hard_receipt = root / 'hard.log', root / 'hard.json'
+        payload = ('import os,time; from pathlib import Path; '
+                   f'p=Path({str(marker)!r}); q=p.with_suffix(".tmp"); '
+                   'q.write_text(str(os.getpid())); q.replace(p); time.sleep(15)')
+        killed = subprocess.Popen([sys.executable, str(helper), '--working-directory', str(root),
+                                   '--log', str(hard_log), '--receipt', str(hard_receipt),
+                                   '--timeout-seconds', '10', '--', sys.executable, '-c', payload])
+        try:
+            until = time.monotonic() + 4
+            while not marker.exists() and killed.poll() is None and time.monotonic() < until:
+                time.sleep(.02)
+            check(marker.exists() and killed.poll() is None, '已在本次私有 job 中创建新进程')
+            process_handle = _winapi.OpenProcess(0x00100000, False, int(marker.read_text()))
+            try:
+                check(_winapi.WaitForSingleObject(process_handle, 0) == 258, '强制结束前新进程仍存活')
+                killed.kill()
+                killed.wait(timeout=5)
+                check(_winapi.WaitForSingleObject(process_handle, 5000) == 0, '强制结束监督器后系统回收私有 job')
+                check(not hard_receipt.exists(), '监督器被强制结束时不得留下成功收据')
+            finally:
+                _winapi.CloseHandle(process_handle)
+        finally:
+            if killed.poll() is None:
+                killed.kill()
+                killed.wait(timeout=5)
+
     print(f'PASS: {checks} combined contract/native assertions on Windows')
-    print('NOT COVERED: supervisor hard-kill at every creation phase; incompatible host/nested Job configurations; production Run remains Linux-only')
+    print('NOT COVERED: supervisor hard-kill during creation; restrictive external host Job configurations')

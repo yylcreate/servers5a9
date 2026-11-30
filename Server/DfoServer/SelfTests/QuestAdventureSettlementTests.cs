@@ -121,17 +121,24 @@ internal static class QuestAdventureSettlementTests
         }
         DungeonRoomCatalogTests.RunMonsterFollowers();
         QuestProtectedMapTests.Run(towns,pvf,characters,items,quests,skills,growth);
-        foreach (uint request in new uint[] {7909,0}) HerbaQuest(request);
+        foreach (uint request in new uint[] {7909,0})
+        {
+            HerbaQuest(request, false);
+            HerbaQuest(request, true);
+        }
         Console.WriteLine($"PASS {Count-checks} 冒险任务难度、普通敌对APC结算及交付回归（非实机）");
 
-        void HerbaQuest(uint request)
+        void HerbaQuest(uint request, bool followedStory)
         {
             var quest = quests.Get(7909);
             That(quest is { Condition: "[clear map]", IntData: [655628], DungeonIndex: 92 },
                 "悬崖上的花绑定真实7909、雾都赫伊斯及末层655628");
             var entrance = MiddleQuestEntryTests.Entrance(towns,quest,92);
+            int[] completed = followedStory
+                ? entrance.Completed.Concat([3582, 3583, 3584, 3585, 3586, 3587, 7906, 7907]).Distinct().ToArray()
+                : entrance.Completed;
             using var f = new QuestSceneTests.Fixture(towns,characters,skills,growth,quests,false,93,
-                entrance.Completed,position:entrance.Position);
+                completed,position:entrance.Position);
             That(f.Session.ChangeQuest(7909,QuestLifecycleAction.Accept,quests,items.Items,items.GoldLimits,items.EpicPieces)?.Commit is not null,
                 "悬崖上的花沿真实前置7908接取，不预置完成");
             var opening = f.Session.EnterFormalDungeon(92,request,0,dungeons,rooms);

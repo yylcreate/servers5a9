@@ -122,6 +122,9 @@ internal static partial class FiendwarRecoveryTests
                 {
                     That(!battle.CompleteFiendwarMovie(actor, view) && battle.FiendwarMovieCardsReady(view) &&
                         battle.CanClaimRaidReward(actor, 0), "重复确认不再推进，有资格成员才能沿原660领取");
+                    clock.AdvanceMillisecondsWithoutCallbacks(20_000);
+                    That(battle.DueLukeRewards().Length == 0 && battle.CanClaimRaidReward(actor, 0),
+                        "资源演出期限届满仍保留未选牌成员的手动资格");
                     foreach (var offer in eligibility.Offers)
                     {
                         var claimed = session.ClaimRaidReward(offer.Kind, 3, repository, items.Items, items.GoldLimits, items.EpicPieces, clock.GetUtcNow(), out var acceptedReason);
@@ -161,8 +164,13 @@ internal static partial class FiendwarRecoveryTests
             }, items.Items, items.GoldLimits, items.EpicPieces, clock);
             automatic.SettleAsync(battle).GetAwaiter().GetResult();
             That(battle.View.State == AntonRaidBattleState.Reward, "截止前无资格或离线成员仍保持有界电影等待");
-            clock.Advance(141);
-            That(battle.FiendwarRewardExpired, "漩涡采用资源20秒演出加原120秒选牌期限");
+            clock.Advance(19);
+            That(!battle.FiendwarRewardExpired && battle.DueLukeRewards().Length == 0, "演出期限前不自动领取");
+            clock.Advance(1);
+            if (eligibility.Eligible)
+                That(battle.FiendwarRewardExpired && battle.DueLukeRewards().Length == 1, "离线资格在PVF演出期限到达时可恢复");
+            else
+                That(battle.DueLukeRewards().Length == 0, "无资格者的演出到期不新建发奖资格");
             if (mode is "offline" or "nonzero-offline")
             {
                 using var recoveryOwner = owners.Acquire("fw-movie", () => { });

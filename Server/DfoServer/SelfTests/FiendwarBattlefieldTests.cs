@@ -78,15 +78,26 @@ internal static partial class FiendwarBattlefieldTests
         }
         That(battery.Symbols["[battery state]"] == 1 && battery.Timers.ContainsKey(new("activate_battery", 17)), "炮塔独立冷却规则保留");
         var one = engine.CompleteArea(initial, 27, start.AddSeconds(20)).State;
-        That(one.Symbols["[top command center state]"] == 0 && one.Timers[new("top_restore_center", 27)].End == start.AddSeconds(1460) &&
+        That(one.Symbols["[top command center state]"] == 0 && one.Timers[new("top_restore_center", 27)].End == start.AddSeconds(740) &&
             one.Symbols["[top boss state]"] == 0, "一兵营仍恢复且不提前解锁罗什");
         var two = engine.CompleteArea(one, 28, start.AddSeconds(25)).State;
         var all = engine.CompleteArea(two, 29, start.AddSeconds(30)).State;
         That(all.Symbols["[top boss state]"] == 1 && all.Symbols["[bot boss state]"] == 1 &&
-            all.Timers.Keys.All(k => !k.Kind.EndsWith("_restore_center", StringComparison.Ordinal)),
-            "三兵营成果汇合后解锁双侧并取消恢复timer");
-        var lateRestore = engine.SetSymbol(all, "[top command center state]", 1, start.AddSeconds(31)).State;
-        That(lateRestore.Symbols["[top command center state]"] == 0, "解锁后的旧恢复输入不能锁回入口");
+            all.Timers[new("top_restore_center", 27)].End == start.AddSeconds(740) &&
+            all.Timers[new("mid_restore_center", 28)].End == start.AddSeconds(745) &&
+            all.Timers[new("bot_restore_center", 29)].End == start.AddSeconds(750),
+            "三兵营解锁双侧后仍保持各自的恢复时间");
+        var recoveryTimers = all.Timers.RemoveRange(all.Timers.Keys.Where(key =>
+            key.Kind is not ("top_restore_center" or "mid_restore_center" or "bot_restore_center")));
+        var firstRestored = engine.Tick(all with { Timers = recoveryTimers }, start.AddSeconds(740)).State;
+        That(firstRestored.Symbols["[top command center state]"] == 1 &&
+            firstRestored.Symbols["[mid command center state]"] == 0 &&
+            firstRestored.Symbols["[bot command center state]"] == 0 &&
+            firstRestored.Symbols["[top boss state]"] == 1 && firstRestored.Symbols["[bot boss state]"] == 1 &&
+            !firstRestored.Timers.ContainsKey(new("top_restore_center", 27)) &&
+            firstRestored.Timers.ContainsKey(new("mid_restore_center", 28)) &&
+            firstRestored.Timers.ContainsKey(new("bot_restore_center", 29)),
+            "首个兵营到期只恢复自身，保留其它两个恢复计时与罗什解锁");
         var lost = engine.Tick(initial, start.AddMinutes(30)).State;
         That(lost.Failed && !lost.Cleared && lost.Timers.IsEmpty && lost.Merchant is null,
             "无人回防三路推进到基地会失败，不因统一放缓免除失败");

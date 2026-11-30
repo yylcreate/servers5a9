@@ -312,6 +312,7 @@ internal sealed partial class GameSession
         usedConsumables.Clear();
         freeConsumableUses.Clear();
         creatureFeedUses.Clear();
+        earlierCreatureFeedUses.Clear();
         levelUpCooldowns.Clear();
         pendingConsumableUse = null;
         pendingDisguise = null;

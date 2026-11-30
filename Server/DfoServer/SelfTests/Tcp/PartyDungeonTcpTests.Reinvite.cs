@@ -50,6 +50,26 @@ internal static partial class PartyDungeonTcpTests
             That(U16(menuResult.Body, 7) == expectedId,
                 "最后CMD42保留原单成员队伍，最后CMD13删除队伍；实际菜单反映两条不同生命周期");
 
+            if (exit == 42)
+            {
+                // 先缓存尚在招募的原队伍，再通过独立选图触发成员Actor的清除与重建。
+                var query = new byte[58]; query[2] = 1; query[23] = 1; query[24] = 6; query[25] = 7;
+                BinaryPrimitives.WriteUInt16LittleEndian(query, peers[1].Id);
+                BinaryPrimitives.WriteUInt16LittleEndian(query.AsSpan(15), peers[1].Id);
+                peers[1].Send(1404, query);
+                var listed = peers[1].Expect(0, 9).Body;
+                That(U16(listed, 2) == 1, "新加入者仍能从招募目录看到原单人队伍");
+                CheckRoster(listed, originalId, [peers[0].Id], membersOnly: false);
+                peers[1].Send(15, new byte[4]);
+                var selection = group.All(peers[1])[1];
+                That(selection.Any(packet => packet is { Kind: 0, Opcode: 6 } && U16(packet.Body) == peers[0].Id),
+                    "未组队时开启选图，原队长Actor由真实NOTI6清除");
+                peers[1].Send(132);
+                var returned = group.All(peers[1])[1];
+                That(returned.Any(packet => packet is { Kind: 0, Opcode: 2 } && U16(packet.Body, 121) == peers[0].Id),
+                    "未换角回城后真实重建原队长的公开Actor");
+            }
+
             // 保持原游戏连接及端点，不重登、不重发CMD2；只复用现有合法邀请请求。
             peers[0].Send(10, Build(w => { w.Write(peers[1].Id); w.Write((byte)0); w.Write(0u); w.Write(new byte[6]); }));
             var invited = group.All();
@@ -73,14 +93,15 @@ internal static partial class PartyDungeonTcpTests
             ushort nextId = U16(OwnRosters(joined[0]).Single().Body, 4);
             That(exit == 42 ? nextId == originalId : nextId != originalId && nextId != ushort.MaxValue,
                 "CMD42同队补入，CMD13完整解散后分配新队伍；不硬编码首次ID");
-            CheckUpdated(joined, nextId, peers, tokens);
+            CheckUpdated(joined, nextId, peers, tokens, existing: exit == 42);
             That(joined.SelectMany(rows => rows).All(packet => packet is not { Kind: 0, Opcode: 9 } ||
-                packet.Body.Length < 11 || packet.Body[9] != 3 || U16(packet.Body, 4) != nextId),
+                packet.Body.Length < 11 || U16(packet.Body) != 1 || packet.Body[9] != 3 || U16(packet.Body, 4) != nextId),
                 "重入后实际队伍不被迟到删除通知清除");
             peers[1].Send(11, Build(w => { w.Write(peers[0].Id); w.Write((byte)0); w.Write(0u); }));
             var repeatedResponse = group.All(peers[1]);
             That(repeatedResponse[1].Any(packet => packet is { Kind: 1, Opcode: 11, Body: [1, ..] }) &&
-                repeatedResponse.SelectMany(rows => rows).All(packet => packet is not { Kind: 0, Opcode: 7 or 8 or 9 or 11 or 26 or 153 }),
+                repeatedResponse.All(rows => OwnRosters(rows).Length == 0) &&
+                repeatedResponse.SelectMany(rows => rows).All(packet => packet is not { Kind: 0, Opcode: 7 or 8 or 11 or 26 or 153 }),
                 "已加入同队的重复接受不再重建成员、端点或主机");
             // 实际重新绑定验证原注册仍有效；WriteAsync成功本身不能证明旧Native租约活着。
             using var reboundAlpha = await NativeChannelTcpTests.Connect(ports[0]);
@@ -94,7 +115,7 @@ internal static partial class PartyDungeonTcpTests
     }
 
     static WirePacket[] OwnRosters(WirePacket[] rows) => rows.Where(packet => packet is { Kind: 0, Opcode: 9 } &&
-        packet.Body.Length >= 11 && U16(packet.Body) == 1 && U16(packet.Body, 2) == 9999).ToArray();
+        packet.Body.Length >= 11 && U16(packet.Body) is 1 or 2 && U16(packet.Body, 2) == 9999).ToArray();
 
     static void CheckExit(WirePacket[] rows, ushort command, ushort party, bool removed)
     {
@@ -104,12 +125,26 @@ internal static partial class PartyDungeonTcpTests
             "按实际退出类型核对本人的原队伍删除，而非根据回城猜测解散");
     }
 
-    static void CheckUpdated(WirePacket[][] batches, ushort party, TcpPeer[] peers, uint[] tokens)
+    static void CheckUpdated(WirePacket[][] batches, ushort party, TcpPeer[] peers, uint[] tokens, bool existing = false)
     {
-        foreach (var rows in batches)
+        byte[] leaderRoster = OwnRosters(batches[0]).Single().Body;
+        for (int member = 0; member < batches.Length; member++)
         {
+            var rows = batches[member];
             var roster = OwnRosters(rows).Single();
-            CheckRoster(roster.Body, party, peers.Select(peer => peer.Id).ToArray(), membersOnly: false);
+            if (existing && member == 1)
+            {
+                Bytes(roster.Body, [2, 0, ..leaderRoster[2..9], 3, 0, ..leaderRoster[4..]],
+                    "只给实际重新加入者发同帧清除旧目录记录及完整名册，ID、频道和稳定槽不变");
+                That(rows.TakeWhile(packet => !ReferenceEquals(packet, roster)).All(packet =>
+                        packet is not { Kind: 0, Opcode: 9 } || packet.Body.Length < 39 || U16(packet.Body, 2) != 1 || packet.Body[37] != 2),
+                    "主动目录不得抢在正式入队前安装含自身的双人名册");
+            }
+            else
+            {
+                That(U16(roster.Body) == 1, "已有成员和新建队伍只收原单记录完整名册");
+                CheckRoster(roster.Body, party, peers.Select(peer => peer.Id).ToArray(), membersOnly: false);
+            }
             int at = Array.IndexOf(rows, roster);
             That(rows[..at].Count(packet => packet is { Kind: 0, Opcode: 2 }) >= 2 &&
                 at > 1 && rows[at - 2] is { Kind: 0, Opcode: 153 } && rows[at - 1] is { Kind: 0, Opcode: 11 } &&

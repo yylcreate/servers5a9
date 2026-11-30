@@ -59,7 +59,10 @@ internal sealed partial class AntonRaidBattle
                 return actor.IsCurrent && members.ContainsKey(actor) && current.Phase == phase &&
                     current.State == AntonRaidBattleState.Reward && !current.ClockFaulted && !current.PhaseExpired &&
                     HasFiendwarMovieBarrierLocked() && (FiendwarMovieCardsReady(current, actor) ||
-                        automaticLuke && LukeRewardRemainingLocked() == TimeSpan.Zero);
+                        automaticLuke && (LukeRewardGraceRemainingLocked() == TimeSpan.Zero ||
+                            FiendwarMovieDeadlineRemainingLocked() == TimeSpan.Zero &&
+                            lukePhaseCommits[phase].Members.Any(row => row.Character == actor.Character &&
+                                CanDeliverFiendwarRewardAfterMovieLocked(row))));
             if (Kind == RaidKind.Prey && HasPreyMovieBarrierLocked())
                 return actor.IsCurrent && members.ContainsKey(actor) && current.Phase == phase &&
                     current.State == AntonRaidBattleState.Reward && !current.ClockFaulted && !current.PhaseExpired &&

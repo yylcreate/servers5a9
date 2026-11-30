@@ -29,8 +29,11 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
     ImperialArenaProjection? imperialArena = null, Game.Party.PartyService? parties = null,
     Game.Raids.LukeRaidDungeonService? lukeRaid = null,
     Game.Raids.AntonRaidDungeonService? antonRaid = null, Game.Raids.AntonRaidDungeonService? preyRaid = null,
-    QuestCompletionHandler? hopeCompletion = null, Func<Exception,bool>? cardProjectionBusy = null) : IGameCommandModule
+    QuestCompletionHandler? hopeCompletion = null, Func<Exception,bool>? cardProjectionBusy = null,
+    TimeProvider? clock = null, TimeSpan? cardSelectionWindow = null) : IGameCommandModule
 {
+    DungeonCardProjection Cards(GameConnectionContext context) => context.Cards ??=
+        new DungeonCardProjection(context, log, inventoryProjection, partyDungeons, hopeCompletion, cardProjectionBusy, clock, cardSelectionWindow);
     internal void PreparePartyContext(GameConnectionContext context)
     {
         context.Session.PartyResultPreparing = async report =>
@@ -272,7 +275,8 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
                 result.Presentation.MonsterGrowthContractExperience, result.Presentation.MonsterEquipmentExperience,
                 result.Presentation.MonsterExperienceEntries, result.Presentation.MonsterBossExperience, receipt.PartySlot,
                 result.Presentation.MonsterFatigueBurningExperience, result.Presentation.MonsterGuildExperience,
-                result.Presentation.MonsterFatigueBuffExperience, result.Presentation.MonsterPartyExperience);
+                result.Presentation.MonsterFatigueBuffExperience, result.Presentation.MonsterPartyExperience,
+                result.Presentation.MonsterRandomChampionExperience);
             if (context.Session.PartyDungeon is { } instance)
             {
                 instance.StartCards(context.Session);
@@ -350,8 +354,7 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
             return CommandResult.Unhandled;
         await context.Reply(CmdPacketType.TOURNAMENT_REWARD_SELECT_STATE, DungeonSettlementPackets.TournamentSelectState(current.Receipt.PartySlot),
             "formal_tournament_reward_state", () => context.Session.CanPublishTournamentCards(current));
-        context.Cards ??= new DungeonCardProjection(context, log, inventoryProjection, partyDungeons, hopeCompletion, cardProjectionBusy);
-        await context.Cards.StartAsync(current.Receipt);
+        await Cards(context).StartAsync(current.Receipt);
         return CommandResult.Handled;
     }
 
@@ -379,12 +382,10 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
             return CommandResult.Unhandled;
         var view = context.Session.FormalCardState(receipt) ?? throw new InvalidOperationException("翻牌展示失效");
         var fatigue = receipt.Character.Fatigue ?? throw new InvalidOperationException("翻牌角色缺少疲劳owner");
-        await context.Reply(CmdPacketType.CARD_SELECT_RIGHT_STATE, DungeonSettlementPackets.CardRights(checked((short)fatigue.Remaining), receipt.PartySlot), "formal_card_rights", () => context.Session.CanPublishDungeonSettlement(receipt));
+        await Cards(context).OpenOrdinaryAsync(receipt, DungeonSettlementPackets.CardRights(checked((short)fatigue.Remaining), receipt.PartySlot));
         if (context.Session.PartyDungeon is { } party && party.CardSnapshot() is { } snapshot &&
             snapshot.Any(card => card?.FreeSelected == true || card?.Paid is not null))
             await DungeonCardProjection.PublishSelectionAsync(context, receipt, view, snapshot, "party_card_sync");
-        context.Cards ??= new DungeonCardProjection(context, log, inventoryProjection, partyDungeons, hopeCompletion, cardProjectionBusy);
-        await context.Cards.StartAsync(receipt);
         return CommandResult.Handled;
     }
 
@@ -415,19 +416,9 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
             if (paidInstance is not null && paidSnapshot is not null)
                 partyDungeons?.PublishSettlementCard(paidInstance, context.Session, paidSnapshot);
             await DungeonCardMembershipProjection.RefreshAsync(context);
-            if (selected.Inventory is { } inventory)
-                await (inventoryProjection ?? throw new InvalidOperationException("付费牌缺少库存投影")).RefreshAsync(context,inventory);
-            if (selected.MailId is not null) context.Session.NotifyMailbox(receipt.Character.Id);
-            DfoServer.Game.Session.BattlePassMissionSessionState? state;
-            try { state = context.Session.ReadBattlePassMissionState((receipt.BattlePassMissionClock ?? TimeProvider.System).GetUtcNow()); }
-            catch (System.Data.Common.DbException error)
-            {
-                // 已提交付费牌，不能重派原请求并再次发布牌面。
-                throw new IOException("Committed paid card mission publication failed", error);
-            }
-            if (state is { State.Active:true })
-                await context.Notify(NotiPacketType.BATTLE_PASS_INFO_MISSION,state.State.ToPayload(),"battle_pass_golden_paid_card",
-                    () => context.Session.CanPublishDungeonSettlement(receipt) && context.Session.CanPublishInventory(state.Receipt));
+            if (selected.Inventory is not null && inventoryProjection is null)
+                throw new InvalidOperationException("付费牌缺少库存投影");
+            await Cards(context).ScheduleDeliveryAsync(receipt, selected.Inventory, selected.MailId, paidCardMission: true);
             return CommandResult.Handled;
         }
         else return CommandResult.Unhandled;
@@ -438,14 +429,11 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
         await DungeonCardProjection.PublishSelectionAsync(context, receipt, view, cardSnapshot, "formal_free_card_selected");
         if (instance is not null && cardSnapshot is not null)
             partyDungeons?.PublishSettlementCard(instance, context.Session, cardSnapshot);
-        if (free?.Inventory is { } freeInventory)
-            await (inventoryProjection ?? throw new InvalidOperationException("免费牌缺少库存投影")).RefreshAsync(context, freeInventory);
-        if (free?.MailId is not null) context.Session.NotifyMailbox(receipt.Character.Id);
+        if (free?.Inventory is not null && inventoryProjection is null)
+            throw new InvalidOperationException("免费牌缺少库存投影");
         log.Write("formal_free_card_claimed", new { Connection = context.Id, receipt.Snapshot.Identity,
             free?.Duplicate, free?.MailId, Revision = receipt.Character.Revision });
-        // 翻牌提交完成后复用普通34交付；未完成任务或无牌可领时不写入、不自动发奖。
-        if (hopeCompletion is not null)
-            await hopeCompletion.CompleteHopeAfterCardAsync(context);
+        await Cards(context).ScheduleDeliveryAsync(receipt, free?.Inventory, free?.MailId, runHope: hopeCompletion is not null);
         return CommandResult.Handled;
     }
 
@@ -659,6 +647,9 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
             await context.Reply(CmdPacketType.EPLP_COMMAND, DungeonSettlementPackets.ResultCommand(state, option), "formal_result_focus", () => context.Session.CanPublishDungeonSettlement(current));
             return CommandResult.Handled;
         }
+        // 实际结果操作离场前刷新已选奖励；仅移动选项焦点不会结束翻牌。
+        if (option <= 2 && context.Session.PartyDungeon is null && context.Cards is { } pendingCards)
+            await pendingCards.FlushDeliveryAsync();
         // 客户端若在4秒自动翻牌前直接点结果，先按已选牌补交希望任务，避免离场后留下不可完成任务。
         if (hopeCompletion is not null && await hopeCompletion.CompleteHopeAfterCardAsync(context))
         {
@@ -684,7 +675,11 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
         if (option == 0 && retryTarget is null) option = (byte)DungeonResultOption.ReturnTown;
         if (context.Session.PartyDungeon is { } party)
         {
-            using var peers = await PartyDungeonProjection.AcquirePeersAsync(context, party.Members);
+            var members = party.Members;
+            using var peers = await PartyDungeonProjection.AcquirePeersAsync(context, members);
+            if (option <= 2 && members.Any(member => member.Slot == party.Leader && ReferenceEquals(member.Actor.Session, context.Session)))
+                await PartyDungeonProjection.PublishAsync(members.Select(member =>
+                    new PartyDungeonNotice(PartyDungeonNoticeKind.FlushCardDelivery, member, members, null)));
             (string Reason, byte MemberSlot)? rejectedRetry = null;
             PartyDungeonNotice[] notices = option switch
             {

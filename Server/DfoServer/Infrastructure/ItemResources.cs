@@ -17,6 +17,7 @@ internal sealed class ItemResources
     public GameWorld.Guilds.GuildContentCatalog GuildContents { get; }
     public GameWorld.Guilds.GuildHongbaoCatalog GuildHongbao { get; }
     public NpcShopCatalog Shops { get; }
+    public IReadOnlySet<int> CommonExchangeMaterials { get; }
     public EquipmentRepairCatalog Repair { get; }
     public EquipmentTransportCatalog EquipmentTransports { get; }
     public EquipmentResealCatalog EquipmentReseals { get; }
@@ -121,6 +122,7 @@ internal sealed class ItemResources
             Contracts.RecognizedItems.Union(Boosters.DirectActivationItems).ToHashSet(),
             Contracts.ByItem.Where(row => Contracts.TryAcquisitionContract(row.Key, out _)).ToDictionary(), creatures: Creatures, echon: Echon,
             newEchon: NewEchon, acquisitionCargo: Cargo.AcquisitionItems, questDropSets: new(archive));
+        CommonExchangeMaterials = Shops.CommonExchangeMaterials(Items);
         // 匹配客户端02160930加载器固定读取ShieldWindowNewData.etc，不能并集旧任务表。
         KnightShields = KnightShieldCatalog.Load(archive, KnightShieldCatalog.CurrentPath, Items);
         epicPieceDrops = new(() => new(EpicPieces, Items.Get));

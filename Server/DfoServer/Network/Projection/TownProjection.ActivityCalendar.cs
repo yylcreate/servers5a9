@@ -1,5 +1,7 @@
 using DfoServer.Game.Characters;
+using DfoServer.Game.Currency;
 using DfoServer.Game.Inventory.Models;
+using DfoServer.Game.Inventory.Services;
 using DfoServer.Network.Builders;
 using DfoServer.Network.Builders.Inventory;
 using DfoServer.Network.Protocol;
@@ -28,8 +30,13 @@ internal sealed partial class TownProjection
         context.ActivityCalendarItems = (epoch, ids);
         if (calendarIds.Length == 0 && !clearPrevious && !introduceBalance) return;
         long now = timer.GetUtcNow().ToUnixTimeSeconds();
-        var bodies = CalendarLists(ids).Select(row => ActivityCalendarItemPackets.Full(row.List,
-            character.Inventory.AccountWallet, row.ItemIds, character.Inventory, now)).ToArray();
+        var inventory = character.Inventory;
+        byte[][] bodies =
+        [
+            ActivityCalendarItemPackets.Full(ActivityCalendarItemPackets.RaidList, inventory.AccountWallet,
+                CalendarMaterialIds(ids, common: false)),
+            SpecialFull(context, inventory, InventoryListType.AccountCommon, now)
+        ];
         foreach (byte[] body in bodies)
             await context.Notify(NotiPacketType.ITEM_LIST, body, "activity_calendar_items",
                 () => canSend?.Invoke() != false && context.Session.SelectionEpoch == epoch &&
@@ -37,32 +44,64 @@ internal sealed partial class TownProjection
     }
 
     internal byte[] SpecialFull(GameConnectionContext context, InventorySnapshot inventory, InventoryListType list,
-        long? utcSeconds = null) =>
-        list == InventoryListType.AccountCommon && items is not null &&
-        context.ActivityCalendarItems is { } calendar && calendar.Epoch == context.Session.SelectionEpoch &&
-        calendar.ItemIds.Length != 0
-            ? ActivityCalendarItemPackets.Full(ActivityCalendarItemPackets.CommonList, inventory.AccountWallet,
-                CalendarCommonIds(calendar.ItemIds), inventory, utcSeconds ?? timer.GetUtcNow().ToUnixTimeSeconds())
-            : InventoryPackets.SpecialFull(inventory, list, utcSeconds);
-
-    internal async Task SyncCommonCalendarSlotsAsync(GameConnectionContext context, InventorySnapshot before,
-        Character character, Func<bool>? canSend = null)
+        long? utcSeconds = null)
     {
-        if (items is null || context.ActivityCalendarItems is not { } calendar ||
-            calendar.Epoch != context.Session.SelectionEpoch || calendar.ItemIds.Length == 0)
-            return;
-        int[] commonIds = CalendarCommonIds(calendar.ItemIds);
-        if (commonIds.Length == 0) return;
-        bool CalendarCurrent() => canSend?.Invoke() != false && context.Session.SelectionEpoch == calendar.Epoch &&
-            context.Session.Selected?.Id == character.Id && context.ActivityCalendarItems?.ItemIds == calendar.ItemIds;
-        foreach (var (body, obtained) in ActivityCalendarItemPackets.Changes(ActivityCalendarItemPackets.CommonList,
-            character.Inventory.AccountWallet, character.Inventory.AccountWallet, commonIds, before, character.Inventory))
-            await context.Notify(obtained ? NotiPacketType.UPDATE_ITEM_LIST : NotiPacketType.UPDATE_ITEM_LIST_NOT_NOTICE,
-                body, obtained ? "activity_calendar_item_obtained" : "activity_calendar_item_committed", CalendarCurrent);
+        if (list != InventoryListType.AccountCommon || items is null)
+            return InventoryPackets.SpecialFull(inventory, list, utcSeconds);
+        int[] ids = CommonInventoryMaterialIds(CalendarMaterialIds(CurrentCalendarMaterialIds(context), common: true),
+            inventory, inventory.AccountWallet);
+        return ActivityCalendarItemPackets.Full(ActivityCalendarItemPackets.CommonList, inventory.AccountWallet,
+            ids, inventory, utcSeconds ?? timer.GetUtcNow().ToUnixTimeSeconds());
     }
 
-    int[] CalendarCommonIds(int[] ids) =>
-        ids.Where(id => items!.Get(id).AccountMaterial!.CommonInventory).ToArray();
+    internal Task SyncCommonCalendarSlotsAsync(GameConnectionContext context, InventorySnapshot before,
+        Character character, Func<bool>? canSend = null)
+    {
+        long epoch = context.Session.SelectionEpoch;
+        int[] calendarIds = CurrentCalendarMaterialIds(context);
+        bool Current() => canSend?.Invoke() != false && context.Session.SelectionEpoch == epoch &&
+            context.Session.Selected?.Id == character.Id && CurrentCalendarMaterialIds(context) == calendarIds;
+        return PublishCommonMaterialChangesAsync(context, before.AccountWallet, before, character.Inventory, calendarIds, Current);
+    }
+
+    async Task PublishCommonMaterialChangesAsync(GameConnectionContext context, AccountWallet beforeWallet,
+        InventorySnapshot? before, InventorySnapshot after, int[] calendarIds, Func<bool> canSend)
+    {
+        if (items is null || !canSend()) return;
+        const byte list = ActivityCalendarItemPackets.CommonList;
+        int[] reserved = CalendarMaterialIds(calendarIds, common: true);
+        int[] oldIds = CommonInventoryMaterialIds(reserved, before ?? after, beforeWallet);
+        int[] newIds = CommonInventoryMaterialIds(reserved, after, after.AccountWallet);
+        if (!oldIds.AsSpan().SequenceEqual(newIds))
+        {
+            await context.Notify(NotiPacketType.ITEM_LIST, ActivityCalendarItemPackets.Full(list, after.AccountWallet,
+                newIds, after, timer.GetUtcNow().ToUnixTimeSeconds()), "account_common_inventory_resync", canSend);
+            return;
+        }
+        if (newIds.Length == 0) return;
+        foreach (var (body, obtained) in ActivityCalendarItemPackets.Changes(list, beforeWallet, after.AccountWallet, newIds, before, after))
+            await context.Notify(obtained ? NotiPacketType.UPDATE_ITEM_LIST : NotiPacketType.UPDATE_ITEM_LIST_NOT_NOTICE,
+                body, obtained ? "activity_calendar_item_obtained" : "activity_calendar_item_committed", canSend);
+    }
+
+    static int[] CurrentCalendarMaterialIds(GameConnectionContext context) =>
+        context.ActivityCalendarItems is { } calendar && calendar.Epoch == context.Session.SelectionEpoch ? calendar.ItemIds : [];
+
+    int[] CalendarMaterialIds(int[] ids, bool common) =>
+        ids.Where(id => items!.Get(id).AccountMaterial!.CommonInventory == common).ToArray();
+
+    int[] CommonInventoryMaterialIds(int[] reserved, InventorySnapshot inventory, AccountWallet wallet)
+    {
+        if (commonBalanceMaterials is not { Count: > 0 } || wallet.Materials.Count == 0)
+            return reserved;
+        // 实体和既有活动槽优先；其他共通余额只在为正时占空余槽，超出显示容量的余额仍保留。
+        int free = ItemSlotBoundService.AccountCommonCapacity - reserved.Length -
+            inventory.Items.Count(item => item.Position.List == InventoryListType.AccountCommon);
+        return free <= 0 ? reserved :
+            [.. reserved, .. wallet.Materials.Where(row => row.Value.Balance > 0 &&
+                commonBalanceMaterials.Contains(row.Key) && !reserved.Contains(row.Key))
+                .Select(row => row.Key).Order().Take(free)];
+    }
 
     // 活动登记与攻坚额度材料去重后按模板升序固定槽；零余额不占全量包，增加时仍用原槽。
     int[] AccountMaterialProjectionIds(GameConnectionContext context, IReadOnlyList<EventInfoDesignPage> pages)
@@ -79,11 +118,4 @@ internal sealed partial class TownProjection
         return selected.Order().ToArray();
     }
 
-    // 同一活动可以登记两种材料；模板按资源声明进入原生购买检查所查询的背包。
-    IEnumerable<(byte List, int[] ItemIds)> CalendarLists(int[] ids)
-    {
-        foreach (byte list in new[] { ActivityCalendarItemPackets.RaidList, ActivityCalendarItemPackets.CommonList })
-            yield return (list, ids.Where(id => items!.Get(id).AccountMaterial!.CommonInventory ==
-                (list == ActivityCalendarItemPackets.CommonList)).ToArray());
-    }
 }

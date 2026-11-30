@@ -267,19 +267,9 @@ internal sealed record DazzlementTowerProgress(
         var nextStash = effective.Stash.ToBuilder();
         bool nextBasicClaimed = effective.BasicRewardClaimed;
 
-        // 0 号位固定为眩惑邪念体基础堆叠奖励，客户端固定发送 stashSlotIndex = -1。
-        var basic = selections[0];
-        if (basic.StashSlotIndex != -1) return false;
-        if (basic.ItemId != 0)
-        {
-            if (basic.ItemId != catalog.BasicRewardItemId || effective.BasicRewardCount <= 0 || effective.BasicRewardClaimed)
-                return false;
-            nextBasicClaimed = true;
-            grantBuilder.Add((catalog.BasicRewardItemId, effective.BasicRewardCount));
-            slotBuilder.Add(0);
-        }
-
-        // 1..3 号位从储物箱中选取已解锁未领取的槽位道具；已领取后将对应储物箱索引置为哨兵 -1。
+        // 先解析 1..3 号可选槽；领取 0 号基础奖励且未曾领取时，须同步选满所有已解锁且有库存可领的可选槽，
+        // 避免只领 0 号基础奖励后锁死后续周结算重新领取。若旧档已单领 0 号但仍有未领可选槽，则允许补领可选槽。
+        int selectedOptional = 0;
         for (int slotIndex = 1; slotIndex < DazzlementTowerCatalog.SelectSlotCount; slotIndex++)
         {
             var selection = selections[slotIndex];
@@ -294,6 +284,26 @@ internal sealed record DazzlementTowerProgress(
             nextSlots[slotIndex - 1] = new(true, true, stashItem.ItemId, stashItem.Count);
             grantBuilder.Add((stashItem.ItemId, stashItem.Count));
             slotBuilder.Add(slotIndex);
+            selectedOptional++;
+        }
+
+        // 0 号位固定为眩惑邪念体基础堆叠奖励，客户端固定发送 stashSlotIndex = -1。
+        var basic = selections[0];
+        if (basic.StashSlotIndex != -1) return false;
+        if (basic.ItemId != 0)
+        {
+            if (basic.ItemId != catalog.BasicRewardItemId || effective.BasicRewardCount <= 0)
+                return false;
+            int requiredOptional = Math.Min(
+                effective.Slots.Count(slot => slot.Unlocked && !slot.Claimed),
+                effective.Stash.Count(entry => !entry.IsEmpty));
+            if (selectedOptional < requiredOptional) return false;
+            if (!effective.BasicRewardClaimed)
+            {
+                nextBasicClaimed = true;
+                grantBuilder.Insert(0, (catalog.BasicRewardItemId, effective.BasicRewardCount));
+                slotBuilder.Insert(0, 0);
+            }
         }
 
         if (grantBuilder.Count == 0) return false;

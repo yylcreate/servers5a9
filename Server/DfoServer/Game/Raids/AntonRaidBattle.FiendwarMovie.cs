@@ -10,11 +10,16 @@ internal sealed partial class AntonRaidBattle
     {
         if (!HasFiendwarMovieBarrierLocked() || current.State != AntonRaidBattleState.Reward ||
             current.ClockFaulted || LukeMovieBarrierReadyLocked()) return null;
-        _ = LukeRewardRemainingLocked();
-        int seconds = script.Headers.Single(row => row.Tag == "[movie end time]").Values.Max(row => row.Number);
-        return TimeSpan.FromTicks(Math.Max(0, (TimeSpan.FromSeconds(seconds) -
-            lukeClock.GetElapsedTime(lukeRewardAnchor!.Value)).Ticks));
+        return FiendwarMovieDeadlineRemainingLocked();
     }
+
+    TimeSpan FiendwarMovieDeadlineRemainingLocked() => RewardMovieRemainingLocked(0);
+
+    // 已选卡位和离线成员沿原事务交付，在线尚未选牌的成员仍可在选牌期限内操作。
+    bool CanDeliverFiendwarRewardAfterMovieLocked(RaidPhaseEligibility eligibility) =>
+        eligibility.Eligible && eligibility.Offers.Any(offer => !rewards.Contains((eligibility.Character, eligibility.Phase, offer.Kind))) &&
+        (fiendwarRewardCards.ContainsKey(eligibility.Character) ||
+            !members.Keys.Any(actor => actor.Character == eligibility.Character && actor.IsCurrent));
 
     bool ExpireFiendwarMovieLocked()
     {

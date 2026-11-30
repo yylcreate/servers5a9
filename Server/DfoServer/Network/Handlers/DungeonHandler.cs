@@ -122,6 +122,13 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
             });
         }
         await DazzlementTowerProjection.StateAsync(context, catalog: dungeons.DazzlementTower);
+        if (before is not null && !before.ActiveMainQuests.SequenceEqual(result.Character.ActiveMainQuests))
+        {
+            await QuestProjection.ProgressAsync(context, before.ActiveMainQuests, result.Character,
+                () => context.Owner.Execute(() => ReferenceEquals(context.Session.Selected, result.Character) &&
+                    context.Session.SelectionEpoch == epoch && context.Owner.Generation == generation),
+                "dazzlement_reward_quest_conditions");
+        }
         await context.Reply(CmdPacketType.SELECT_TOWER_OF_DAZZLEMENT_REWARD,
             DazzlementTowerPackets.ClaimReplySuccess(), "dazzlement_reward_selected");
         log.Write("dazzlement_reward_selected", new

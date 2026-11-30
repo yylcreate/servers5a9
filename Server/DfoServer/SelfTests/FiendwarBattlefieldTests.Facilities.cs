@@ -37,6 +37,7 @@ internal static partial class FiendwarBattlefieldTests
             That(catalog.Areas[area].Mazes.Select(row => row.Kind).SequenceEqual(new[] { 12, 11, 10 }), "兵营真实序为光暗重力，不按ordinal加10");
         That(catalog.Areas[15].Mazes is [{ Kind: 5 }] && catalog.Areas[17].Mazes is [{ Kind: 6 }] &&
             catalog.Areas[30].Mazes is [{ Kind: 13 }] && catalog.Areas[31].Mazes is [{ Kind: 13 }], "雷达炮台与双本体取各自真实Boss头像");
+        RunResources(script);
         VerifyFacilityAllocations(script, catalog);
         var random = new FacilityDraw();
         var battle = new AntonRaidBattle(script.Script, kind: RaidKind.Fiendwar, fiendwar: script,
@@ -106,7 +107,7 @@ internal static partial class FiendwarBattlefieldTests
             {
                 var field = battle.View.Fiendwar!;
                 var timer = field.Timers.Single(row => row.Key.Kind == (area == 27 ? "top_restore_center" : area == 28 ? "mid_restore_center" : "bot_restore_center"));
-                That(timer.Value.End - timer.Value.Started == TimeSpan.FromSeconds(1440), "真实兵营恢复timer沿统一倍率为1440秒");
+                That(timer.Value.End - timer.Value.Started == TimeSpan.FromSeconds(720), "真实兵营恢复使用PVF的720秒");
                 // 只隔离其它已测兵线的到期，保留真实恢复规则及其生成军团动作。
                 Install(engine.Tick(field with { Timers = ImmutableDictionary<FiendwarTimerKey, FiendwarTimer>.Empty.Add(timer.Key, timer.Value) }, timer.Value.End).State);
             }

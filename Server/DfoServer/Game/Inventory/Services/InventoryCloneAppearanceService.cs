@@ -52,9 +52,9 @@ internal static class InventoryCloneAppearanceService
             return item with { Avatar = Clear(avatar) };
         }).ToImmutableArray();
         var after = changed ? before with { Items = items } : before;
-        // 登录清理只调整橱窗内对应的失效克隆字段，保留原来保存的穿戴搭配。
-        var presets = after.AvatarPresets;
-        foreach (var preset in before.AvatarPresets.Presets)
+        // 登录清理自动剔除已不存在的失效部位并调整失效克隆字段，让历史坏预设自愈。
+        var presets = after.AvatarPresets.PruneMissing(after);
+        foreach (var preset in presets.Presets)
         {
             var parts = preset.Parts.Select(CleanPresetPart).ToImmutableArray();
             if (!AvatarPresetPart.SameContent(preset.Parts, parts))

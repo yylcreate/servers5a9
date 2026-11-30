@@ -7,6 +7,7 @@ internal sealed partial class GameSession
 {
     sealed record CreatureFeedUse(ConsumableUseRequest Request, long SelectionEpoch, long Timestamp, int CoolTime, int CoolGroup);
     readonly Dictionary<int, CreatureFeedUse> creatureFeedUses = new();
+    readonly Dictionary<ConsumableUseRequest, CreatureFeedUse> earlierCreatureFeedUses = new();
     sealed class CreatureClock(ushort characterId, long epoch, long uid, CreatureDetail detail, long timestamp, long frequency)
     {
         public Guid CycleId { get; } = Guid.NewGuid();
@@ -88,11 +89,12 @@ internal sealed partial class GameSession
     {
         var captured = owner.Execute(() => (Guard: UseGuard(), Character: CanUseConsumable() ? Selected : null));
         ConsumableUseResult Reject(string reason) => new(ConsumableUseOutcome.Rejected, reason, Guard: captured.Guard);
-        if (RecentCreatureFeed(request, service)) return new(ConsumableUseOutcome.CloseConnection, "creature-ambiguous-repeat");
+        var feed = service.Catalog.Feed(request.ItemId);
+        if (feed is null && RecentCreatureFeed(request, service))
+            return new(ConsumableUseOutcome.CloseConnection, "creature-ambiguous-repeat");
         if (activityBlocked || captured.Character is not { } character ||
             !service.RecognizesFeed(character, request.ItemId, service.Clock.GetUtcNow().ToUnixTimeSeconds()))
             return Reject("invalid-state-or-feed");
-        var feed = service.Catalog.Feed(request.ItemId);
         int coolTime = feed?.CoolTime ?? service.Catalog.GrowthFood(request.ItemId)?.CoolTime ??
             service.Catalog.ExperienceItem(request.ItemId)?.CoolTime ?? 0;
         int coolGroup = service.Catalog.CooldownGroup(request.ItemId);
@@ -104,8 +106,14 @@ internal sealed partial class GameSession
             if (!CanUseDungeonItem(request.ItemId)) return Reject("grief-item-not-allowed-or-exhausted");
             // 缺省冷却按模板独立；只有PVF声明同组时才互相限制，不能把所有宠物道具绑在最后一次喂食上。
             if (RecentCreatureFeed(request, service))
-                return new ConsumableUseResult(ConsumableUseOutcome.CloseConnection, "creature-ambiguous-repeat");
-            if (creatureFeedUses.Values.Any(previous => previous.SelectionEpoch == SelectionEpoch && previous.CoolGroup == coolGroup &&
+                return feed is null
+                    ? new ConsumableUseResult(ConsumableUseOutcome.CloseConnection, "creature-ambiguous-repeat")
+                    : Reject("creature-feed-cooldown");
+            // 城镇可连续补饱食。满饱食续用增益、副本和显式共享组仍按资源冷却。
+            bool restoreSatietyInTown = Phase == SessionPhase.Town && feed is not null && coolGroup < 0 &&
+                character.Inventory.Find(CreatureRules.EquippedSlot)?.Creature is { Satiety: < 100 };
+            if (!restoreSatietyInTown && creatureFeedUses.Values.Any(previous =>
+                previous.SelectionEpoch == SelectionEpoch && previous.CoolGroup == coolGroup &&
                 service.Clock.GetElapsedTime(previous.Timestamp) < TimeSpan.FromMilliseconds(coolTime)))
                 return Reject("creature-feed-cooldown");
             if (!planned.Accepted) return Reject("creature-feed-source");
@@ -116,12 +124,27 @@ internal sealed partial class GameSession
             var committed = CommitInventory(character, planned);
             if (!committed.Accepted) return Reject(committed.RejectReason ?? "creature-feed-commit-rejected");
             CommitDungeonItemUse(request.ItemId);
-            creatureFeedUses[request.ItemId] = new(request, SelectionEpoch, service.Clock.GetTimestamp(), coolTime, coolGroup);
+            long now = service.Clock.GetTimestamp();
+            if (restoreSatietyInTown)
+            {
+                foreach (var previous in earlierCreatureFeedUses.Values.Where(use => !InCreatureFeedReplayWindow(use, service, now)).ToArray())
+                    earlierCreatureFeedUses.Remove(previous.Request);
+                if (creatureFeedUses.TryGetValue(request.ItemId, out var lastUse) && InCreatureFeedReplayWindow(lastUse, service, now))
+                    earlierCreatureFeedUses[lastUse.Request] = lastUse;
+            }
+            creatureFeedUses[request.ItemId] = new(request, SelectionEpoch, now, coolTime, coolGroup);
             return new ConsumableUseResult(ConsumableUseOutcome.Committed, "creature-fed", committed, UseGuard()) { SourceUid = source.Uid };
         });
     }
 
     public bool RecentCreatureFeed(ConsumableUseRequest request, CreatureService service) => owner.Execute(() =>
-        creatureFeedUses.TryGetValue(request.ItemId, out var previous) && previous.SelectionEpoch == SelectionEpoch && previous.Request == request &&
-        service.Clock.GetElapsedTime(previous.Timestamp) < TimeSpan.FromMilliseconds(previous.CoolTime));
+    {
+        long now = service.Clock.GetTimestamp();
+        return creatureFeedUses.TryGetValue(request.ItemId, out var latest) && latest.Request == request &&
+            InCreatureFeedReplayWindow(latest, service, now) ||
+            earlierCreatureFeedUses.TryGetValue(request, out var earlier) && InCreatureFeedReplayWindow(earlier, service, now);
+    });
+
+    bool InCreatureFeedReplayWindow(CreatureFeedUse use, CreatureService service, long now) =>
+        use.SelectionEpoch == SelectionEpoch && service.Clock.GetElapsedTime(use.Timestamp, now) < TimeSpan.FromMilliseconds(use.CoolTime);
 }

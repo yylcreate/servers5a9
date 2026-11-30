@@ -66,8 +66,13 @@ internal sealed class ConsumableUseHandler(InventoryConsumableUseService use, Se
                         acknowledgedSlots: new HashSet<InventorySlot> { feedRequest.Position }, refreshEquipment: false);
                     else if (creatureProjection is not null) await creatureProjection.ChangedAsync(context, committed);
                 }
-                log.Write("creature_feed", new { Connection = context.Id, feedRequest.ItemId, fed.Outcome, fed.Reason,
-                    Revision = fed.Inventory?.Receipt?.Character.Revision });
+                var fedCharacter = fed.Inventory?.Receipt?.Character;
+                var fedCreature = fedCharacter is null ? null : creatures.Equipped(fedCharacter, creatures.Clock.GetUtcNow().ToUnixTimeSeconds());
+                log.Write("creature_feed", new { Connection = context.Id, feedRequest.ItemId, Slot = feedRequest.Position.Index,
+                    fed.Outcome, fed.Reason, Revision = fedCharacter?.Revision,
+                    CreatureUid = fedCreature?.Uid, Satiety = fedCreature?.Creature?.Satiety,
+                    SatietyFraction = fedCreature?.Creature?.SatietyFraction,
+                    CoolGroup = creatures.Catalog.CooldownGroup(feedRequest.ItemId) });
                 return CommandResult.Handled;
             }
         }

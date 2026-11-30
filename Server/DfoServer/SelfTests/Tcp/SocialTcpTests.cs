@@ -419,20 +419,26 @@ internal static class SocialTcpTests
             guest.Select(prepared: true); guest.Barrier();
             leader.Send(10, Build(w => { w.Write(guest.Id); w.Write((byte)0); w.Write(0u); w.Write(new byte[6]); }));
             leader.Expect(1, 10, [1]); guest.Expect(0, 2); guest.Expect(0, 7);
+            var observed = created.ToArray(); observed[2] = 1; observed[3] = 0;
+            guest.Send(1404, Query(guest.Id, kind: 0));
+            var observedLeader = guest.Expect(0, 2).Body;
+            That(U16(observedLeader, 121) == leader.Id, "入队前的主动查询先安装异区队长Actor");
+            guest.Expect(0, 9, observed); guest.Barrier();
             guest.Send(11, Build(w => { w.Write(leader.Id); w.Write((byte)0); w.Write(0u); }));
             guest.Expect(1, 11, [1, ..Build(w => w.Write(leader.Id)), 0]);
             leader.Batch((0, 2), (0, 2), (0, 153), (0, 11));
             byte[] joined = leader.Expect(0, 9).Body;
             leader.Batch((0, 11), (0, 153), (0, 26), (0, 2), (0, 8));
-            guest.Batch((0, 2), (0, 2), (0, 153), (0, 11)); guest.Expect(0, 9, joined);
+            guest.Batch((0, 2), (0, 2), (0, 153), (0, 11));
+            guest.Expect(0, 9, [2, 0, ..joined[2..9], 3, 0, ..joined[4..]]);
             guest.Batch((0, 11), (0, 153), (0, 26));
             byte[] remoteMember = observer.Expect(0, 2).Body;
             That(remoteMember[0] == 0 && U16(remoteMember, 121) == guest.Id,
                 "被动名册也先安装异区队员公开Actor，不创建同屏坐标或实体");
             observer.Expect(0, 9, joined);
-            // 本人打开目录时已有异区队友，查询不能再次安装队友Actor并改变队伍成员引用。
+            // 保持主动目录查询；正式名册必须先到，随后目录不能再次安装异区队友Actor。
             byte[] ownQuery = joined.ToArray(); ownQuery[2] = 1; ownQuery[3] = 0;
-            guest.Send(1404, Query(guest.Id, kind: 0)); guest.Expect(0, 9, ownQuery); guest.Barrier();
+            guest.Expect(0, 9, ownQuery); guest.Barrier();
             guest.Send(13); guest.Expect(1, 13, [1]); guest.Expect(0, 9);
             Bytes(OwnInformation(), created, "异区队员离开后保留原队长及设置");
             observer.Expect(0, 9, created);
