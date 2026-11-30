@@ -21,10 +21,6 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'DevelopmentCompleteRun.ps1')
 try {
     $Repository = [IO.Path]::GetFullPath($Repository); $Store = [IO.Path]::GetFullPath($Store)
-    if ($IsWindows -and $Action -eq 'Run' -and ($UseCache -or $ForceFresh -or $Mode -ne 'Dev' -or $PvfPath -or
-        $Groups.Count -eq 0 -or @($Groups | Where-Object { -not (Get-DevelopmentRuleProfile $_) }).Count)) {
-        throw 'Windows Run 仅支持明确选定的纯规则组实跑。完整范围和真实资源请使用原严格入口。'
-    }
     if ($Action -eq 'Run' -and ($StorageMaxBytes -or $StorageMaxFiles)) {
         . (Join-Path $PSScriptRoot 'DevelopmentStorageBudget.ps1')
         $storage=Test-DevelopmentStorageBudget (Get-DevelopmentStorageInventory $Store @($Repository)) $StorageMaxBytes $StorageMaxFiles
