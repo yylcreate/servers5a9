@@ -75,11 +75,21 @@ internal sealed class AvatarPresetService(ItemCatalog catalog, PremiumContractCa
         // 从未保存过的新格等价于空预设：客户端首次选择新橱窗的语义就是“解除所有装扮”，
         // 选中后该槽立即成为当前橱窗，后续穿戴变化实时回写。
         var preset = state.Find(slot) ?? new AvatarPreset(slot, string.Empty, []);
-        // 先按UID确认每个部位仍是同一件时装；任何一件被出售或替换都整笔拒绝，不穿一半。
+        // 已删除/分解的时装引用在应用时自动自愈移除；若UID仍存在但模板或类型已破坏，则整笔拒绝。
+        var validParts = ImmutableArray.CreateBuilder<AvatarPresetPart>(preset.Parts.Length);
         foreach (var part in preset.Parts)
-            if (Find(character.Inventory, part.ItemUid) is not { } item || item.Core.ItemId != part.ItemId ||
-                item.Core.Kind != ItemKind.Avatar)
+        {
+            var matches = character.Inventory.Items.Where(entry => entry.Uid == part.ItemUid).ToArray();
+            if (matches.Length == 0) continue;
+            if (matches.Length > 1 || matches[0] is not { Core.Kind: ItemKind.Avatar } item || item.Core.ItemId != part.ItemId)
                 return InventoryResult.Reject(Rejection);
+            validParts.Add(part);
+        }
+        if (validParts.Count != preset.Parts.Length)
+        {
+            preset = preset with { Parts = validParts.ToImmutable() };
+            state = state.With(preset);
+        }
         var working = character;
         long? deadline = null;
         // 先穿入目标实例：占用部位沿公共移动规则直接互换，空部位先穿会释放背包格。

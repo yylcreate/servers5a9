@@ -93,6 +93,17 @@ internal static class DungeonSettlementProtocolTests
             U32(doubled,4) == 0 && U32(doubled,8) == 0 && U32(doubled,12) == 10400 && U32(doubled,16) == 2 &&
             doubleEquipment.Item!.Value == 345 && doubleEquipment.ExtraItem == doubleEquipment.Item,
             "双倍装备保持品级和两个完整核心，显示数量2且金币首项为零占位");
+        var doubleOptions = options with { DoublePaidItems = true };
+        var daybreakSingle = bonus with { Gold = 0, Item = new(10305892, DfoServer.GameWorld.Items.ItemKind.Material, 50) };
+        var daybreakDoubled = DungeonCardRewardPolicy.DoubleItems(daybreakSingle);
+        That(daybreakDoubled.Item!.Value == 100 && daybreakDoubled.ExtraItem is null,
+            "黎明裂缝可堆叠奖励双倍后冻结实际数量为100");
+        byte[] daybreakSelected = DungeonSettlementPackets.CardSelected(new(doubleOptions, false, daybreakDoubled));
+        byte[] doubledEquipSelected = DungeonSettlementPackets.CardSelected(new(doubleOptions, false, doubleEquipment));
+        That(daybreakSelected.Length == 49 && daybreakSelected[3] == 2 && U32(daybreakSelected, 8) == 0 &&
+            U32(daybreakSelected, 12) == 10305892 && U32(daybreakSelected, 16) == 50 &&
+            doubledEquipSelected.Length == 49 && U32(doubledEquipSelected, 12) == 10400 && U32(doubledEquipSelected, 16) == 1,
+            "DoublePaidItems开启时ACK71对可堆叠和双倍装备均下发单份展示数量配合x2角标，金币项保持不变");
         byte[] noEquipment = DungeonSettlementPackets.CardSelected(new(options, true, equipment with { Item = null }));
         That(noEquipment.Length == 33 && noEquipment[3] == 0,
             "完全空付费牌使用零条目，不显示零金币或伪造补偿");
@@ -191,27 +202,30 @@ internal static class DungeonSettlementProtocolTests
             "35没有明细时条数为0，不能借旧的固定正文让客户端读出条目");
         // 领主行只读评分quartet第4槽（147），与151/155的对象明细互不替代。
         byte[] bossBody = DungeonSettlementPackets.EmptyCardReward(reward, 1200, 118, 120, null, 4400);
-        That(bossBody.Length == 218 && U32(bossBody, 147) == 4400 && U32(bossBody, 151) == 0 && U32(bossBody, 194) == 1200,
-            "35领主基础经验写入147槽；无对象明细时条数仍为0");
+        That(bossBody.Length == 218 && U32(bossBody, 139) == 0 && U32(bossBody, 143) == 0 &&
+            U32(bossBody, 147) == 4400 && U32(bossBody, 151) == 0 && U32(bossBody, 194) == 1200,
+            "35无随机精英时139为0，领主经验仍独立写入147槽；无对象明细时条数仍为0");
         var detailCardReward = new DungeonCardReward(123,
             new DfoServer.Game.Inventory.Models.ItemCore(10400, DfoServer.GameWorld.Items.ItemKind.Equipment, 345), "fixture", "fixture", 1);
-        byte[] detailCard = DungeonSettlementPackets.CardReward(reward, 1200, detailCardReward, objectExperience: entries,
-            monsterBossExperience: 4400, monsterFatigueBurningExperience: 116,
-            monsterGuildExperience: 121, monsterFatigueBuffExperience: 117, monsterPartyExperience: 113);
-        That(detailCard.Length == 250 && U32(detailCard, 147) == 4400 && U32(detailCard, 155) == 3587 && U32(detailCard, 159) == 211 &&
+        byte[] detailCard = ExclusiveDropPackets.ClearCard(reward, 1200, detailCardReward, enteredDungeonId: 3, objectExperience: entries,
+            monsterBossExperience: 4400, monsterFatigueBurningExperience: 116, monsterGuildExperience: 121,
+            monsterFatigueBuffExperience: 117, monsterPartyExperience: 113, monsterRandomChampionExperience: 246);
+        That(detailCard.Length == 250 && U32(detailCard, 139) == 246 && U32(detailCard, 143) == 0 &&
+            U32(detailCard, 147) == 4400 && U32(detailCard, 155) == 3587 && U32(detailCard, 159) == 211 &&
+            U32(detailCard, 163) == 3591 && U32(detailCard, 167) == 907 &&
             detailCard[172] == 2 && U32(detailCard, 173) == 0 && U32(detailCard, 177) == 123 &&
             detailCard[224] == 0 && U32(detailCard, 226) == 1200 && U32(detailCard, 77) == 116 &&
             U32(detailCard, 65) == 113 && U32(detailCard, 81) == 117 && U32(detailCard, 97) == 121 &&
             U32(detailCard, 238) == 107 && detailCard.AsSpan(242, 8).IndexOfAnyExcept((byte)0) == -1,
-            "35杀怪明细与免费席同时存在时两段动态长度都按各自8N平移");
+            "35随机精英合计单独写139，Named对象明细与免费席动态区不受影响");
         var members = new DungeonCardView?[8];
         members[3] = new(null, true, null) { Slot = 3, Free = detailCardReward, BlackDiamond = detailCardReward };
         foreach (byte slot in Enumerable.Range(0, 8).Select(value => (byte)value))
         {
             var memberCard = DungeonSettlementPackets.CardReward(reward, 1200, detailCardReward,
-                blackDiamond: detailCardReward, objectExperience: entries, slot: slot);
+                blackDiamond: detailCardReward, objectExperience: entries, slot: slot, monsterRandomChampionExperience: 324);
             var partyCard = DungeonSettlementPackets.PartyCardReward(memberCard, slot, members);
-            That(U32(memberCard, memberCard.Length - 12) == 107 && U32(partyCard, partyCard.Length - 12) == 107 &&
+            That(U32(partyCard, 139) == 324 && U32(memberCard, memberCard.Length - 12) == 107 && U32(partyCard, partyCard.Length - 12) == 107 &&
                 U32(partyCard, partyCard.Length - 24) == 1200 && partyCard.AsSpan(partyCard.Length - 8).IndexOfAnyExcept((byte)0) == -1,
                 "35各成员席位、双奖励和队友扩展后最终冒险团槽保持已提交金额，杀怪合计与八bool不串位");
         }

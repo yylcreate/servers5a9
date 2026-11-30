@@ -193,7 +193,8 @@ internal sealed class TcpTestFixture : IAsyncDisposable
             DataDirectory = Path.Combine(Root, "Data"),
             PvfPath = sharedResourcePath ? source.PvfPath : Path.Combine(Root, "Data", "Pvf", "Script.pvf"),
             LogDirectory = Path.Combine(Root, "Logs"),
-            SessionTtlSeconds = 300
+            SessionTtlSeconds = 300,
+            CardSelectionWindow = source.CardSelectionWindow ?? TimeSpan.Zero
         };
         if (resources is not null)
         {

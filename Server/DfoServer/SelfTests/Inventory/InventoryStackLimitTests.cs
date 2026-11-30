@@ -51,8 +51,37 @@ internal static class InventoryStackLimitTests
         var granted = Grant(current, new InventoryReward(potion.Id, 2));
         check(granted.Accepted && granted.Plan!.After.Find(old.Position) == old with { Core = old.Core with { Value = potion.StackLimit } } &&
             granted.Plan.After.Find(later.Position) == later, "grant chooses first compatible slot and preserves its UID and sorting lock");
-        check(!Grant(current, new InventoryReward(potion.Id, 3)).Accepted && !Grant(empty, new InventoryReward(potion.Id, potion.StackLimit + 1)).Accepted,
-            "automatic grant does not partially fill or split an oversized insertion");
+        var spilledToLater = Grant(current, new InventoryReward(potion.Id, 3));
+        check(spilledToLater.Accepted && spilledToLater.Plan!.OverflowItems.IsEmpty &&
+            spilledToLater.Plan.After.Items.Length == 2 &&
+            spilledToLater.Plan.After.Find(old.Position) == old with { Core = old.Core with { Value = potion.StackLimit } } &&
+            spilledToLater.Plan.After.Find(later.Position) == later with { Core = later.Core with { Value = 6 } },
+            "non-overflow grant fills first compatible stack and spills remainder into next compatible stack");
+        var singleStack = Role(old);
+        var spilledToFree = Grant(singleStack, new InventoryReward(potion.Id, 3));
+        check(spilledToFree.Accepted && spilledToFree.Plan!.OverflowItems.IsEmpty &&
+            spilledToFree.Plan.After.Items.Length == 2 &&
+            spilledToFree.Plan.After.Find(old.Position) == old with { Core = old.Core with { Value = potion.StackLimit } } &&
+            spilledToFree.Plan.After.Find(Bag(65)) is { Uid: 0, Core: { ItemId: var freeId, Count: 1 } } && freeId == potion.Id,
+            "non-overflow grant fills sole compatible stack and places remainder into first free slot on page");
+        var consumableRange = ItemSlotBoundService.Range(ItemKind.Consumable, empty.Inventory);
+        var secondPartial = new InventoryItem(103, Bag(65), core with { Value = potion.StackLimit - 1 });
+        var fullConsumablePage = Enumerable.Range(consumableRange.Start + 1, consumableRange.End - consumableRange.Start)
+            .Select(slot => new InventoryItem(1000 + slot, Bag((short)slot), core with { Value = potion.StackLimit }))
+            .ToArray();
+        var fullPageRole = Role([old, secondPartial, .. fullConsumablePage]);
+        var fullPageFit = Grant(fullPageRole, new InventoryReward(potion.Id, 3));
+        check(fullPageFit.Accepted && fullPageFit.Plan!.OverflowItems.IsEmpty &&
+            fullPageFit.Plan.After.Find(old.Position) == old with { Core = old.Core with { Value = potion.StackLimit } } &&
+            fullPageFit.Plan.After.Find(secondPartial.Position) == secondPartial with { Core = secondPartial.Core with { Value = potion.StackLimit } },
+            "full page succeeds when combined compatible stack capacity meets reward count");
+        var fullPageReject = Grant(fullPageRole, new InventoryReward(potion.Id, 4));
+        check(fullPageReject is { Accepted: false, Error: 17, Plan: null } &&
+            fullPageRole.Inventory.Find(old.Position) == old &&
+            fullPageRole.Inventory.Find(secondPartial.Position) == secondPartial,
+            "full page with insufficient combined compatible capacity rejects atomically with Error 17 and no partial fill");
+        check(Grant(empty, new InventoryReward(potion.Id, potion.StackLimit + 1)) is { Accepted: false, Error: 17, Plan: null },
+            "single-row automatic grant exceeding stack limit is still rejected");
         var differentExpiry = old with { Core = old.Core with { ExpireTime = (int)now.AddDays(1).ToUnixTimeSeconds() } };
         check(Grant(Role(differentExpiry), new InventoryReward(potion.Id, 1)).Plan!.After.Items.Length == 2,
             "different asset properties remain separate stacks rather than being overwritten");

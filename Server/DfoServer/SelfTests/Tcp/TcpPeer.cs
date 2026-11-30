@@ -264,14 +264,19 @@ internal sealed partial class TcpPeer : IDisposable
         var packet = Read();
         if (packet is { Kind: 0, Opcode: 36 })
         {
-            TestCheck.That(packet.Body.Length == 10, "正式疲劳通知保留五个u16的10字节合同");
-            var battery = fixture!.Query("SELECT COALESCE((SELECT buff FROM character_fatigue_battery WHERE character_id=$p0),0)", Id);
-            TestCheck.That(U16(packet.Body, 0) <= U16(packet.Body, 2) &&
-                U16(packet.Body, 6) == Convert.ToInt64(battery.Single()[0]),
-                "疲劳已用不超过上限，第四WORD独立匹配已提交电量");
+            ValidateFatigue(packet);
             return;
         }
         pushedBack = packet;
+    }
+
+    public void ValidateFatigue(WirePacket packet)
+    {
+        TestCheck.That(packet.Body.Length == 10, "正式疲劳通知保留五个u16的10字节合同");
+        var battery = fixture!.Query("SELECT COALESCE((SELECT buff FROM character_fatigue_battery WHERE character_id=$p0),0)", Id);
+        TestCheck.That(U16(packet.Body, 0) <= U16(packet.Body, 2) &&
+            U16(packet.Body, 6) == Convert.ToInt64(battery.Single()[0]),
+            "疲劳已用不超过上限，第四WORD独立匹配已提交电量");
     }
 
     void ReadStoryBooks(byte[] body)

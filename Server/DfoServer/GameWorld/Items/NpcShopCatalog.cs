@@ -79,6 +79,13 @@ internal sealed class NpcShopCatalog
     public FrozenSet<int> Stock(int npcId) => Shops.Values.Where(shop => shop.NpcId == npcId)
         .SelectMany(shop => shop.Items).ToFrozenSet();
 
+    internal FrozenSet<int> CommonExchangeMaterials(ItemCatalog items) =>
+        Shops.Values.Where(shop => !shop.Raid).SelectMany(shop => shop.Items)
+            .Concat(Trading.Values.SelectMany(products => products.Keys)).Distinct()
+            .SelectMany(id => items.ReadShopMaterials(id)).Select(cost => cost.ItemId).Distinct()
+            .Where(id => items.TryGet(id, out var template) && template.AccountMaterial is { CommonInventory: true })
+            .ToFrozenSet();
+
     // 攻坚商店不校验商人：实机同一家店的不同入口 NPC 声明并不统一——
     // 卢克的艾丽卡(460)有 [raid shop]，超时空漩涡的假面骑士(619)只有 [move town]，
     // 而客户端照样能开出该店。入口由客户端 UI 决定，服务端只核对商品是否属于该店。
@@ -185,11 +192,9 @@ internal sealed record ItemShopPrice(int Gold, int SellGold, ImmutableArray<Item
     {
         int Read(string tag, int fallback = 0) => Integers(text.Section(tag)).FirstOrDefault(fallback);
         int price = Read("price", -1), value = Read("value", -1);
-        int[] material = Integers(text.Section("need material"));
-        if (material.Length % 2 != 0 || material.Any(value => value <= 0))
-            throw new InvalidDataException("NPC 兑换材料定义无效");
+        var materials = ReadMaterials(text);
         // 材料兑换只按 price + add price 收金币，value 是卖价依据，不能当作兑换费用。
-        long gold = material.Length != 0 ? price < 0 ? 0 : (long)price + Read("add price") : price >= 0 ? price : value;
+        long gold = materials.Length != 0 ? price < 0 ? 0 : (long)price + Read("add price") : price >= 0 ? price : value;
         gold = Math.Clamp(gold, 0, int.MaxValue);
         int sell = equipment ? 0 : Math.Max(0, value >= 0 ? value / 5 : price / 5);
         bool resetDaily = text.Has("reset daily purchase item"), resetMonthly = text.Has("reset monthly purchase item");
@@ -259,7 +264,6 @@ internal sealed record ItemShopPrice(int Gold, int SellGold, ImmutableArray<Item
                 throw new InvalidDataException("NPC 收购上限定义无效");
             saleLimit = new(true, count);
         }
-        var materials = Enumerable.Range(0, material.Length / 2).Select(index => new ItemMaterialCost(material[index * 2], material[index * 2 + 1])).ToImmutableArray();
         var result = new ItemShopPrice((int)gold, sell, materials, limit)
         {
             EquipmentValue = equipment ? value >= 0 ? value : (int)gold : null,
@@ -269,5 +273,14 @@ internal sealed record ItemShopPrice(int Gold, int SellGold, ImmutableArray<Item
             UnresolvedPurchaseLimits = unresolvedLimits.ToImmutable()
         };
         return equipment ? result with { SellGold = result.GetSellGold(0, 0) } : result;
+    }
+
+    internal static ImmutableArray<ItemMaterialCost> ReadMaterials(PvfDocument text)
+    {
+        int[] values = Integers(text.Section("need material"));
+        if (values.Length % 2 != 0 || values.Any(value => value <= 0))
+            throw new InvalidDataException("NPC 兑换材料定义无效");
+        return Enumerable.Range(0, values.Length / 2)
+            .Select(index => new ItemMaterialCost(values[index * 2], values[index * 2 + 1])).ToImmutableArray();
     }
 }

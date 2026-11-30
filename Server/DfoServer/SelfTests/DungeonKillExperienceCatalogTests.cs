@@ -20,11 +20,12 @@ internal static class DungeonKillExperienceCatalogTests
             DungeonKillExperiencePolicy.Calculate(72, 1, 1.3f, 1, 3, 3) == 93 &&
             DungeonKillExperiencePolicy.Calculate(95, 1, 1.3f, 1, 3, 5) == 137,
             "真实Lv3和相对Lv5怪物的104/93/137经验");
-        string Resolve(int id) => id switch { 1 => "[dungeon difficulty exp bonusrate]", 3 => "[party user number exp bonusrate]",
-            _ => "[monster exp bonusrate]" };
+        string Resolve(int id) => id switch { 1 => "[dungeon difficulty exp bonusrate]", 2 => "[drop bonusrate of monster kind]",
+            3 => "[party user number exp bonusrate]", _ => "[monster exp bonusrate]" };
         PvfToken[] table = [new(0, 1), new(0, 30)];
         PvfToken[] server = [new(3, 1), new(2, BitConverter.SingleToInt32Bits(1.3f)), new(0, 2), new(2, BitConverter.SingleToInt32Bits(2.5f)),
-            new(0, 3), new(0, 4), new(3, 2), new(0, 1)];
+            new(0, 3), new(0, 4), new(3, 2), new(0, 1), new(0, 2), new(0, 2), new(0, 4),
+            new(3, 4), new(0, 99)];
         var catalog = DungeonKillExperienceCatalog.Parse(table, server, Resolve);
         That(catalog.GetPartyRate(2) == 1, "缺可选人数倍率不虚构组队分量或阻断已有经验");
         PvfToken[] party = [new(3, 3), new(0, 1), new(2, BitConverter.SingleToInt32Bits(1.5f)),
@@ -35,13 +36,20 @@ internal static class DungeonKillExperienceCatalogTests
             "人数显示倍率读取实际资源，可保留非整数而不是写死人数");
         Reject<InvalidDataException>(() => DungeonKillExperienceCatalog.Parse(table, [..server, ..party[..^1]], Resolve), "残缺人数倍率拒绝");
         Reject<InvalidDataException>(() => DungeonKillExperienceCatalog.Parse(table, [..server, ..party, ..party], Resolve), "重复人数倍率拒绝");
-        That(catalog.GetMonsterRate(0, true) == 3 && catalog.GetMonsterRate(3, true) == 1 &&
-            catalog.GetMonsterRate(9, false) == 1 && catalog.GetDifficultyRate(5) == 1,
-            "单项怪物倍率覆盖Boss及越界类型，精英三倍不加在Boss上");
+        That(Enumerable.Range(0, 4).Select(type => catalog.GetMonsterRate((byte)type, false)).SequenceEqual([1f, 2f, 2f, 4f]) &&
+            catalog.GetMonsterRate(0, true) == 3 && catalog.GetMonsterRate(1, true) == 6 &&
+            catalog.GetMonsterRate(3, true) == 4 && catalog.GetMonsterRate(9, false) == 1 && catalog.GetDifficultyRate(5) == 1,
+            "品级倍率取实际四值，忽略旧单值词条；Named乘三不叠领主或改变越界处理");
+        var withoutRank = DungeonKillExperienceCatalog.Parse(table, [.. server[..6], new(3, 4), new(0, 99)], Resolve);
+        That(withoutRank.GetMonsterRate(3, false) == 1 && withoutRank.GetMonsterRate(0, true) == 3,
+            "旧资源缺品级表时使用中性倍率，不回落到monster exp bonusrate");
         That(DungeonKillExperiencePolicy.Calculate(100, 1, 1.3f, catalog.GetMonsterRate(0, true), 20, 20) == 390,
             "非Boss精英按资源品级倍率再乘三");
         Reject<InvalidDataException>(() => DungeonKillExperienceCatalog.Parse(table, [], Resolve), "缺倍率拒绝");
-        Reject<InvalidDataException>(() => DungeonKillExperienceCatalog.Parse(table, server[..^1], Resolve), "空怪物倍率拒绝");
+        Reject<InvalidDataException>(() => DungeonKillExperienceCatalog.Parse(table, server[..7], Resolve), "空品级倍率表拒绝");
+        Reject<InvalidDataException>(() => DungeonKillExperienceCatalog.Parse(table, server[..10], Resolve), "残缺品级倍率表拒绝");
+        Reject<InvalidDataException>(() => DungeonKillExperienceCatalog.Parse(table, [.. server, .. server[6..11]], Resolve),
+            "重复品级倍率表拒绝");
         Reject<InvalidDataException>(() => DungeonKillExperiencePolicy.Calculate(100, float.NaN, 1, 1, 1, 1), "非法权重拒绝");
         Reject<InvalidDataException>(() => DungeonKillExperiencePolicy.Calculate(100, 1, -1, 1, 1, 1), "负倍率拒绝");
         Reject<InvalidDataException>(() => DungeonKillExperiencePolicy.Calculate(int.MaxValue, 1, 1, 1, 1, 1),
@@ -79,11 +87,14 @@ internal static class DungeonKillExperienceCatalogTests
         That(DungeonKillExperienceCatalog.GetDungeonWeight(dungeon) == 1 && DungeonKillExperienceCatalog.GetNamedMonsters(dungeon).Count == 0,
             "当前副本缺权重和精英声明时采用中性值");
         float[] difficulty = [1.3f, 2, 2.5f, 3, 4];
-        uint[] sameLevel = [93, 144, 180, 216, 288];
+        uint[] sameLevel = [93, 144, 180, 216, 288], bossSameLevel = [374, 576, 720, 864, 1152];
+        That(Enumerable.Range(0, 4).Select(type => table.GetMonsterRate((byte)type, false)).SequenceEqual([1f, 2f, 2f, 4f]),
+            "匹配PVF实际含普通、精英、超级精英和领主倍率1/2/2/4");
         for (byte index = 0; index < difficulty.Length; index++)
             That(table.GetDifficultyRate(index) == difficulty[index] &&
-                DungeonKillExperiencePolicy.Calculate(72, 1, table.GetDifficultyRate(index), table.GetMonsterRate(3, false), 3, 3) == sameLevel[index],
-                "匹配PVF五项难度及Boss基础倍率 " + index);
+                DungeonKillExperiencePolicy.Calculate(72, 1, table.GetDifficultyRate(index), table.GetMonsterRate(0, false), 3, 3) == sameLevel[index] &&
+                DungeonKillExperiencePolicy.Calculate(72, 1, table.GetDifficultyRate(index), table.GetMonsterRate(3, false), 3, 3) == bossSameLevel[index],
+                "匹配PVF五项难度下普通和Boss基础倍率及取整 " + index);
         That(DungeonKillExperienceCatalog.GetDungeonWeight(dungeon with { RawSections = [new("experience increasing point", [new(0, -1)])] }) == 1 &&
             DungeonKillExperienceCatalog.GetDungeonWeight(dungeon with { RawSections = [new("experience increasing point", [new(2, BitConverter.SingleToInt32Bits(1.25f))])] }) == 1.25f &&
             DungeonKillExperienceCatalog.GetNamedMonsters(dungeon with { RawSections = [new("named monster", [new(0, 1), new(0, 2)])] }).SequenceEqual([1, 2]),

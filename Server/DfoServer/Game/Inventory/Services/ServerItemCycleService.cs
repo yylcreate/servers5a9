@@ -70,26 +70,42 @@ internal sealed class ServerItemCycleService(ServerItemUsageCatalog rules, ItemC
                 account && previous is { } saved && (saved.Day > day || saved.Day == day && (saved.Completed || saved.CharacterId != character.Id)) ||
                 !account && refillDays.Any(saved => saved.ItemId == rule.ItemId && saved.Day >= day)) return;
             bool success = true;
-            if (account && rule.Count == 0)
+            bool clear = account && rule.Count == 0;
+            ItemTemplate? template = null;
+            if (clear)
+                items.TryGet(rule.ItemId, out template);
+            else if (rule.Count > 0 && !reset.Contains(rule.ItemId))
+                template = items.Get(rule.ItemId);
+
+            bool commonTopUp = account && template is
+                ({ AccountMaterial.CommonInventory: true } or { AccountMaterial: null, AccountCommonItem: true });
+            if (clear && !commonTopUp)
             {
                 reset.Add(rule.ItemId);
                 after = after with { Items = after.Items.Where(item => item.Core.ItemId != rule.ItemId).ToImmutableArray() };
             }
-            else if (rule.Count > 0 && !reset.Contains(rule.ItemId))
+            else if (rule.Count > 0 && template is not null)
             {
-                var source = after.Items.FirstOrDefault(item => item.Position.List == InventoryListType.Main && item.Core.ItemId == rule.ItemId);
-                var template = items.Get(rule.ItemId);
-                if (onlyTopUp)
+                if (onlyTopUp || commonTopUp)
                 {
-                    long owned = after.Items.Where(item => item.Position.List == InventoryListType.Main && item.Core.ItemId == rule.ItemId)
-                        .Sum(item => (long)item.Core.Count);
+                    // 共通余额在45只是显示；只有实体型物品才按45的未过期堆叠计数。
+                    var list = commonTopUp ? InventoryListType.AccountCommon : InventoryListType.Main;
+                    long utcSeconds = now.ToUnixTimeSeconds();
+                    long owned = commonTopUp && template.AccountMaterial is { CommonInventory: true }
+                        ? after.AccountWallet.Material(rule.ItemId).Balance
+                        : after.Items.Where(item => item.Position.List == list && item.Core.ItemId == rule.ItemId &&
+                            (!commonTopUp || !item.IsExpired(utcSeconds))).Sum(item => (long)item.Core.Count);
                     int needed = checked((int)Math.Max(0, rule.Count - owned));
-                    var grant = InventoryRewardGrantService.TryGrantBatch(character with { Inventory = after },
-                        needed == 0 ? [] : [new(rule.ItemId, needed)], items, gold, pieces, now, allowOverflowMail: false);
-                    if (!grant.Accepted) success = false;
-                    else after = grant.Plan!.After;
+                    if (needed > 0)
+                    {
+                        var grant = InventoryRewardGrantService.TryGrantBatch(character with { Inventory = after },
+                            [new(rule.ItemId, needed)], items, gold, pieces, now, allowOverflowMail: false);
+                        if (!grant.Accepted) success = false;
+                        else after = grant.Plan!.After;
+                    }
                 }
-                else if (source is { Core.IsStackable: true })
+                else if (after.Items.FirstOrDefault(item => item.Position.List == InventoryListType.Main &&
+                    item.Core.ItemId == rule.ItemId) is { Core.IsStackable: true } source)
                 {
                     if (rule.Count > template.StackLimit) success = false;
                     // 数量赋值而非累加；原UID、期限和完整核心保持不变。

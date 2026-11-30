@@ -37,6 +37,9 @@ internal sealed partial class GameSession
         public uint? MailId { get; set; }
         public GuildDungeonProgress? GuildDungeon { get; set; }
         public bool AutoRevealScheduled { get; set; }
+        public long? CardWindowOpenedAt { get; set; }
+        public TimeSpan CardWindowDuration { get; set; }
+        public bool CardChoicesLocked { get; set; }
         public DungeonCardReward? BlackDiamond { get; set; }
         public DungeonCardReward? Paid { get; set; }
         public byte? PaidCard { get; set; }
@@ -346,6 +349,7 @@ internal sealed partial class GameSession
                 MonsterGuildExperience = dungeon.KillGuildExperience,
                 MonsterFatigueBuffExperience = dungeon.KillFatigueBuffExperience,
                 MonsterPartyExperience = dungeon.KillPartyExperience,
+                MonsterRandomChampionExperience = dungeon.KillRandomChampionExperience,
                 MonsterBossExperience = dungeon.KillBossExperience,
                 MonsterExperienceEntries = [.. dungeon.KillObjectExperience]
             }, Selected!)
@@ -523,7 +527,10 @@ internal sealed partial class GameSession
         return FormalReceipt();
     });
 
-    public FormalFreeCardResult? SelectFormalDungeonFreeCard(byte row, byte card) => owner.Execute<FormalFreeCardResult?>(() =>
+    public FormalFreeCardResult? SelectFormalDungeonFreeCard(byte row, byte card) =>
+        owner.Execute(() => SelectFormalDungeonFreeCardCore(row, card, automatic: false));
+
+    FormalFreeCardResult? SelectFormalDungeonFreeCardCore(byte row, byte card, bool automatic)
     {
         if (!Ready || Phase != SessionPhase.Settlement || formalDungeon?.Entry.IsTournament == true || formalDungeon?.Entry.IsCosmo == true || formalDungeon?.Entry.Maze.IsGriefTower == true ||
             formalDungeon?.Entry.IsDazzlementTower == true || formalDungeon?.Entry.IsBossRush == true ||
@@ -533,6 +540,7 @@ internal sealed partial class GameSession
             return null;
         if (settlement.SelectedCard is not null)
             return new(FormalReceipt(), null, settlement.MailId, true);
+        if (!automatic && settlement.Claim is null && CardChoicesClosed(settlement)) return null;
         InventoryResult? inventory = null;
         bool duplicate = false;
         if (settlement.Pending.Card is { } frozen)
@@ -561,7 +569,11 @@ internal sealed partial class GameSession
         }
         settlement.SelectedCard = card;
         return new(FormalReceipt(), inventory, settlement.MailId, duplicate);
-    });
+    }
+
+    bool CardChoicesClosed(FormalSettlement settlement) => settlement.CardChoicesLocked ||
+        settlement.CardWindowOpenedAt is { } opened &&
+        (timeProvider ?? TimeProvider.System).GetElapsedTime(opened) >= settlement.CardWindowDuration;
 
     public bool ScheduleFormalDungeonCard(FormalDungeonReceipt receipt) => owner.Execute(() =>
     {
@@ -571,11 +583,33 @@ internal sealed partial class GameSession
         return true;
     });
 
+    public bool OpenFormalDungeonCardWindow(FormalDungeonReceipt receipt, long openedAt, TimeSpan duration) => owner.Execute(() =>
+    {
+        if (!MatchesCardInstance(receipt) || formalDungeon?.Settlement is not { AutoRevealScheduled: true,
+            CardWindowOpenedAt: null, CardChoicesLocked: false } settlement) return false;
+        settlement.CardWindowOpenedAt = openedAt;
+        settlement.CardWindowDuration = duration;
+        return true;
+    });
+
+    public bool LockFormalDungeonCardChoices(FormalDungeonReceipt receipt) => owner.Execute(() =>
+    {
+        if (!MatchesCardInstance(receipt) || formalDungeon?.Settlement is not { Committed: true, CardsShown: true } settlement)
+            return false;
+        settlement.CardChoicesLocked = true;
+        return true;
+    });
+
+    // 库存与金币属于同一选角，已排队的顺序同步可以在回城ACK之前送达；不向新选角发布。
+    internal bool CanContinueCardRewardPublication(InventoryCommitReceipt receipt) => owner.Execute(() =>
+        Ready && receipt.Generation == owner.Generation && receipt.SelectionEpoch == SelectionEpoch && Selected?.Id == receipt.Character.Id);
+
     public FormalFreeCardResult? RevealFormalDungeonCard(FormalDungeonReceipt receipt) => owner.Execute<FormalFreeCardResult?>(() =>
     {
-        if (!MatchesCardInstance(receipt) || formalDungeon?.Settlement is not { Committed: true, CardsShown: true, SelectedCard: null })
+        if (!MatchesCardInstance(receipt) || formalDungeon?.Settlement is not { Committed: true, CardsShown: true, SelectedCard: null } settlement)
             return null;
-        return SelectFormalDungeonFreeCard(0, formalDungeon.PartySlot);
+        byte choice = settlement.Claim is { Side: 0 } pending ? pending.Choice : formalDungeon.PartySlot;
+        return SelectFormalDungeonFreeCardCore(0, choice, automatic: true);
     });
 
     bool MatchesCardInstance(FormalDungeonReceipt receipt) => Ready && Phase == SessionPhase.Settlement &&
@@ -614,7 +648,7 @@ internal sealed partial class GameSession
         var now = utcNow ?? (timeProvider ?? TimeProvider.System).GetUtcNow();
         if (settlement.Paid is not null) return settlement.PaidCard == choice
             ? new FormalPaidCardResult(FormalReceipt() with { BattlePassMissionClock = timeProvider ?? TimeProvider.System },settlement.Paid,null,null,true) : null;
-        if (Selected.Inventory.Gold < options.Price) return null;
+        if ((settlement.Claim is null && CardChoicesClosed(settlement)) || Selected.Inventory.Gold < options.Price) return null;
         var claim = settlement.Claim ??= new(Selected, 1, cards.PlanDelivery(Selected,[options.Paid],Selected.Level,options.Price,now), now)
             { Choice = choice };
         var before = claim.Expected;

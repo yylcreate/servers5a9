@@ -199,6 +199,13 @@ internal sealed class DungeonRoomCatalog
     public DungeonRoomDefinition WithLostLandWarps(DungeonRoomDefinition room)
     {
         var warps = new List<DungeonLostLandWarp>();
+        try
+        {
+            if (DungeonLostLandGuardianGate.Read(room, passiveObjects,
+                file => archive.Contains(file) ? archive.ReadTokens(file) : [], archive.ResolveString) is { } guardianGate)
+                warps.Add(guardianGate);
+        }
+        catch (InvalidDataException) { }
         for (int ordinal = 0; ordinal < room.PassiveObjects.Count; ordinal++)
         {
             var source = room.PassiveObjects[ordinal];
@@ -211,7 +218,11 @@ internal sealed class DungeonRoomCatalog
                 string path = PvfArchive.NormalizePath(objectPath[..(objectPath.LastIndexOf('/') + 1)] + action);
                 if (!path.StartsWith("passiveobject/",StringComparison.Ordinal) || !path.EndsWith(".act",StringComparison.Ordinal) ||
                     !archive.Contains(path)) continue;
-                if (DungeonLostLandWarpRules.UnconditionalMove(archive.ReadTokens(path),archive.ResolveString) is { } move)
+                // 纠纷之森两扇守卫门的传送物件使用资源中的35格触发范围。
+                int range = (source.ObjectId, path) is
+                    (37052, "passiveobject/actionobject/map/lostland/movemap/action/basic8.act") or
+                    (37053, "passiveobject/actionobject/map/lostland/movemap/action/basic9.act") ? 35 : 40;
+                if (DungeonLostLandWarpRules.UnconditionalMove(archive.ReadTokens(path), archive.ResolveString, range) is { } move)
                     warps.Add(new(ordinal,source.ObjectId,objectPath,path,move.Destination,move.PlayerX,move.PlayerY));
                 else if (DungeonLostLandWhirlwind.Read(ordinal,source,passiveObjects,
                     file => archive.Contains(file) ? archive.ReadTokens(file) : [],archive.ResolveString) is { } whirlwind)
@@ -238,7 +249,8 @@ internal sealed class DungeonRoomCatalog
         for (int at = 0; at < tokens.Count; at++)
         {
             if (tokens[at].Type != 3 || resolve(tokens[at].Value) != "[is named monster]") continue;
-            if (found || at + 1 >= tokens.Count || tokens[at + 1] is not { Type: 0, Value: 1 } ||
+            // 资源可能重复同一有效Named标记；残缺或相互冲突的声明不认作Named。
+            if (at + 1 >= tokens.Count || tokens[at + 1] is not { Type: 0, Value: 1 } ||
                 at + 2 < tokens.Count && tokens[at + 2].Type != 3) return false;
             found = true;
         }

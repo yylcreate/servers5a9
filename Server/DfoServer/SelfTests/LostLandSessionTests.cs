@@ -27,6 +27,31 @@ internal static class LostLandSessionTests
         VerifyRescueSources(pvf,rooms);
         VerifyCrevasseSources(pvf,rooms);
         VerifyLabGateSources(pvf,rooms);
+        foreach (var (point, mapId, path, monster) in new (DungeonPoint, int, string, int)[]
+        {
+            (new(7, 8), 11219, "forgotten_land_hiden/forgotten_land_hiden6.map", 69700),
+            (new(2, 9), 38045, "lost_land/distraction_forest/38045(0,3)hidden.map", 69701),
+            (new(6, 1), 38000, "lost_land/snowflower_mountain/38000(0,0)boss.map", 69702),
+            (new(1, 2), 38062, "lost_land/disappeared_town/38062(0,0)hidden.map", 69703),
+            (new(1, 1), 11232, "forgotten_land_jungle_h/forgotten_land_jungle_h4.map", 69704),
+            (new(6, 9), 38047, "lost_land/distraction_forest/38047(4,3)hidden.map", 69708)
+        })
+        {
+            var room = rooms.Get(new("map", point, mapId, "map/" + path));
+            var warp = rooms.WithLostLandWarps(room).LostLandWarps.SingleOrDefault(row => row.ObjectId == 18185);
+            That(warp is { Destination: { X: 7, Y: 0 }, PlayerX: 446, PlayerY: 237 } &&
+                warp.RequiredDeadMonsterId == monster, "镇塔护卫死亡ACT生成通往最终房的传送门：" + mapId);
+        }
+        foreach (var (id, path, objectId, destination) in new[]
+        {
+            (38030, "38030(0,0)normal.map", 37052, new DungeonPoint(3, 9)),
+            (38040, "38040(0,2)normal.map", 37053, new DungeonPoint(5, 9))
+        })
+        {
+            var map = new DungeonMap("normal", new(0, 0), id, "map/lost_land/distraction_forest/" + path);
+            var warp = rooms.WithLostLandWarps(rooms.Get(map)).LostLandWarps.Single(row => row.ObjectId == objectId);
+            That(warp.Destination == destination, "纠纷之森只接纳两扇真实守卫门的35格传送规则");
+        }
         var incounts = DungeonIncountCatalog.Load(pvf);
         using var f = new QuestSceneTests.Fixture(towns, characters, SelfTestCatalogs.SkillLearning(pvf),
             SelfTestCatalogs.Growth(pvf), SelfTestCatalogs.Quests(pvf), false, level: 95, job: 4,

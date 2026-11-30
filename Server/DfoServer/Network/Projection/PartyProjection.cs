@@ -47,6 +47,9 @@ internal static class PartyProjection
             var channel = party.Members[0].Identity.Channel;
             var members = party.Members.Select(m => (m.Slot, m.Actor.Character.Id)).ToArray();
             byte[] Realtime() => PartyPackets.Realtime(party.Members.Select(m => (m.Actor.Character.Id, m.Slot)).ToArray());
+            long membership = notice.Recipient.ExistingPartyJoinVersion;
+            bool joiningExisting = (notice.Kind is PartyNoticeKind.Updated or PartyNoticeKind.SceneChanged or PartyNoticeKind.LeaderChanged) &&
+                notice.Recipient.Actor.Session.PartyDungeon is null && context.PartyJoinRosterPending(membership);
             if (notice.Kind == PartyNoticeKind.FrameChanged && notice.Peer is { } changed)
             {
                 // 仓库回执不更新Data+488；先安装变化者，再由名册消费者重绘边框。
@@ -69,7 +72,7 @@ internal static class PartyProjection
                     checked((byte)channel.Number), members, party.Leader, party.Settings), "party_frame_members", () => actorPrepared && Guard());
                 return;
             }
-            if (notice.Kind == PartyNoticeKind.SceneChanged)
+            if (notice.Kind == PartyNoticeKind.SceneChanged && !joiningExisting)
             {
                 // 只恢复切区者的队伍栏；重复Actor会替换客户端成员引用并触发入队音效。
                 Post(NotiPacketType.PARTY_INFO, PartyPackets.Information(party.Id, channel.ServerIndex,
@@ -77,7 +80,7 @@ internal static class PartyProjection
                 Post(NotiPacketType.PARTY_MEMBER_REALTIME_INFO, Realtime(), "party_scene_realtime");
                 return;
             }
-            if (notice.Kind == PartyNoticeKind.LeaderChanged)
+            if (notice.Kind == PartyNoticeKind.LeaderChanged && !joiningExisting)
             {
                 Post(NotiPacketType.UDP_HOST, PartyPackets.Host(party.Leader), "party_host");
                 Post(NotiPacketType.PARTY_INFO, PartyPackets.Members(party.Id, channel.ServerIndex,
@@ -93,7 +96,8 @@ internal static class PartyProjection
                 Post(NotiPacketType.UDP_HOST, PartyPackets.Host(party.Leader), "party_dungeon_members_host");
                 return;
             }
-            if (notice.Kind == PartyNoticeKind.Updated)
+            bool fullUpdate = notice.Kind == PartyNoticeKind.Updated || joiningExisting;
+            if (fullUpdate)
             {
                 foreach (var member in party.Members)
                     if (member.Actor.Session.PublicCharacter(member.Actor.Character.Id) is { } current) Actor(current);
@@ -102,7 +106,7 @@ internal static class PartyProjection
             }
             byte[] Endpoints() => PartyPackets.Endpoints(party.Members.Where(m => m.Actor.Session.PartyEndpoint is not null)
                 .Select(m => new PartyEndpointRow(m.Actor.Character.Id, m.Actor.Session.PartyEndpoint!, m.Actor.Session.PeerAccount)).ToArray());
-            if (notice.Kind is PartyNoticeKind.Updated or PartyNoticeKind.Endpoints)
+            if (fullUpdate || notice.Kind == PartyNoticeKind.Endpoints)
             {
                 Post(NotiPacketType.USER_UDP_IP_PORT, Endpoints(), "party_endpoints");
             }
@@ -110,10 +114,19 @@ internal static class PartyProjection
             // 原生WALKOUT先按旧槽查Actor；清名册后再通知会静默。两帧共用原接收者守卫。
             if (notice.Kind == PartyNoticeKind.Removed && notice.RemovalReason == PartyRemovalReason.Kicked)
                 Post(NotiPacketType.WALKOUT, PartyPackets.Kicked(notice.Recipient.Slot), "party_kicked");
-            Post(NotiPacketType.PARTY_INFO, PartyPackets.Information(party.Id, channel.ServerIndex, checked((byte)channel.Number),
-                party.Members.Select(m => (m.Slot, m.Actor.Character.Id)).ToArray(), party.Leader,
-                notice.Kind == PartyNoticeKind.Removed, party.Settings), "party_info");
-            if (notice.Kind == PartyNoticeKind.Updated)
+            byte channelNumber = checked((byte)channel.Number);
+            byte[] roster = PartyPackets.Information(party.Id, channel.ServerIndex, channelNumber, members,
+                party.Leader, notice.Kind == PartyNoticeKind.Removed, party.Settings);
+            if (joiningExisting)
+            {
+                var reinstall = PartyPackets.JoiningExisting(party.Id, channel.ServerIndex, channelNumber, members, party.Leader, party.Settings);
+                // 发送时复核，避免同一入队的后续更新再清一次本队。
+                context.Sender.PostPrepared(0, (ushort)NotiPacketType.PARTY_INFO, reinstall.Length,
+                    () => context.PartyJoinRosterPending(membership) ? reinstall : roster, "party_info", Guard,
+                    allowShorter: true, written: () => context.PartyJoinRosterWritten(membership));
+            }
+            else Post(NotiPacketType.PARTY_INFO, roster, "party_info");
+            if (fullUpdate)
             {
                 // 成员增减后的名册可替换成员对象，端点和血条必须安装到最终对象。
                 Post(NotiPacketType.USER_UDP_IP_PORT, Endpoints(), "party_endpoints_after_roster");

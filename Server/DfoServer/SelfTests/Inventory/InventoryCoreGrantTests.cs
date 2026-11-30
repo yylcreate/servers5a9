@@ -96,8 +96,11 @@ internal static class InventoryCoreGrantTests
             "合法锁定来源核心不能通过清锁并入其他堆");
 
         var almostFull = target with { Core = target.Core with { Value = 98 } };
-        Reject(CharacterWith([later, almostFull]), core, stackTemplate, 17,
-            "首兼容堆容不下整条时拒绝，不溢出到后堆或新槽");
+        var spilled = Grant(CharacterWith([later, almostFull]), core, stackTemplate);
+        That(spilled.Accepted &&
+            spilled.Plan!.After.Find(almostFull.Position) is { Uid: 10, Core: { Value: 100, SortLockFlag: 1 } } &&
+            spilled.Plan.After.Find(later.Position) is { Uid: 11, Core.Value: 7 },
+            "栈上限>1时首兼容堆余量不足整条会先补满首堆，再顺延合并后续兼容堆");
         Reject(empty, core with { Value = 101 }, stackTemplate, 17, "单条数量超过真实堆叠上限拒绝");
         Reject(empty, core with { ExpireTime = checked((int)Now.ToUnixTimeSeconds()) }, stackTemplate, 19,
             "恰好到期的完整核心拒绝，不重算新期限");
@@ -109,6 +112,8 @@ internal static class InventoryCoreGrantTests
         var fullStacks = Enumerable.Range(65, 56).Select(slot => new InventoryItem(slot,
             new(InventoryListType.Main, (short)slot), core with { Value = 1, EnchantCardId = slot + 1000 })).ToImmutableArray();
         Reject(CharacterWith(fullStacks), core, stackTemplate, 17, "无兼容堆且消耗品页满时拒绝");
+        Reject(CharacterWith([.. fullStacks, almostFull]), core, stackTemplate, 17,
+            "消耗品页满且兼容堆剩余总容量不足整条时整笔拒绝，不修改首堆");
         var fullEquipment = Enumerable.Range(9, 56).Select(slot => new InventoryItem(slot,
             new(InventoryListType.Main, (short)slot), equipment)).ToImmutableArray();
         Reject(CharacterWith(fullEquipment), equipment, equipmentTemplate, 17, "装备不堆叠，满装备页拒绝");
@@ -163,13 +168,21 @@ internal static class InventoryCoreGrantTests
         var quickMerge = Pickup(beforeMerge, core, stackTemplate);
         That(quickMerge.Accepted && quickMerge.Plan!.After.Find(target.Position)!.Core == (target.Core with { Value = 8 }) &&
             quickMerge.Plan.After.Find(later.Position) == later, "地面策略仍按槽号合入首兼容堆并保留排序锁");
-        foreach (int count in new[] { 98, 100 })
-        {
-            var blocked = CharacterWith([later with { Core = later.Core with { Value = count } }]);
-            var refused = Pickup(blocked, core, stackTemplate);
-            That(!refused.Accepted && refused.Error == 17 && refused.Plan is null && blocked.Inventory.Items.Single().Core.Count == count,
-                "已有堆不足整条或满栈时不借空快捷栏溢出、拆堆: " + count);
-        }
+        var spilledPickup = Pickup(CharacterWith([later with { Core = later.Core with { Value = 98 } }]), core, stackTemplate);
+        That(spilledPickup.Accepted &&
+            spilledPickup.Plan!.After.Find(later.Position) is { Uid: 11, Core.Value: 100 } &&
+            spilledPickup.Plan.After.Find(new(InventoryListType.Main, 66)) is { Uid: 0 } spilledNew && spilledNew.Core == (core with { Value = 1 }),
+            "拾取填满已有消耗品堆后，余量落入本页首个空格而非快捷栏");
+        var fullStackPickup = Pickup(CharacterWith([later with { Core = later.Core with { Value = 100 } }]), core, stackTemplate);
+        That(fullStackPickup.Accepted &&
+            fullStackPickup.Plan!.After.Find(later.Position) is { Uid: 11, Core.Value: 100 } &&
+            fullStackPickup.Plan.After.Find(new(InventoryListType.Main, 66)) is { Uid: 0 } freshNew && freshNew.Core == core,
+            "拾取跳过已满消耗品堆并在本页首个空格开新堆");
+        var fullPageInsufficient = fullStacks.Replace(fullStacks[0], later with { Core = later.Core with { Value = 98 } });
+        var refused = Pickup(CharacterWith(fullPageInsufficient), core, stackTemplate);
+        That(!refused.Accepted && refused.Error == 17 && refused.Plan is null &&
+            fullPageInsufficient[0].Core.Count == 98,
+            "消耗品页满且兼容堆余量不足整条时不借空快捷栏溢出，整笔拒绝并保留原堆");
         var fullPagePickup = Pickup(CharacterWith(fullStacks), core, stackTemplate);
         That(!fullPagePickup.Accepted && fullPagePickup.Error == 17 && fullPagePickup.Plan is null,
             "普通消耗品页已满不能借空快捷栏绕过容量");
@@ -246,9 +259,27 @@ internal static class InventoryCoreGrantTests
         var gemPageMerge = Pickup(CharacterWith([pageGem]), gemCore, gemTemplate);
         That(gemPageMerge.Accepted && gemPageMerge.Plan!.ChangedSlots.SequenceEqual(new[] { pageGem.Position }) &&
             gemPageMerge.Plan.After.Find(pageGem.Position) is { Uid: 32, Core.Value: 9 }, "专用页已有兼容堆仍优先于空快捷栏");
-        var blockedGem = Pickup(CharacterWith([quickGem with { Core = gemCore with { Value = 100 } }, pageGem]), gemCore, gemTemplate);
+        var skippedQuickGem = Pickup(CharacterWith([quickGem with { Core = gemCore with { Value = 100 } }, pageGem]), gemCore, gemTemplate);
+        That(skippedQuickGem.Accepted &&
+            skippedQuickGem.Plan!.After.Find(quickGem.Position)!.Core.Value == 100 &&
+            skippedQuickGem.Plan.After.Find(pageGem.Position) is { Uid: 32, Core.Value: 9 },
+            "允许跨容器的STK快捷栏首兼容堆已满时顺延补入专用页兼容堆");
+        var crossSpillGem = Pickup(CharacterWith([quickGem with { Core = gemCore with { Value = 98 } }, pageGem]), gemCore, gemTemplate);
+        That(crossSpillGem.Accepted &&
+            crossSpillGem.Plan!.After.Find(quickGem.Position) is { Uid: 31, Core.Value: 100 } &&
+            crossSpillGem.Plan.After.Find(pageGem.Position) is { Uid: 32, Core.Value: 7 },
+            "允许跨容器的STK顺延先填满快捷栏队列，余量再补入专用页兼容堆");
+        var gemRange = ItemSlotBoundService.Range(ItemKind.GuardianGem, 24);
+        var fullGemPage = Enumerable.Range(gemRange.Start, gemRange.End - gemRange.Start + 1)
+            .Select(slot => new InventoryItem(400 + slot, new(InventoryListType.GuildMedal, (short)slot), gemCore with { Value = 100 }))
+            .ToImmutableArray();
+        var fullQuickSlots = Enumerable.Range(3, 6)
+            .Select(slot => new InventoryItem(500 + slot, new(InventoryListType.Main, (short)slot),
+                slot == 3 ? gemCore with { Value = 98 } : gemCore with { ItemId = 2005, Value = 1 }))
+            .ToImmutableArray();
+        var blockedGem = Pickup(CharacterWith([.. fullGemPage, .. fullQuickSlots]), gemCore, gemTemplate);
         That(!blockedGem.Accepted && blockedGem.Error == 17 && blockedGem.Plan is null,
-            "快捷栏首兼容堆已满时不绕到专用页或新格突破原堆叠合同");
+            "守护珠专用页和快捷栏全满且兼容堆剩余容量不足时整笔拒绝");
 
         // 溢出邮件放置：已满首堆不能挡住后面仍有容量的兼容堆。默认发放合同不变。
         var catalog = new ItemCatalog(null!, new Dictionary<int, string>(), new Dictionary<int, string>(), 0);
@@ -264,10 +295,12 @@ internal static class InventoryCoreGrantTests
         var seed = InventoryRewardGrantService.Create(stackTemplate, utcNow: Now);
         var fullQuick = new InventoryItem(21, new(InventoryListType.Main, 3), seed with { Value = stackTemplate.StackLimit, SortLockFlag = 1 });
         var laterRoom = new InventoryItem(22, new(InventoryListType.Main, 65), seed with { Value = 4 });
-        var strictBlocked = InventoryRewardGrantService.TryGrantBatch(CharacterWith([fullQuick, laterRoom]),
+        var spilledToLater = InventoryRewardGrantService.TryGrantBatch(CharacterWith([fullQuick, laterRoom]),
             [new InventoryReward(stackTemplate.Id, 1)], catalog, limits, Pieces, Now);
-        That(!strictBlocked.Accepted && strictBlocked.Error == 17 && strictBlocked.Plan is null,
-            "默认发放在首个兼容堆已满时仍整笔拒绝，不改去后堆");
+        That(spilledToLater.Accepted && spilledToLater.Plan!.OverflowItems.IsEmpty &&
+            spilledToLater.Plan.After.Find(fullQuick.Position) == fullQuick &&
+            spilledToLater.Plan.After.Find(laterRoom.Position) == laterRoom with { Core = laterRoom.Core with { Value = 5 } },
+            "非溢出路径StackLimit>1跳过已满首堆并补入后堆，不产生溢出邮件");
         var skippedFull = Overflow(CharacterWith([fullQuick, laterRoom]), new InventoryReward(stackTemplate.Id, 1));
         That(skippedFull.Accepted && skippedFull.Plan!.OverflowItems.IsEmpty && skippedFull.Plan.After.Items.Length == 2 &&
             skippedFull.Plan.After.Find(fullQuick.Position) == fullQuick &&
@@ -394,8 +427,17 @@ internal static class InventoryCoreGrantTests
         That(merged.Accepted && merged.Plan!.After.Find(existing.Position) is { Uid: 88 } itemAfter &&
             itemAfter.Core == (existing.Core with { Value = 11 }), "真实野草莓合并保留期限、完整属性和目标排序锁");
         var nearLimit = existing with { Core = existing.Core with { Value = stack.StackLimit - 1 } };
-        var refused = Grant(CharacterWith([nearLimit]), source, stack);
-        That(!refused.Accepted && refused.Error == 17 && refused.Plan is null, "真实上限不足整条时不创建第二堆");
+        var spilledReal = Grant(CharacterWith([nearLimit]), source, stack);
+        That(spilledReal.Accepted &&
+            spilledReal.Plan!.After.Find(nearLimit.Position) is { Uid: 88, Core: { Value: var cappedReal, SortLockFlag: 1 } } && cappedReal == stack.StackLimit &&
+            spilledReal.Plan.After.Find(new(InventoryListType.Main, 65)) is { Uid: 0 } realRemainder && realRemainder.Core == (source with { Value = 1 }),
+            "真实模板补满首堆后余量顺延至本页首个空格并保留目标UID和排序锁");
+        var realRange = ItemSlotBoundService.Range(ItemKind.Consumable, empty.Inventory);
+        var fullRealPage = Enumerable.Range(realRange.Start, realRange.End - realRange.Start + 1)
+            .Select(slot => new InventoryItem(1000 + slot, new(InventoryListType.Main, (short)slot), source with { Value = 1, ExpireTime = 1 }))
+            .ToImmutableArray();
+        var refused = Grant(CharacterWith([nearLimit, .. fullRealPage]), source, stack);
+        That(!refused.Accepted && refused.Error == 17 && refused.Plan is null, "真实模板满页且总容量不足时拒绝");
         var oversized = Grant(empty, source with { Value = stack.StackLimit + 1 }, stack);
         That(!oversized.Accepted && oversized.Error == 17, "真实模板超上限拒绝");
         var expired = Grant(empty, source with { ExpireTime = checked((int)Now.ToUnixTimeSeconds()) }, stack);

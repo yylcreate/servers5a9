@@ -11,6 +11,7 @@ namespace DfoServer.Game.Party;
 
 internal sealed record PartyMember(SocialActor Actor, PublicCharacterSnapshot Identity, byte Slot)
 {
+    public long ExistingPartyJoinVersion { get; init; }
     public bool IsCurrent() => Actor.IsCurrent() && Actor.Session.Phase is
         SessionPhase.Town or SessionPhase.MapSelect or SessionPhase.Loading or SessionPhase.Dungeon or SessionPhase.Settlement;
 }
@@ -355,9 +356,13 @@ internal sealed partial class PartyService
                     var leader = party.Members.Single(m => m.Slot == party.Leader);
                     if (!ReferenceEquals(leader.Actor.Session, pa is null ? target : a.Actor.Session)) return Reject(4);
                     var newcomer = pa is null ? a : b;
-                    newcomer.Actor.Session.AdvancePartyMembership();
+                    long membership = newcomer.Actor.Session.AdvancePartyMembership();
                     byte slot = Enumerable.Range(0, 4).Select(i => (byte)i).First(i => party.Members.All(m => m.Slot != i));
-                    party = party with { Members = [..party.Members, newcomer with { Slot = slot }], Revision = ++revision };
+                    party = party with
+                    {
+                        Members = [..party.Members, newcomer with { Slot = slot, ExistingPartyJoinVersion = membership }],
+                        Revision = ++revision
+                    };
                 }
                 else
                 {

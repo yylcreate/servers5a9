@@ -19,6 +19,11 @@ using PvfLib;
 using DfoServer.Game.Inventory.Models;
 using DfoServer.Game.Inventory.Services;
 using DfoServer.GameWorld.Items;
+using DfoServer.Network;
+using DfoServer.Network.Builders;
+using DfoServer.Network.Protocol;
+using DfoServer.Network.Projection;
+using DfoServer.Network.Projection.Inventory;
 
 namespace DfoServer;
 
@@ -55,9 +60,9 @@ internal static class DungeonSettlementSessionTests
         LostCardResult();
         LostFreeResult();
         DoubleCardRewards();
-        PremiumCards(false,false);
-        PremiumCards(true,false);
-        PremiumCards(true,true);
+        PremiumCardsAsync(false,false).GetAwaiter().GetResult();
+        PremiumCardsAsync(true,false).GetAwaiter().GetResult();
+        PremiumCardsAsync(true,true).GetAwaiter().GetResult();
         MembershipExpiryAndDay();
         GoldCardDailyLimit();
         LostPaidResult();
@@ -217,7 +222,7 @@ internal static class DungeonSettlementSessionTests
                 "旧owner统计请求不写新owner角色或原死亡/结算账本");
         }
 
-        void PremiumCards(bool member,bool full)
+        async Task PremiumCardsAsync(bool member,bool full)
         {
             using var f = new Fixture("Prem"+(member ? "M" : "N")+(full ? "F" : "E"),towns,characters,learning,quests);
             if (full) f.FillEquipment(itemResources.Items.Get(10400));
@@ -247,7 +252,8 @@ internal static class DungeonSettlementSessionTests
             Check(f.Read().Inventory.Gold == previous.Inventory.Gold && f.Read().Inventory.Items.SequenceEqual(previous.Inventory.Items) &&
                 f.Count("mailbox_attachments") == 0 && f.Query("SELECT claimed FROM character_dungeon_card_rewards") is 0L,
                 "通关仅冻结免费与黑钻奖励，不提前发金币、装备、邮件或扣付费牌金币");
-            f.Session.AdvanceFormalDungeonCards(false);f.Session.AdvanceFormalDungeonCards(true);
+            f.Session.AdvanceFormalDungeonCards(false);
+            var cardEntry = f.Session.AdvanceFormalDungeonCards(true)!;
             f.Session.SetCharacterGold(f.Created.Name,0);
             if (!member)
             {
@@ -258,6 +264,21 @@ internal static class DungeonSettlementSessionTests
                 f.Session.SetCharacterGold(f.Created.Name,10000);
             }
             var beforePaid = f.Session.Selected!;
+            using var stop = new CancellationTokenSource();
+            using var log = new ServerLog("", fileEnabled: false);
+            var projected = new List<(ushort Opcode, byte[] Body)>();
+            await using var sender = new GameConnectionSender(f.Owner, Stream.Null, stop, 0, (kind, opcode, _, body, _) =>
+            {
+                if (kind == 0 && opcode is 13 or 14 && body.Span[0] == 0) projected.Add((opcode, body.ToArray()));
+            });
+            var context = new GameConnectionContext(new(1, System.Net.IPAddress.Loopback, Stream.Null, stop), f.Owner, f.Session, sender);
+            var stats = new CharacterStatComputer(characters);
+            var inventory = new InventoryProjection(stats, new TownProjection(towns, stats, null, itemResources.EpicPieces),
+                itemResources.EpicPieces);
+            await using var delivery = new DungeonCardProjection(context, log, inventory,
+                selectionDuration: TimeSpan.FromMinutes(1));
+            if (!full) await delivery.OpenOrdinaryAsync(cardEntry, DungeonSettlementPackets.CardRights(
+                checked((short)beforePaid.Fatigue!.Remaining), cardEntry.PartySlot));
             f.Sql("CREATE TRIGGER paid_fail BEFORE UPDATE OF paid_reward_json ON character_dungeon_card_options BEGIN SELECT RAISE(ABORT,'paid rollback'); END");
             Reject<SqliteException>(() => f.Session.SelectFormalDungeonPaidCard(2,0,policy),"付费回执末段失败回滚扣费、奖励、邮件和黄金次数");
             Check(Same(beforePaid,f.Read()) && ReferenceEquals(beforePaid,f.Session.Selected) && f.Count("character_gold_card_uses") == 0,
@@ -265,6 +286,7 @@ internal static class DungeonSettlementSessionTests
             f.Sql("DROP TRIGGER paid_fail");
             var selected = f.Session.SelectFormalDungeonPaidCard(1,0,policy)!;
             var paid = f.Session.Selected!;
+            if (!full) await delivery.ScheduleDeliveryAsync(selected.Receipt, selected.Inventory, selected.MailId, paidCardMission: true);
             Check(selected is not null && draws == frozen && paid.Inventory.Gold == beforePaid.Inventory.Gold - cleared.Options!.Price + selected.Reward.Gold &&
                 Same(paid,f.Read()) && f.Query("SELECT paid_cost FROM character_dungeon_card_options") is long cost && cost == cleared.Options.Price,
                 "付费牌同一事务先验证扣费再增加冻结奖励，不因重试重新抽牌");
@@ -278,6 +300,8 @@ internal static class DungeonSettlementSessionTests
                 f.Session.SelectFormalDungeonPaidCard(1,1,policy) is null &&
                 (!member || f.Query("SELECT used FROM character_gold_card_uses") is 1L),
                 "两种付费行请求同列重复回放，不再耗次；已领取后改选另一列拒绝");
+            // 会员用例在两次领取之间替换金币快照，验证不会回放前一张牌的旧快照。
+            if (member && !full) f.Session.SetCharacterGold(f.Created.Name, 1234);
             var beforeFree = f.Session.Selected!;
             var claimedFree = f.Session.SelectFormalDungeonFreeCard(0,3);
             Check(claimedFree?.Inventory?.Receipt is { } freeReceipt && f.Session.CanPublishInventory(freeReceipt) &&
@@ -288,6 +312,23 @@ internal static class DungeonSettlementSessionTests
             Check(view.FreeSelected && view.FreeChoice == 3 && view.PaidChoice == 0 && view.Paid == selected!.Reward,
                 "第四列免费牌与第一列付费牌独立，免费揭示不覆盖已付款结果");
             if (full) Check(f.Count("mailbox_attachments") == 3,"满背包付费奖励也进入永久邮件，三份核心各保存一次");
+            else
+            {
+                await delivery.ScheduleDeliveryAsync(claimedFree!.Receipt, claimedFree.Inventory, claimedFree.MailId);
+                Check(projected.Count == 0, "两张装备牌在锁牌前只提交，不发布背包");
+                await delivery.FlushDeliveryAsync();
+                var current = f.Read().Inventory;
+                var added = current.Items.Where(item => beforePaid.Inventory.Find(item.Position) is null).ToArray();
+                Check(added.Length == (member ? 3 : 2) && added.All(item => item.Position.List == InventoryListType.Main) &&
+                    (member ? projected.Count > 0 && projected.All(packet => packet.Opcode == 13) :
+                        projected.Count == 1 && projected[0].Opcode == 14), "分别覆盖连续两张牌的差量和资产变更后的绝对同步");
+                foreach (var (opcode, body) in projected)
+                {
+                    BoosterTcpTests.Entry(body, 0, 0, checked((int)current.Gold), full: opcode == 13);
+                    foreach (var item in added)
+                        BoosterTcpTests.Entry(body, item.Position.Index, item.Core.ItemId, item.Core.Value, full: opcode == 13);
+                }
+            }
             FormalDungeonSettlementResult Finish() => f.Session.SettleFormalDungeon(f.Created.Id,99,99,[10,11,12],dungeons,clear,growth,policy);
         }
 
@@ -583,7 +624,7 @@ internal static class DungeonSettlementSessionTests
 
         void PersonalCargoSellRequiresTown()
         {
-            using var f = new Fixture("CargoSellTown", towns, characters, learning, quests);
+            using var f = new Fixture("CargoSell", towns, characters, learning, quests);
             f.EditInventory(inventory => inventory with
             {
                 Items = inventory.Items.Add(new(0, new(InventoryListType.PersonalCargo, 0),
@@ -609,9 +650,10 @@ internal static class DungeonSettlementSessionTests
         void CommittedSettlement()
         {
             using var f = new Fixture("ClearSession", towns, characters, learning, quests);
-            const uint expectedKills = 27 * 93 + 137;
-            // 选择合法角色初值，使结算而非最后一次击杀跨越等级边界。
-            ulong midpoint = expectedKills + expectedReward.TotalExperience / 2UL;
+            // 用六房路线品级与近等级经验估计角色初值，使结算而非击杀跨级。
+            // 精确击杀合计由ClearRun按每次击杀前的角色等级和已知品级表逐只核对。
+            const uint estimatedKills = 21 * 93 + 5 * 187 + 374 + 137;
+            ulong midpoint = estimatedKills + expectedReward.TotalExperience / 2UL;
             ulong boundary = growth.CumulativeExperience.Skip(1).Take(CharacterGrowthCatalog.MaximumSupportedLevel - 1)
                 .First(value => value >= growth.GetLevelStartExperience(3) + midpoint);
             ulong initialExperience = boundary - midpoint;
@@ -620,7 +662,7 @@ internal static class DungeonSettlementSessionTests
             f.Sql($"UPDATE characters SET level={initialLevel},experience={initialExperience} WHERE id={f.Created.Id}");
             f.Sql($"UPDATE character_skill_points SET sp=sp+{growth.GetSpDelta(1, initialLevel)} WHERE character_id={f.Created.Id}");
             f.SelectEntry();
-            var entry = Enter(f);
+            var entry = Enter(f, _ => 0);
             byte[] report = [1, 2, 3, 4];
             Check(f.Session.ConfirmFormalDungeonBoss(f.Created.Id, entry.Monsters.Monsters[0].ObjectKey, 3, 504) is null &&
                 Settle(f, report).Outcome == DungeonRunOutcome.Rejected && f.Settlements == 0,
@@ -628,11 +670,20 @@ internal static class DungeonSettlementSessionTests
             Check(f.Session.AdvanceFormalDungeonCards(false) is null && f.Session.AdvanceFormalDungeonCards(true) is null &&
                 f.Session.SelectFormalDungeonFreeCard(0, 0) is null && f.Session.FormalDungeonResultFocus() is null,
                 "结算前不开放评分、翻牌和结果焦点");
-            var completed = ClearRun(f);
+            var champions = new List<DungeonObjectExperience>();
+            uint bossBase = 0;
+            var completed = ClearRun(f, onDeath: (monster, kill) =>
+            {
+                if (monster.SpawnType == 1 && monster.Source?.RankKind == "[normal]")
+                    champions.Add(new(monster.ObjectKey, kill.BaseAmount));
+                if (monster.SpawnType == 3)
+                    bossBase = checked(bossBase + kill.BaseAmount);
+            });
             var killed = f.Session.Selected!;
-            Check(completed.Experience == expectedKills && killed.Learning.Experience == initialExperience + expectedKills &&
+            uint expectedKills = completed.Experience;
+            Check(killed.Learning.Experience == initialExperience + expectedKills &&
                 f.Kills == completed.Count && f.Settlements == 0 && f.Session.Phase == SessionPhase.Settlement,
-                "六房正式确认只落击杀经验，通关奖励等待结果报告");
+                $"六房仅提交击杀经验：期望增加{expectedKills}，实际增加{killed.Learning.Experience - initialExperience}");
             Check(f.Session.ConfirmFormalDungeonBoss((ushort)(f.Created.Id + 1), completed.Boss.ObjectKey, 6, 0) is null &&
                 f.Session.ConfirmFormalDungeonBoss(f.Created.Id, (ushort)(completed.Boss.ObjectKey + 1), 6, 0) is null &&
                 f.Session.ConfirmFormalDungeonBoss(f.Created.Id, completed.Boss.ObjectKey, 4, 0) is null &&
@@ -676,6 +727,13 @@ internal static class DungeonSettlementSessionTests
                 f.Settlements == 1 && f.Kills == completed.Count && Same(committed, f.Read()) &&
                 f.Session.CanPublishFormalDungeon(settled.Receipt) && !f.Session.CanPublishFormalDungeon(bossReceipt!),
                 "原报告重试提交一条通关receipt，展示冻结评分与击杀总量并安装实际角色回执");
+            var breakdown = settled.Presentation!;
+            long championBase = champions.Sum(row => (long)row.Experience);
+            Check(champions.Count > 1 && championBase > 0 && breakdown.MonsterRandomChampionExperience == championBase,
+                $"多房随机精英的已确认基础经验单独汇总（精英{champions.Count}只，期望{championBase}，实际{breakdown.MonsterRandomChampionExperience}）");
+            Check(breakdown.MonsterBossExperience == bossBase && breakdown.MonsterExperienceEntries.Count == completed.Count &&
+                champions.All(breakdown.MonsterExperienceEntries.Contains),
+                "领主合计和原逐对象明细在随机精英汇总后仍保持原样");
             Check(committed.Learning.Experience == killed.Learning.Experience + expectedReward.TotalExperience &&
                 committed.Level > killed.Level && committed.Revision == killed.Revision + 1 &&
                 committed.Learning.Trees.All(tree => tree.Sp == killed.Learning.Trees.Single(old => old.Context == tree.Context).Sp +
@@ -1046,10 +1104,12 @@ internal static class DungeonSettlementSessionTests
             static InventorySlot Bag(short slot) => new(InventoryListType.Main,slot);
         }
 
-        FormalDungeonReceipt Enter(Fixture f) => f.Session.EnterFormalDungeon(3, 3145, 0, dungeons, rooms)
+        FormalDungeonReceipt Enter(Fixture f, Func<int, int>? draw = null) =>
+            f.Session.EnterFormalDungeon(3, 3145, 0, dungeons, rooms, draw: draw)
             ?? throw new InvalidOperationException("FAIL 结算测试无法进入正式3145");
 
-        (FormalDungeonReceipt Receipt, DungeonPlannedMonster Boss, uint Experience, int Count) ClearRun(Fixture f, bool capped = false, Action? whileDungeon = null)
+        (FormalDungeonReceipt Receipt, DungeonPlannedMonster Boss, uint Experience, int Count) ClearRun(Fixture f,
+            bool capped = false, Action? whileDungeon = null, Action<DungeonPlannedMonster, DungeonExperienceReward>? onDeath = null)
         {
             var receipt = f.Session.CompleteFormalDungeonLoading() ?? throw new InvalidOperationException("FAIL 结算测试加载失败");
             whileDungeon?.Invoke();
@@ -1068,13 +1128,17 @@ internal static class DungeonSettlementSessionTests
                         Check(f.Session.ConfirmFormalDungeonBoss(f.Created.Id, monster.ObjectKey, (uint)monster.CandidateLevel, 504) is null,
                             "活Boss或未全清房间不接受117协调");
                     }
-                    uint expectedGain = capped ? monster.CandidateLevel == 5 ? 6u : 4u :
-                        monster.CandidateLevel == 5 ? 137u : f.Session.Selected!.Level < 3 ? 104u : 93u;
+                    float rate = monster.RewardType switch { 1 or 2 => 2, 3 => 4, _ => 1 };
+                    uint expectedGain = DungeonKillExperiencePolicy.Calculate(kills.GetExperience(monster.CandidateLevel),
+                        receipt.Entry.ExperienceWeight, 1.3f, rate, capped ? 95 : f.Session.Selected!.Level, monster.CandidateLevel);
                     var death = f.Session.ObserveFormalDungeonDeath(new(monster.ObjectKey, f.Created.Id, 0x0111, f.Created.Id,
                         600, 3, 0, monster.SpawnType == 3 ? 6u : (uint)monster.CandidateLevel,
                         monster.SpawnType == 3 ? 0UL : 504UL, 620, 3, true, new string('A', 64)), kills, growth);
                     Check(death.Outcome == DungeonRunOutcome.Accepted && death.Receipt is not null,
                         "合成死亡经正式权威、准备、存储和确认完成");
+                    Check(death.Reward?.BaseAmount == expectedGain,
+                        $"正式死亡冻结当前品级基础经验，类型{monster.RewardType}预期{expectedGain}、回执{death.Reward?.BaseAmount}");
+                    onDeath?.Invoke(monster, death.Reward!);
                     final = death.Receipt!;
                     experience = checked(experience + expectedGain);
                     count++;
@@ -1110,6 +1174,7 @@ internal static class DungeonSettlementSessionTests
         private readonly AccountOwners.Lease owner;
         public GameSession Session { get; }
         public string Account => owner.Account;
+        public AccountOwners.Lease Owner => owner;
         public Character Created { get; }
         public long Kills => Count("character_dungeon_growth_receipts");
         public long Settlements => Count("character_dungeon_settlement_receipts");

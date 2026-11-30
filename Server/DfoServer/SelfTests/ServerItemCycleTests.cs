@@ -147,8 +147,94 @@ internal static class ServerItemCycleTests
             That(other.Inventory.Items.Single(item=>item.Core.ItemId==9002).Core.Count==2 &&
                 repository.ReadAccountItemRefills(otherOwner)[9002].CharacterId==other.Id &&
                 repository.ReadAccountItemRefills(owner)[9002].CharacterId==first.Id,"不同账号补给归属及日戳独立");
+            VerifyCommonRefills(repository, owner, first.Slot, second.Slot, Execute);
         }
         finally { SqliteConnection.ClearAllPools(); TestFiles.DeleteDirectory(root,true); }
         Console.WriteLine($"PASS {Count-checks} 全局物品限次、补给、邮件、账号归属及真实事务断言");
+    }
+
+    static void VerifyCommonRefills(CharacterRepository repository, AccountOwners.Lease owner, ushort firstSlot, ushort secondSlot,
+        Action<string> execute)
+    {
+        const int walletId = 9010, physicalId = 9011;
+        var template = new ItemTemplate(walletId, ItemKind.Material, 0, 1, 0, 10, 0, 0, 0, "[account]", ushort.MaxValue, 0, "共通补给")
+            { AccountCommonItem = true };
+        var items = new ItemCatalog(null!, new Dictionary<int, string>(), new Dictionary<int, string>(), 0);
+        items.PrefillTemplates(new Dictionary<int, ItemTemplate>
+        {
+            [walletId] = template with { AccountMaterial = new(10, CommonInventory: true) },
+            [physicalId] = template with { Id = physicalId }
+        });
+        var gold = new GoldLimitCatalog("[gold limit from level]\n0 1000000\n[/gold limit from level]");
+        var pieces = new EpicPieceCatalog("[piece list]\n90001 90002\n[/piece list]");
+        var clock = new DailyBoosterTestClock(DateTimeOffset.Parse("2030-06-01T06:00:00Z"), TimeZoneInfo.Utc);
+        var until = new DateTime(2030, 7, 1);
+        ServerItemCycleService Service(int target, bool withMail = false) => new(
+            new([], [], [], [new(walletId, target, until), new(physicalId, target, until)],
+                withMail ? [new(physicalId, 1, 1, 0, 0, 0, 0, until)] : []),
+            items, gold, pieces, clock);
+        var service = Service(5, withMail: true);
+        var first = repository.LoadCharacter(owner, firstSlot);
+        var a = new InventorySlot(InventoryListType.AccountCommon, 0);
+        var b = new InventorySlot(InventoryListType.AccountCommon, 1);
+        var expired = new InventorySlot(InventoryListType.AccountCommon, 2);
+        var oldMain = new InventorySlot(InventoryListType.Main, 145);
+        var core = new ItemCore(physicalId, ItemKind.Material, 1);
+        var initial = first.Inventory with
+        {
+            AccountWallet = first.Inventory.AccountWallet.SetMaterial(walletId, new(3)),
+            Items = [.. first.Inventory.Items,
+                new(0, a, core),
+                new(0, b, core with { Value = 2, SortLockFlag = 1 }),
+                new(0, expired, core with { Value = 4, ExpireTime = checked((int)clock.GetUtcNow().ToUnixTimeSeconds()) }),
+                new(0, oldMain, core with { Value = 8 })]
+        };
+        first = repository.CommitInventory(owner, first, new(first.Inventory, initial, "common_refill_fixture"));
+
+        var plan = service.Maintain(first, repository.ReadAccountItemRefills(owner), onSelection: true).Plan!;
+        var expected = first.Inventory.Find(a)! with { Core = core with { Value = 3 } };
+        That(plan.AccountMaterialsChanged && plan.After.AccountWallet.Material(walletId).Balance == 5 &&
+            plan.After.Items.All(item => item.Core.ItemId != walletId) && plan.After.Find(a) == expected &&
+            plan.After.Find(b) == first.Inventory.Find(b) && plan.After.Find(expired) == first.Inventory.Find(expired) &&
+            plan.After.Find(oldMain) == first.Inventory.Find(oldMain),
+            "共通余额和两个有效45堆叠都从3只补2，保留UID、旧Main资产及到期物品的正常清理路径");
+
+        execute("CREATE TRIGGER fail_common_refill_mail BEFORE INSERT ON mailbox_messages BEGIN SELECT RAISE(ABORT,'common refill rollback'); END");
+        Reject<SqliteException>(() => repository.CommitServerItemCycle(owner, first, plan), "共通补给后的每日邮件写入失败");
+        var rolled = repository.LoadCharacter(owner, firstSlot).Inventory;
+        That(rolled.AccountWallet.Material(walletId).Balance == 3 && rolled.Find(a) == first.Inventory.Find(a) &&
+            !repository.ReadAccountItemRefills(owner).ContainsKey(walletId) && !repository.ReadAccountItemRefills(owner).ContainsKey(physicalId),
+            "晚期失败同时回滚共通账号余额、45数量与两个领取水印");
+        execute("DROP TRIGGER fail_common_refill_mail");
+        repository.CommitServerItemCycle(owner, first, plan);
+        var second = repository.LoadCharacter(owner, secondSlot);
+        var claims = repository.ReadAccountItemRefills(owner);
+        int day = FatigueDailyReset.Day(clock.GetUtcNow(), clock.LocalTimeZone);
+        That(second.Inventory.Find(a) == expected && second.Inventory.Find(b) == first.Inventory.Find(b) &&
+            second.Inventory.AccountWallet.Material(walletId).Balance == 5 &&
+            claims[walletId] == new AccountItemRefillState(day, first.Id, true) && claims[physicalId] == claims[walletId],
+            "换角冷读取得相同共通余额、真实45堆叠与本地06:00服务日领取水印");
+
+        var spent = second with { Inventory = second.Inventory with
+        {
+            AccountWallet = second.Inventory.AccountWallet.SetMaterial(walletId, new(1)),
+            Items = second.Inventory.Items.Remove(expected)
+        } };
+        var sameDay = service.Maintain(spent, claims, onSelection: true).Plan!;
+        That(sameDay.AccountRefillClaims.IsEmpty && !sameDay.AccountMaterialsChanged && sameDay.ChangedSlots.IsEmpty,
+            "同账号第二角色消费后同日换角不会再补");
+        clock.Advance(TimeSpan.FromDays(1));
+        var extra = second with { Inventory = second.Inventory with
+        {
+            AccountWallet = second.Inventory.AccountWallet.SetMaterial(walletId, new(8)),
+            Items = second.Inventory.Items.Replace(expected, expected with { Core = core with { Value = 6 } })
+        } };
+        foreach (int target in new[] { 0, 5, 8 })
+        {
+            var unchanged = Service(target).Maintain(extra, claims, onSelection: true).Plan!;
+            That(!unchanged.AccountMaterialsChanged && unchanged.ChangedSlots.IsEmpty && unchanged.ResetItemIds.IsEmpty &&
+                unchanged.AccountRefillClaims is [{ After.Completed: true }, { After.Completed: true }],
+                "达到或超过目标只记当日完成，不写余额、不扣真实物品，目标 " + target);
+        }
     }
 }

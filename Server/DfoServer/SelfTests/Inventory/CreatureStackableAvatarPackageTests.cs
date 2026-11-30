@@ -262,8 +262,15 @@ internal static class CreatureStackableAvatarPackageTests
             "#981堆叠保原UID/位置，仅加原数量，不造额外堆或修改首兼容规则");
         var tooSmall = second with { Core = second.Core with { Value = 998 } };
         var later = Stack(10310048, freeSlots[2], 997, 983003);
-        Rejected(role with { Inventory = before with { Items = [source, sentinel, first, tooSmall, later, .. full.Skip(3)] } },
-            DomainRequest(1), service, 4, "#981首兼容堆余2不够3，即使后堆够或源腾格仍整拒，不跨堆或退空槽");
+        var spilledConsumable = Accepted(role with { Inventory = before with { Items = [source, sentinel, first, tooSmall, later, .. full.Skip(3)] } },
+            DomainRequest(1), service, "#981首兼容堆余2不够3时顺延补入后堆，全五奖仍完整成功");
+        That(spilledConsumable.Plan!.After.Find(first.Position) is { Uid: 983001, Core.Count: 1000 } &&
+            spilledConsumable.Plan.After.Find(tooSmall.Position) is { Uid: 983002, Core.Count: 1000 } &&
+            spilledConsumable.Plan.After.Find(later.Position) is { Uid: 983003, Core.Count: 998 },
+            "#981顺延补满首堆并把余量1合入后堆，均保留原UID");
+        var fullFirstOrb = first with { Core = first.Core with { Value = 1000 } };
+        Rejected(role with { Inventory = before with { Items = [source, sentinel, fullFirstOrb, tooSmall, .. full.Skip(2)] } },
+            DomainRequest(1), service, 4, "#981扣源腾格被第一奖占用后，第二奖兼容堆仅余2不足3时仍整拒");
         Rejected(role with { Inventory = before with { Items = [source, sentinel, .. full] } }, DomainRequest(1), service, 4,
             "#981满页仅因扣源腾一格而需两个新普通奖堆时整拒，不吞最后一奖");
         var exactRole = role with { Inventory = before with { Items = [source, sentinel,
@@ -323,10 +330,16 @@ internal static class CreatureStackableAvatarPackageTests
             "#981两个不同材料ID各保UID且分别加一");
         var fullFirst = firstMaterial with { Core = firstMaterial.Core with { Value = 100 } };
         var laterFirst = MaterialStack(10309981, 123, 99, 987003);
-        var blockedRole = role with { Inventory = before with { Items = [source, sentinel, fullFirst,
-            secondMaterial, laterFirst, .. materialFill.Skip(3)] } };
-        Rejected(blockedRole, DomainRequest(0), mixedService, 4,
-            "#981材料页满且首兼容堆不足时即使后堆够仍整拒");
+        var spilledMixed = Accepted(role with { Inventory = before with { Items = [source, sentinel, fullFirst,
+            secondMaterial, laterFirst, .. materialFill.Skip(3)] } }, DomainRequest(0), mixedService,
+            "#981材料页满且首兼容堆已满时顺延补入后堆");
+        That(spilledMixed.Plan!.After.Find(fullFirst.Position) is { Uid: 987001, Core.Count: 100 } &&
+            spilledMixed.Plan.After.Find(laterFirst.Position) is { Uid: 987003, Core.Count: 100 } &&
+            spilledMixed.Plan.After.Find(secondMaterial.Position) is { Uid: 987002, Core.Count: 100 },
+            "#981顺延保留满首堆与补满后堆的UID");
+        Rejected(role with { Inventory = before with { Items = [source, sentinel, fullFirst,
+            secondMaterial, .. materialFill.Skip(2)] } }, DomainRequest(0), mixedService, 4,
+            "#981材料页满且无未满兼容堆时整拒");
 
         // 合成五奖声明只替换一行，印章模板与数量来自已保存真实叶和父声明。
         var stampTemplate = resources.Items.Get(10092947);

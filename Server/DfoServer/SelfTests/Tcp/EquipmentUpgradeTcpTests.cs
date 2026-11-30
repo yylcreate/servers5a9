@@ -4,6 +4,7 @@ using DfoServer.Game.Characters;
 using DfoServer.Game.Currency;
 using DfoServer.Game.Inventory.Models;
 using DfoServer.Game.Inventory.Services;
+using DfoServer.GameWorld.Items;
 using DfoServer.Persistence;
 using static DfoServer.Testing.TcpPeer;
 using static DfoServer.Testing.TestCheck;
@@ -17,6 +18,7 @@ internal static class EquipmentUpgradeTcpTests
         const int weaponId = 101030828;
         var items = resources.ItemResources;
         That(items.DarkRevelations.Weapon(weaponId) is { Slots: 2, Upgraded: true }, "真实界武器声明两个黑暗诉求权能槽");
+        VerifyTayberrsPants(resources);
         await using var fixture = new TcpTestFixture(source, Path.Combine(root, "equipment-upgrade"), resources: resources);
         var repository = new CharacterRepository(fixture.Database);
         ItemCore Core(int id) => InventoryRewardGrantService.Create(items.Items.Get(id));
@@ -134,7 +136,8 @@ internal static class EquipmentUpgradeTcpTests
                 "真实普通夜语与界夜语融合使用独立配方，源打造覆盖目标并原子扣费");
             byte[] upgradeBody = UpgradeRequest(30, 100070604, 100070629, 11);
             peer.Send(1564, upgradeBody); peer.Expect(0, 14); peer.Expect(0, 14);
-            peer.Expect(1, 1564, UpgradeAck(30, 100070629)); peer.Barrier();
+            peer.Expect(1, 1564, UpgradeAck(30, 100070629));
+            CollectionBarrier(peer, fused);
             var upgraded = Reload();
             That(upgraded.Inventory.Find(Bag(30)) is { Core.ItemId: 100070629, Core.Upgrade: 11 } &&
                 upgraded.Inventory.Gold == 12600000 && upgraded.Inventory.Find(Bag(124)) is null &&
@@ -146,7 +149,8 @@ internal static class EquipmentUpgradeTcpTests
             var conversionSource = upgraded.Inventory.Find(Bag(31))!;
             peer.Send(1564, UpgradeRequest(31, 100301034, 100301035, 0));
             peer.Expect(0, 14); peer.Expect(0, 14);
-            peer.Expect(1, 1564, UpgradeAck(31, 100301035)); peer.Barrier();
+            peer.Expect(1, 1564, UpgradeAck(31, 100301035));
+            CollectionBarrier(peer, upgraded);
             var converted = Reload();
             That(converted.Inventory.Find(Bag(31)) is { } conversionTarget &&
                 conversionTarget.Uid == conversionSource.Uid &&
@@ -156,12 +160,15 @@ internal static class EquipmentUpgradeTcpTests
             foreach (var (slot, id, target) in new (short, int, int)[]
                 { (32, 100300946, 100301034), (33, 101030803, 101030827) })
             {
+                var before = Reload();
                 peer.Send(1564, UpgradeRequest(slot, id, target, 11));
                 peer.Expect(0, 14); peer.Expect(0, 14);
-                peer.Expect(1, 1564, UpgradeAck(slot, target)); peer.Barrier();
+                peer.Expect(1, 1564, UpgradeAck(slot, target));
+                CollectionBarrier(peer, before);
                 That(Reload().Inventory.Find(Bag(slot))?.Core.ItemId == target,
                     "普雷首饰与武器黑暗低语分别使用对应升级组");
             }
+            var beforeImprint = Reload();
             byte[] preyImprint;
             using (var stream = new MemoryStream())
             {
@@ -176,7 +183,7 @@ internal static class EquipmentUpgradeTcpTests
                 writer.Write((byte)1); writer.Write((short)35); writer.Write(100301036);
                 peer.Expect(1, 1644, stream.ToArray());
             }
-            peer.Barrier();
+            CollectionBarrier(peer, beforeImprint);
             var prey = Reload();
             That(prey.Inventory.Find(Bag(34)) is null && prey.Inventory.Find(Bag(35))?.Core.Upgrade == 11 &&
                 prey.Inventory.Gold == 6130000 && prey.Inventory.Find(Bag(121))?.Core.Count == 7 &&
@@ -188,6 +195,25 @@ internal static class EquipmentUpgradeTcpTests
         {
             using var owner = new AccountOwners().Acquire(fixture.Options.DevelopmentAccount, () => { });
             return repository.List(owner).Single();
+        }
+        void CollectionBarrier(TcpPeer peer, Character before)
+        {
+            var owned = Reload().Inventory.EpicCollection;
+            if (owned.Count != before.Inventory.EpicCollection.Count && items.EpicCollectionNativeBox is null)
+                foreach (var box in items.CollectBoxes.Entries.OrderByDescending(box => box.Index))
+                {
+                    var collected = box.Slots.Where(slot => owned.Contains(slot.ItemId)).ToArray();
+                    peer.Expect(0, 1030, Build(writer =>
+                    {
+                        writer.Write(box.Index);
+                        writer.Write((byte)0);
+                        writer.Write(0);
+                        writer.Write((byte)1);
+                        writer.Write(checked((byte)collected.Length));
+                        foreach (var slot in collected) writer.Write(slot.ItemId);
+                    }));
+                }
+            peer.Barrier();
         }
         string Snapshot() => fixture.Snapshot() + fixture.Snapshot("SELECT item_uid,item_core FROM character_inventory_items ORDER BY item_uid") +
             fixture.Snapshot("SELECT count(*) FROM inventory_audit_log") + fixture.Snapshot("SELECT count(*) FROM currency_audit_log");
@@ -225,6 +251,44 @@ internal static class EquipmentUpgradeTcpTests
             using var writer = new BinaryWriter(stream);
             writer.Write((byte)1); writer.Write(slot); writer.Write(resultId); writer.Write((byte)0);
             return stream.ToArray();
+        }
+    }
+
+    static void VerifyTayberrsPants(TcpTestResources resources)
+    {
+        var items = resources.ItemResources;
+        var service = new InventoryEquipmentUpgradeService(items.Items, items.EquipmentUpgrades, items.EpicPieces);
+        var routes = new (int Source, int Target)[]
+        {
+            (100100696, 100100721), (100110639, 100110664), (100120598, 100120623),
+            (100130610, 100130635), (100140428, 100140453)
+        };
+        InventoryItem Material(long uid, short slot, int id, int count) => new(uid, Bag(slot), new(id, ItemKind.Material, count));
+        foreach (var (source, target) in routes)
+        {
+            var equip = new InventoryItem(1, Bag(26), InventoryRewardGrantService.Create(items.Items.Get(source)) with
+            {
+                Attr = 13, AmplifyType = 2, AmplifyValue = 45
+            });
+            var particle = Material(2, 121, 10306750, 96);
+            var character = new Character(1, 0, "Tayberrs", 0, resources.Towns.InitialReturn, null)
+            {
+                Level = 95,
+                Inventory = new([equip, particle, Material(3, 122, 10158964, 10), Material(4, 123, 10309021, 10)], Gold: 6_290_000)
+            };
+            var request = new EquipmentUpgradeRequest(26, source, true, 13, 0, false, target, false);
+            var result = service.Upgrade(character, request);
+            That(result.Plan?.After is { Gold: 0 } after && after.Items.Length == 1 &&
+                after.Find(equip.Position) is { Uid: 1, Core: { Upgrade: 13, AmplifyType: 2, AmplifyValue: 45 } } upgraded &&
+                upgraded.Core.ItemId == target, "五种甲的凯兰崔尔裤装均以原材料和加十三基础金币升对应超界");
+            That(service.Upgrade(character with { Inventory = character.Inventory with
+            {
+                Items = character.Inventory.Items.Replace(equip, equip with { Core = equip.Core with { EquipmentLockId = 1 } })
+            } }, request).Error == 0xD6, "五种甲装备锁返回独立错误");
+            That(service.Upgrade(character with { Inventory = character.Inventory with
+            {
+                Items = character.Inventory.Items.Replace(particle, particle with { Core = particle.Core with { EquipmentLockId = 1 } })
+            } }, request).Error == 0x11, "锁定的反物质粒子不参与材料扣除");
         }
     }
     static InventorySlot Bag(short slot) => new(InventoryListType.Main, slot);
