@@ -1,17 +1,11 @@
 # 显式开发范围执行；不把未选择的范围记为通过。进程结束前不归还共享重型许可。
 . (Join-Path $PSScriptRoot 'DevelopmentArtifactWorkspace.ps1')
-function Invoke-DevelopmentChild([string]$Executable, [string[]]$Arguments, [string]$WorkingDirectory, [string]$Log, [hashtable]$Environment = @{}, [string]$SupervisorPath, [ValidateRange(1,86400)][int]$TimeoutSeconds=1800) {
-    if (-not ($IsLinux -or $IsWindows)) { throw '该平台请使用原严格入口。' }
-    if (-not $SupervisorPath) {
-        $SupervisorPath = Join-Path $PSScriptRoot $(if ($IsWindows) { 'Run-DevelopmentChild.Windows.py' } else { 'Run-DevelopmentChild.py' })
-    }
+function Invoke-DevelopmentChild([string]$Executable, [string[]]$Arguments, [string]$WorkingDirectory, [string]$Log, [hashtable]$Environment = @{}, [string]$SupervisorPath = (Join-Path $PSScriptRoot 'Run-DevelopmentChild.py'), [ValidateRange(1,86400)][int]$TimeoutSeconds=1800) {
+    if (-not $IsLinux) { throw '受控后代生命周期当前仅支持Linux；其他平台请用原严格入口。' }
     if (Test-Path -LiteralPath ($Log+'.json')) { throw '监督收据路径已存在；必须使用新的运行路径，不能沿用旧终态。' }
     $helper = $SupervisorPath
     if (-not (Test-Path -LiteralPath $helper)) { throw '缺少受控子进程监督器，未启动任务。' }
-    $pythonCommand = if ($IsWindows) { 'python' } else { 'python3' }
-    $python = (Get-Command $pythonCommand -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-    $info = [Diagnostics.ProcessStartInfo]::new($python)
-    $info.CreateNoWindow = $true
+    $info = [Diagnostics.ProcessStartInfo]::new((Get-Command python3 -ErrorAction Stop).Source)
     $info.WorkingDirectory=$WorkingDirectory; $info.UseShellExecute=$false
     foreach ($arg in @($helper,'--working-directory',$WorkingDirectory,'--log',$Log,'--receipt',($Log+'.json'),'--timeout-seconds',[string]$TimeoutSeconds,'--max-log-bytes','16777216','--',$Executable)+$Arguments) { $info.ArgumentList.Add($arg) }
     foreach ($key in $Environment.Keys) { $info.Environment[$key]=$Environment[$key] }
@@ -42,14 +36,7 @@ function Invoke-DevelopmentChild([string]$Executable, [string[]]$Arguments, [str
 function Invoke-DevelopmentSelectedRun([string]$Repository, [string]$Store, [string[]]$Groups, [string]$Configuration, [string]$PvfPath, [string]$BudgetDirectory, [string]$Mode, $Manifest = $null, [IO.FileStream]$HeldLock = $null, [string]$BuildProfile = 'Default', [ValidateRange(1,86400)][int]$CompleteStageTimeoutSeconds=21600) {
     $module = Join-Path $PSScriptRoot 'TestResourceBudget.psm1'
     if (-not (Test-Path -LiteralPath $module)) { throw '缺少共享资源预算模块，不能无许可启动。' }
-    if ($IsWindows) {
-        if ($Mode -ne 'Dev' -or $PvfPath -or $Manifest -or $Groups.Count -eq 0 -or
-            @($Groups | Where-Object { -not (Get-DevelopmentRuleProfile $_) }).Count) {
-            throw 'Windows Run 仅支持明确选定的聊天限流、战力规则、帧 CRC 的无资源实跑。其他范围请使用原严格入口。'
-        }
-    } elseif (-not $IsLinux) {
-        throw '该平台请使用原严格入口。'
-    }
+    if (-not $IsLinux) { throw 'Run当前只支持有后代监督的Linux，其他平台使用原严格入口。' }
     Import-Module $module
     $compilerEnvironment = Get-DevelopmentCompilerEnvironment $BuildProfile
     $permit = if ([string]::IsNullOrEmpty($BudgetDirectory)) { Enter-TestResourceBudget } else { Enter-TestResourceBudget -BudgetDirectory $BudgetDirectory }
@@ -71,15 +58,7 @@ function Invoke-DevelopmentSelectedRun([string]$Repository, [string]$Store, [str
             Invoke-DevelopmentChild (Get-Command pwsh).Source $args $Repository (Join-Path $run 'full.log') $compilerEnvironment
             return @{State='executed';Mode='Full';Scope='Check-Development';TCP='not-run';Path=$run}
         }
-        $repositoryCheck = Join-Path $Repository 'Tools/Check-Repository.ps1'
-        $repositoryLog = Join-Path $run 'repository.log'
-        if ($IsWindows) {
-            # 该检查只遍历文件。在宿主内完成，避免私有 Job 内激活商店版 PowerShell。
-            try { & $repositoryCheck -Repository $Repository *> $repositoryLog }
-            catch { throw "仓库检查失败，日志=$repositoryLog；$($_.Exception.Message)" }
-        } else {
-            Invoke-DevelopmentChild (Get-Command pwsh).Source @('-NoProfile','-File',$repositoryCheck,'-Repository',$Repository) $Repository $repositoryLog
-        }
+        Invoke-DevelopmentChild (Get-Command pwsh).Source @('-NoProfile','-File',(Join-Path $Repository 'Tools/Check-Repository.ps1'),'-Repository',$Repository) $Repository (Join-Path $run 'repository.log')
         $buildInputs=Get-DevelopmentBuildInputs $Repository $workspace.FullEnvironmentDigest
         $incremental=Start-DevelopmentIncrementalBuild $output $buildInputs
         [IO.File]::WriteAllText((Join-Path $run 'incremental-decision.json'),(ConvertTo-ResultCanonical $incremental))
