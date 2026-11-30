@@ -118,10 +118,24 @@ internal static partial class FormalDungeonTcpTests
                 peer.Send(45, labMove); peer.Expect(1, 45, [0, 19, 0]); peer.Barrier();
 
                 var advBefore = AdventureProgressSnapshot(fixture, peer);
-                peer.Send(39, Death(moreauKey, peer.Id, moreauLevel));
+                var crystalReport = Death(moreauKey, peer.Id, moreauLevel);
+                peer.Send(39, crystalReport);
                 var deathNotice = peer.Expect(0, 38).Body;
                 That(U16(deathNotice, 0) == moreauKey, "真实TCP CMD39确认69660莫罗博士死亡，Lv95且LostLand无37/115/31");
                 ExpectAdventureProgressIfChanged(fixture, resources, peer, advBefore);
+                int dropBlack = 0;
+                for (int d = 0; d < U16(deathNotice, 2); d++)
+                {
+                    int at = 4 + d * 131;
+                    if (U32(deathNotice, at + 6) == LostLandCrystalDropRules.BlackCrystalId)
+                        dropBlack += checked((int)U32(deathNotice, at + 10));
+                }
+                int pickedCrystals = PickupResourceDrops(fixture, peer, deathNotice, 0, resources);
+                long storedBlack = Convert.ToInt64(fixture.Query(
+                    "SELECT coalesce(sum(json_extract(item_core,'$.Value')),0) FROM character_inventory_items WHERE character_id=$p0 AND json_extract(item_core,'$.ItemId')=$p1",
+                    peer.Id, LostLandCrystalDropRules.BlackCrystalId)[0][0]);
+                That(dropBlack is >= 5 and <= 8 && pickedCrystals > 0 && storedBlack == dropBlack,
+                    $"真实TCP消失的村庄领主必掉黑色转移晶石并真实拾取入库：{dropBlack}颗");
                 peer.Barrier();
 
                 labMove[0] = 0; labMove[1] = 2;

@@ -50,10 +50,13 @@ internal static class DungeonKillExperiencePolicy
         if (!run.IsPendingDeath(prepared))
             throw new InvalidOperationException("击杀经验只能规划当前待提交死亡");
         var monster = prepared.Monster;
+        // 旧端命名编号段与MOB、DGN声明只影响击杀经验，不改变生成品级，也不套到同号APC。
+        bool named = monster.AiCharacter is null &&
+            (monster.Source?.IsNamed == true || run.Entry.NamedMonsters.Contains(monster.MonsterId) ||
+                monster.MonsterId is >= 50_000 and <= 51_000 or >= 56_000 and <= 60_000);
         uint amount = run.Entry.DisableMonsterAndClearExperience ? 0 : Calculate(catalog.GetExperience(monster.CandidateLevel), run.Entry.ExperienceWeight,
             catalog.GetDifficultyRate(run.Entry.Difficulty),
-            // 参考S4A21以APC自身等级和对应品级计算；怪物named目录不套到同号APC。
-            catalog.GetMonsterRate(monster.RewardType, monster.AiCharacter is null && run.Entry.NamedMonsters.Contains(monster.MonsterId)),
+            catalog.GetMonsterRate(monster.RewardType, named),
             characterLevel, monster.CandidateLevel);
         return new(DungeonKillExperienceCatalog.RuleId, DungeonKillExperienceCatalog.ResourcePath, monster.MonsterId,
             monster.CandidateLevel, amount);

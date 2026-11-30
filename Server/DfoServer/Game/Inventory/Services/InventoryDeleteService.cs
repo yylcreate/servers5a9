@@ -1,5 +1,6 @@
 using DfoServer.Game.Inventory.Models;
 using DfoServer.Game.Currency;
+using DfoServer.GameWorld.Items;
 namespace DfoServer.Game.Inventory.Services;
 
 internal static class InventoryDeleteService
@@ -61,6 +62,8 @@ internal static class InventoryDeleteService
         if (!TryDelete(item, value, count, out var remaining, includeAccountCargo))
             return InventoryResult.Reject();
         var after = before with { Items = remaining is null ? before.Items.Remove(item!) : before.Items.Replace(item!, remaining) };
+        if (item!.Core.Kind == ItemKind.Avatar)
+            after = after with { AvatarPresets = after.AvatarPresets.PruneMissing(after) };
         return new(true, 0, new(before, after, "delete_item"));
     }
 

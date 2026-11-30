@@ -830,6 +830,135 @@ internal static partial class FormalDungeonTcpTests
             "退场后迟到的重开请求不创建新实例");
     }
 
+    public static async Task RunDelayedCardDeliveryAsync(ServerOptions source, string root, TcpTestResources resources)
+    {
+        static WirePacket[] Drain(TcpPeer peer) => PartyDungeonTcpTests.Drain(peer);
+        var clock = new Inventory.DailyBoosterTestClock(DateTimeOffset.Parse("2026-10-22T12:00:00+08:00"));
+        await using var fixture = new TcpTestFixture(source with
+        {
+            CardSelectionWindow = source.EffectiveCardSelectionWindow,
+            DevelopmentDungeonEntryProbe = DungeonEntryProbeMode.Disabled
+        }, Path.Combine(root, "formal-dungeon-card-delay"), gm: true, resources: resources, clock: clock);
+        await fixture.StartAsync();
+        using var peer = Open(fixture);
+        peer.Create("DelayedCard");
+        fixture.Sql("DELETE FROM character_active_main_quests WHERE character_id=$p0", peer.Id);
+        fixture.Sql("INSERT INTO character_completed_quests(character_id,quest_id) VALUES($p0,3145)", peer.Id);
+        fixture.Sql("UPDATE characters SET gold=50000 WHERE id=$p0", peer.Id);
+        peer.Select(0, prepared: true);
+        EntryTown(peer);
+
+        var expectedWindow = TimeSpan.FromSeconds(4);
+        await OpenCardsAsync();
+        var initialItems = Slots();
+        long initialGold = Gold();
+        peer.Send(71, [0, 0]);
+        That(peer.Expect(1, 71).Body is [1, 0, ..] && fixture.Query(
+            "SELECT claimed FROM character_dungeon_card_rewards WHERE character_id=$p0", peer.Id) is [[1L]],
+            "免费牌立即确认且只提交一次，不提前展示库存");
+        clock.Advance(TimeSpan.FromMilliseconds(3900));
+        peer.Send(71, [1, 1]);
+        That(peer.Expect(1, 71).Body is [1, ..], "原生最后一秒仍能选择付费牌");
+        peer.ReadCardMembershipState();
+        var paid = fixture.Query("""
+            SELECT paid_cost,json_extract(paid_reward_json,'$.Gold') FROM character_dungeon_card_options
+            WHERE character_id=$p0 AND paid_reward_json IS NOT NULL
+            """, peer.Id);
+        That(paid is [[long cost, long paidGold]] && cost > 0 &&
+            Gold() == initialGold - cost + paidGold + Convert.ToInt64(fixture.Query("""
+                SELECT json_extract(reward_json,'$.Gold') FROM character_dungeon_card_rewards WHERE character_id=$p0
+                """, peer.Id)[0][0]), "付费牌扣费及两张牌金币已实际提交");
+        peer.Send(70); peer.Expect(1, 70);
+        peer.Send(71, [0, 0]); peer.Expect(1, 71);
+        peer.NoFrame(120, "ACK70起未到4秒，重复70和71不会提前结算投影", (0, 14));
+        clock.Advance(TimeSpan.FromMilliseconds(100));
+        byte[] inventory = peer.Expect(0, 14).Body;
+        BoosterTcpTests.Entry(inventory, 0, 0, checked((int)Gold()));
+        var gained = Slots().Except(initialItems).ToArray();
+        That(U16(inventory, 1) == 1 + gained.Length,
+            "两张牌的所有新增或变化物品与最终金币合并为一份主背包差量");
+        foreach (var item in gained) BoosterTcpTests.Entry(inventory, item.Slot, item.Id, item.Value);
+        That(Drain(peer).All(p => p is not { Kind: 0, Opcode: 14 }), "每张已提交牌不再单独重放旧库存");
+
+        peer.Send(72, [1, 2]);
+        That(Drain(peer).Any(p => p is { Kind: 0, Opcode: 24 }), "到期结算后正常回城");
+        await OpenCardsAsync();
+        clock.Advance(expectedWindow);
+        That(peer.Expect(1, 71).Body is [1, 0, ..], "未操作则到点先确认自动免费牌");
+        byte[] autoInventory = peer.Expect(0, 14).Body;
+        BoosterTcpTests.Entry(autoInventory, 0, 0, checked((int)Gold()));
+        string autoClaimed = fixture.Snapshot();
+        peer.Send(71, [1, 1]);
+        peer.ReadCardMembershipState();
+        peer.Expect(1, 71, [0, 0, 0]);
+        peer.Send(71, [0, 1]); peer.Expect(1, 71, [0, 0, 0]);
+        peer.Send(71, [0, 0]); peer.Expect(1, 71);
+        That(Drain(peer).All(p => p is not { Kind: 0, Opcode: 14 }) && fixture.Snapshot() == autoClaimed,
+            "锁牌后拒绝新付费和改选，只回放已有免费牌，不重发或扣款");
+
+        peer.Send(72, [1, 2]); Drain(peer);
+        await OpenCardsAsync();
+        peer.Send(71, [1, 1]); peer.Expect(1, 71);
+        peer.ReadCardMembershipState();
+        peer.Send(72, [2, 2]); peer.Expect(1, 72, [1, 2, 2]);
+        peer.NoFrame(120, "只移动结果页选项焦点不冲刷物品", (0, 14));
+        peer.Send(72, [1, 2]);
+        var returned = Drain(peer);
+        int invIdx = Array.FindIndex(returned, p => p is { Kind: 0, Opcode: 14 });
+        int ack72Idx = Array.FindIndex(returned, p => p is { Kind: 1, Opcode: 72, Body: [1, 1, 2] });
+        int townIdx = Array.FindIndex(returned, p => p is { Kind: 0, Opcode: 24 });
+        That(invIdx >= 0 && ack72Idx > invIdx && townIdx > ack72Idx &&
+            returned.All(p => p is not { Kind: 1, Opcode: 71 }) &&
+            fixture.Query("SELECT claimed FROM character_dungeon_card_rewards WHERE character_id=$p0 ORDER BY claimed", peer.Id)
+                is [[0L], [1L], [1L]], "提前退出只冲刷已选付费牌，依次收到库存、ACK72、NOTI24，不补发未选免费牌");
+        clock.Advance(expectedWindow);
+        peer.NoFrame(120, "提前退出取消旧窗，不跨场景补发", (0, 14), (1, 71));
+
+        long Gold() => (long)fixture.Query("SELECT gold FROM characters WHERE id=$p0", peer.Id)[0][0]!;
+        IEnumerable<(short Slot, int Id, int Value)> Slots() => fixture.Query("""
+            SELECT s.slot_index,json_extract(i.item_core,'$.ItemId'),json_extract(i.item_core,'$.Value')
+            FROM character_inventory_slots s JOIN character_inventory_items i USING(item_uid)
+            WHERE s.character_id=$p0 AND s.list_type=0
+            """, peer.Id).Select(row => (Convert.ToInt16(row[0]), Convert.ToInt32(row[1]), Convert.ToInt32(row[2]))).ToArray();
+
+        async Task OpenCardsAsync()
+        {
+            SelectMap(peer);
+            var selection = Selection();
+            BinaryPrimitives.WriteUInt32LittleEndian(selection.AsSpan(16), 0);
+            peer.Send(16, selection);
+            var information = peer.Expect(0, 28).Body;
+            var map = peer.Expect(0, 29).Body;
+            var maze = SelfTestCatalogs.Dungeons(resources.Archive).Get(3).Mazes[information[7]];
+            var path = QuestStoryRouteTests.Path(maze.StaticTopology, new(map[0], map[1]), new(information[8], information[9]));
+            foreach (var point in path)
+            {
+                if (point != path[0])
+                {
+                    byte[] move = new byte[100]; move[0] = (byte)point.X; move[1] = (byte)point.Y;
+                    peer.Send(45, move); peer.Expect(1, 45, [1]); map = peer.Expect(0, 29).Body;
+                }
+                Load(peer);
+                Drain(peer);
+                foreach (int at in Enumerable.Range(0, map[18]).Select(index => 19 + 22 * index)
+                    .Where(at => map[at + 21] == 0 && map[at + 13] != 9).OrderBy(at => map[at + 13] == 3))
+                {
+                    ushort key = U16(map, at + 6);
+                    peer.Send(39, Death(key, peer.Id, map[at + 12]));
+                    Drain(peer);
+                }
+            }
+            peer.Send(46, DungeonSettlementProtocolTests.Report(peer.Id, 99));
+            That(Drain(peer).Count(p => p is { Kind: 0, Opcode: 35 }) == 1, "本次准备一份实际翻牌结算");
+            peer.Send(69); peer.Expect(1, 69, [1]);
+            var deadline = clock.GetUtcNow() + expectedWindow;
+            peer.Send(70);
+            var rights = peer.Expect(1, 70).Body;
+            That(rights.Length == 17 && rights[0] == 1, "原生70确认完整八席权限");
+            await clock.WaitForOneShotTimerAsync(deadline);
+        }
+    }
+
     // 命令已知通知全部读完后，资格全文改变时必须读取下一包411；未知包、重复包仍由原Expect拒绝。
     static void ReadChangedChatEmoticons(TcpTestFixture fixture, TcpPeer peer)
     {

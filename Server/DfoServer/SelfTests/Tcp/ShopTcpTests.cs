@@ -165,7 +165,7 @@ internal static partial class ShopTcpTests
             }
             peer.Barrier();
             That(Snapshot() == invalidCountBefore, "invalid purchase quantities leave gold, items, counters and audit unchanged");
-            Buy(peer, 1106, 10, 15, 2);
+            Buy(peer, 1106, 1001, 15, 2);
             peer.Expect(1, 21, [0, 4, 0]);
             peer.Barrier();
             That(Snapshot() == invalidCountBefore, "stack capacity rejection is visible and leaves all assets and purchase counters unchanged");

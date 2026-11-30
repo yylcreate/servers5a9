@@ -76,8 +76,11 @@ internal static class BoosterNativeSelectionTests
         var result = fixture.Service.Open(role, new(65, 1, new(0, 0, [10007742])), out _, Now);
         That(result.Accepted && Json(result.Plan!.After) == Json(role.Inventory with { Items = [stack with { Core = stack.Core with { Value = 1000 } }] }),
             "原生宝珠合并兼容堆保留UID和完整属性，恰到堆叠上限");
-        Reject(fixture, role with { Inventory = new([source, stack with { Core = stack.Core with { Value = 1000 } }]) },
-            "原生宝珠入库上限不靠空槽拆分绕过");
+        var fullStack = stack with { Core = stack.Core with { Value = 1000 } };
+        result = fixture.Service.Open(role with { Inventory = new([source, fullStack]) }, new(65, 1, new(0, 0, [10007742])), out _, Now);
+        That(result.Accepted && Json(result.Plan!.After) == Json(role.Inventory with { Items =
+            [new(0, new(InventoryListType.Main, 65), new(10007742, ItemKind.Consumable, 1)), fullStack] }),
+            "原生宝珠已有兼容堆满栈时保留满堆，顺延开新格存放新增宝珠");
         var distinct = stack with { Core = stack.Core with { SortLockFlag = 1, Extension27 = 123 } };
         role = role with { Inventory = new([source, distinct]) };
         result = fixture.Service.Open(role, new(65, 1, new(0, 0, [10007742])), out _, Now);

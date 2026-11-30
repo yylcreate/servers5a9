@@ -42,11 +42,18 @@ internal static class PartyPackets
         w.Write((byte)0); w.Write(error); w.Write(mode);
     });
     public static byte[] Information(ushort id, byte server, byte channel, (byte Slot, ushort Actor)[] members, byte leader, bool removed,
-        PartySettings? settings = null) => SocialPackets.Build(w =>
+        PartySettings? settings = null) => Information(id, server, channel, members, leader, removed ? (byte)3 : (byte)0, settings, false);
+
+    public static byte[] JoiningExisting(ushort id, byte server, byte channel, (byte Slot, ushort Actor)[] members,
+        byte leader, PartySettings settings) => Information(id, server, channel, members, leader, 0, settings, true);
+
+    static byte[] Information(ushort id, byte server, byte channel, (byte Slot, ushort Actor)[] members, byte leader,
+        byte action, PartySettings? settings, bool clearDirectoryRecord) => SocialPackets.Build(w =>
     {
-        // 023B9E70：本频道成员已由Actor安装，名册不附跨频道角色块。
-        w.Write((ushort)1); w.Write((ushort)9999);
-        InformationBlock(w, id, server, channel, members, leader, removed ? (byte)3 : (byte)0, settings);
+        w.Write((ushort)(clearDirectoryRecord ? 2 : 1)); w.Write((ushort)9999);
+        // 023BD62B移除旧模型；同帧随后处理完整记录，让同UID的槽也重新绑定Actor。
+        if (clearDirectoryRecord) InformationBlock(w, id, server, channel, members, leader, 3, null);
+        InformationBlock(w, id, server, channel, members, leader, action, settings);
     });
 
     public static byte[] Members(ushort id, byte server, byte channel, (byte Slot, ushort Actor)[] members, byte leader,

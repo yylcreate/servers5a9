@@ -236,6 +236,12 @@ internal sealed partial class CharacterRepository
             VALUES($id,$instance,$account,$event,$attempt,$week,$day,$floor,$dungeon,$basic,$slot,$drops)
             """;
         insert.ExecuteNonQuery();
+        if (clear.UnlockedSlot is not null &&
+            expected.ActiveMainQuests.Any(row => row.QuestId == 6402 && row.ConditionState != 0))
+        {
+            WriteQuestConditions(db, tx, expected.Id, expected.ActiveMainQuests,
+                [.. expected.ActiveMainQuests.Select(row => row.QuestId == 6402 ? row with { ConditionState = 0 } : row)]);
+        }
     }
 
     public DazzlementClaimResult ClaimDazzlementTowerRewards(
@@ -281,6 +287,12 @@ internal sealed partial class CharacterRepository
         if (plan.Changed)
             WriteInventory(db, tx, owner, current.Id, plan, plan.After);
         WriteDazzlementTowerProgress(db, tx, owner.Account, current.Id, after);
+        if (claimedSlots.Length > 0 &&
+            current.ActiveMainQuests.Any(row => row.QuestId == 6403 && row.ConditionState != 0))
+        {
+            WriteQuestConditions(db, tx, current.Id, current.ActiveMainQuests,
+                [.. current.ActiveMainQuests.Select(row => row.QuestId == 6403 ? row with { ConditionState = 0 } : row)]);
+        }
         var updated = Require(db, tx, owner.Account, expected.Name);
         tx.Commit();
         return new(true, 0, updated, plan.Changed ? plan : null, after, claimedSlots);

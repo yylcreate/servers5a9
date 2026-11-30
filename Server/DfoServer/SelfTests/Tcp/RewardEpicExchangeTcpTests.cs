@@ -106,6 +106,14 @@ internal static class RewardEpicExchangeTcpTests
                 "材料兑换只消耗对应源并发放 48 个 10306750，保留装备不变");
             Send(peer, 10308715, 0, weaponId);
             That(peer.Expect(1, 1572).Body.SequenceEqual(new byte[] { 1 }), "mode0 选择另一件武器成功");
+            if (itemResources.EpicCollectionNativeBox is null &&
+                itemResources.EpicCollection?.Resolve(weaponId) is > 0 and var collectedId)
+            {
+                peer.Expect(0, 14);
+                peer.Expect(0, 1030, [3, 0, 0, 0, 0, 0, 1, 0]);
+                peer.Expect(0, 1030, [2, 0, 0, 0, 0, 0, 1, 0]);
+                peer.Expect(0, 1030, [1, 0, 0, 0, 0, 0, 1, 1, .. Build(writer => writer.Write(collectedId))]);
+            }
             Drain(peer);
             That(Rows(10308715) == 0 && Rows(weaponId) == 1 && SameKeep(), "武器选择消耗礼盒并保留原装备");
 

@@ -115,6 +115,11 @@ internal sealed partial class DungeonHandler
         Func<bool> publicationCurrent = notice.Kind == PartyDungeonNoticeKind.AntonRejoinScene
             ? RejoinSceneCurrent : notice.Recipient.Actor.IsCurrent;
         using var publication = context.Sender.QueuePublication(publicationCurrent);
+        if (notice.Kind == PartyDungeonNoticeKind.FlushCardDelivery)
+        {
+            if (context.Cards is { } cards) await cards.FlushDeliveryAsync();
+            return;
+        }
         if (notice.Kind is PartyDungeonNoticeKind.EvildomWarStarted or PartyDungeonNoticeKind.EvildomWarUpdated)
         {
             if (notice.WarView is not { } view || !context.Session.CanPublishEvildomWar(view)) return;

@@ -24,6 +24,12 @@ internal static partial class DungeonRoomCatalogTests
                 Restricted(marker, new(0, 0), marker, new(0, 0)),
                 "MOB精英限制尊重非零声明，歧义只禁止强化，不删除原演员：" + tag);
         }
+        var namedMarker = fixture.Tag("is named monster");
+        That(DungeonRoomCatalog.ParseNamedMonster([namedMarker, new(0, 1)], fixture.Resolve) &&
+            DungeonRoomCatalog.ParseNamedMonster([namedMarker, new(0, 1), namedMarker, new(0, 1)], fixture.Resolve) &&
+            !DungeonRoomCatalog.ParseNamedMonster([namedMarker, new(0, 1), namedMarker, new(0, 0)], fixture.Resolve) &&
+            !DungeonRoomCatalog.ParseNamedMonster([namedMarker, new(0, 1), new(0, 1)], fixture.Resolve),
+            "相同有效Named标记重复仍识别，冲突或多值不推定Named");
         AltarResources(fixture);
         TournamentApcResources(fixture);
         That(fixture.Parse([fixture.Tag("type"),fixture.String("[boss]")]).DeclaredType == "[boss]" &&

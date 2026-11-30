@@ -88,6 +88,8 @@ internal sealed class EquipmentTransportService(Func<int, ItemTemplate> items, F
             after = after with { Items = after.Items.Replace(target, target with { Core = target.Core with { Value = target.Core.Count - 1 } }) };
         }
         else after = after with { Items = after.Items.Remove(target) };
+        if (target.Core.Kind == ItemKind.Avatar)
+            after = after with { AvatarPresets = after.AvatarPresets.PruneMissing(after) };
         // 材料可能跨堆扣除，守住所有实际变化实例的期限和日切资格。
         long? deadline = before.Items.Where(item => item.ExpireTime > 0 && (item == target || item == source || after.Find(item.Position) != item))
             .Select(item => (long?)item.ExpireTime).Min();

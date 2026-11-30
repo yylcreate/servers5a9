@@ -44,9 +44,11 @@ internal static class CreatureSessionTests
                 session.CanPublishInventory(ticked.Receipt), "时钟按原角色及UID提交小数，不提前投影规划快照");
             var request = new ConsumableUseRequest(new(InventoryListType.Pet, 189), 0, 24, 0);
             var fed = session.FeedCreature(request, service);
+            var repeated = session.FeedCreature(request, service);
             That(fed.Outcome == ConsumableUseOutcome.Committed && session.Selected!.Inventory.Find(request.Position) is null &&
-                session.RecentCreatureFeed(request, service) && session.FeedCreature(request, service).Outcome == ConsumableUseOutcome.CloseConnection,
-                "最后一份饲料消费后仍识别歧义重放，不再次扣除或盲发失败ACK");
+                session.RecentCreatureFeed(request, service) && repeated is { Outcome: ConsumableUseOutcome.Rejected, Inventory: null } &&
+                repeated.Guard is { } guard && session.CanPublishConsumable(guard),
+                "最后一份普通饲料消费后，同请求冷却内仍有原会话失败应答且无第二次库存变更");
             var capsuleRequest = new ConsumableUseRequest(new(InventoryListType.Pet, 190), 1, 200, 0);
             var beforeCapsule = session.Selected!;
             Sql("CREATE TRIGGER fail_creature_capsule AFTER INSERT ON inventory_audit_log WHEN NEW.action_name='creature_feed' " +
@@ -70,8 +72,8 @@ internal static class CreatureSessionTests
                 repository.LoadCharacter(owner, 0).Inventory.Find(equipped) is { Core.ItemId: 7002, Creature: { Level: 2, Experience: 2 } } &&
                 session.Selected!.Inventory.Find(capsuleRequest.Position) is null,
                 "冷却后最后一件胶囊可消费，经验与同UID进化保存后可重载");
-            That(session.FeedCreature(request with { Position = new(InventoryListType.Pet, 192), OpaqueCheck = 3 }, service).Outcome == ConsumableUseOutcome.Rejected,
-                "使用其它宠物道具不清除原饲料模板的冷却");
+            That(session.FeedCreature(request, service).Outcome == ConsumableUseOutcome.Rejected,
+                "使用其它宠物道具不清除原饲料请求的重放记录");
             clock.Advance(TimeSpan.FromSeconds(9));
             var levelRequest = new ConsumableUseRequest(new(InventoryListType.Pet, 191), 4, 201, 0);
             That(session.FeedCreature(levelRequest, service).Outcome == ConsumableUseOutcome.Committed &&

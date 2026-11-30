@@ -168,14 +168,20 @@ internal static partial class DevelopmentGm
             if (request.Action is DevelopmentAction.Recharge or DevelopmentAction.RechargeStatus)
             {
                 var rechargeSession = find(request.Account);
+                string result;
                 if (request.WebTicket is { } ticket)
                 {
                     if (rechargeSession is null)
                         throw new InvalidDataException("充值票据所属游戏连接已关闭，请重新登录后打开充值页");
-                    return rechargeSession.WithRechargeTicket(ticket, request.WebTicketKey, DateTimeOffset.UtcNow,
+                    result = rechargeSession.WithRechargeTicket(ticket, request.WebTicketKey, DateTimeOffset.UtcNow,
                         () => Recharge(repository, owners, rechargeSession, request));
                 }
-                return Recharge(repository, owners, rechargeSession, request);
+                else
+                    result = Recharge(repository, owners, rechargeSession, request);
+
+                if (request.Action == DevelopmentAction.Recharge && request.Args[0] == "black-diamond")
+                    refreshFatigue?.Invoke(request.Account);
+                return result;
             }
             if (request.Action >= DevelopmentAction.Wallet)
                 return ExecuteExtended(repository, owners, find(request.Account), request, mailbox,

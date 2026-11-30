@@ -38,6 +38,23 @@ internal sealed class PartyDirectoryProjection : IAsyncDisposable
         Interlocked.Increment(ref version);
         pending.Writer.TryWrite(true);
     }
+    long deferredRosterVersion;
+
+    // 本队正式名册已写出，才恢复被暂缓的最新主动查询。
+    internal void OwnRosterWritten(long membership)
+    {
+        if (Interlocked.CompareExchange(ref deferredRosterVersion, 0, membership) == membership) Request();
+    }
+
+    bool DeferUntilOwnRoster(long membership)
+    {
+        if (!context.PartyJoinRosterPending(membership)) return false;
+        Volatile.Write(ref deferredRosterVersion, membership);
+        if (context.PartyJoinRosterPending(membership)) return true;
+        Interlocked.CompareExchange(ref deferredRosterVersion, 0, membership);
+        return false;
+    }
+
     public void Query(PartyDirectoryQuery query)
     {
         Volatile.Write(ref queryState, new(query, context.Session.SelectionEpoch));
@@ -88,6 +105,9 @@ internal sealed class PartyDirectoryProjection : IAsyncDisposable
                     }).OrderBy(p => p.Id).ToArray();
                     // 014636B0每次查询重置本地页槽为0；01463B54按包内序号绘制三页缓存。
                     var rows = candidates.Skip(active.Query.Page * 10).Take(30).ToArray();
+                    if (own is not null && rows.Contains(own) && own.Members.FirstOrDefault(m =>
+                            ReferenceEquals(m.Actor.Session, session) && m.IsCurrent()) is { } ownMember &&
+                        DeferUntilOwnRoster(ownMember.ExistingPartyJoinVersion)) continue;
                     var members = rows.SelectMany(p => p.Members).DistinctBy(m => m.Actor.Character.Id)
                         .Select(m => m.Actor.Session.PublicCharacter(m.Actor.Character.Id)).ToArray();
                     if (members.Any(m => m is null || m.Channel != identity.Channel)) continue;

@@ -330,7 +330,32 @@ internal static class AvatarPresetTests
             "首部位可互换但后部位资格不符时，不提交前面的成功步骤");
         var missing = target with { Inventory = target.Inventory with
             { AvatarPresets = AvatarPresetState.Empty.With(new AvatarPreset(0, "缺件", [Part(0, 999, 1003)])) } };
-        That(!service.PlanSelect(missing, 0).Accepted, "预设引用的时装已不存在时整笔拒绝");
+        var healedSelect = service.PlanSelect(missing, 0);
+        That(healedSelect.Accepted && healedSelect.Plan!.After.AvatarPresets.Find(0)!.Parts.IsEmpty &&
+            healedSelect.Plan.After.Items.All(item => item.Position.List != InventoryListType.Equipment),
+            "预设引用的时装已不存在时自动剔除失效引用并正常应用");
+        var deletedAvatar = target with
+        {
+            Inventory = target.Inventory with
+            {
+                AvatarPresets = AvatarPresetState.Empty.With(new AvatarPreset(0, "含已删部位",
+                    [Part(0, 10, 1001), Part(1, 13, 1003)]))
+            }
+        };
+        var deletedPlan = InventoryDeleteService.Plan(deletedAvatar.Inventory, bagC.Position, bagC.Core.Value, 1);
+        That(deletedPlan.Accepted && deletedPlan.Plan!.After.AvatarPresets.Find(0)!.Parts.Select(p => p.ItemUid).SequenceEqual([10L]),
+            "删除或分解背包装扮时同步从预设橱窗剔除该引用，保留其余有效部位");
+        var legacyBroken = Role(worn0, bagB) with
+        {
+            Inventory = Role(worn0, bagB).Inventory with
+            {
+                AvatarPresets = AvatarPresetState.Empty.With(new AvatarPreset(0, "遗留坏档",
+                    [Part(0, 10, 1001), Part(1, 999, 1003)]))
+            }
+        };
+        var cleaned = InventoryCloneAppearanceService.PlanCleanup(legacyBroken, items, 0);
+        That(cleaned.Accepted && cleaned.Plan!.After.AvatarPresets.Find(0)!.Parts.Select(p => p.ItemUid).SequenceEqual([10L]),
+            "登录清理自动修复已损毁的历史预设引用");
         var wrongKind = Role(worn0, worn1, bagA, bagB, bagC) with
         {
             Inventory = character.Inventory with

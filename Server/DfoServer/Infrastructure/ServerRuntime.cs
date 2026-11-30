@@ -1,4 +1,5 @@
 using DfoServer.Development.Dungeons;
+using System.Collections.Frozen;
 using System.Collections.Immutable;
 using DfoServer.Game.Session;
 using DfoServer.Game.Accounts;
@@ -374,7 +375,13 @@ internal static class ServerRuntime
             ? new Game.CashShopPromotions.CashShopPromotionPageService(repository, promotionItem) : null;
         var promotionPage = promotionPageService is not null
             ? new PromotionPageProjection(promotions!, promotionPageService) : null;
-        var projection = new TownProjection(towns, stats, presence, itemResources.EpicPieces, mailboxProjection, settingsProjection, questProjection, learning, titleProjection, adventureProjection, clock, guildPermitDelivery, devil, collectBoxProjection, weaponSkinProjection, parties: parties, epicProduction: epicProductionProjection, dungeons: dungeonCatalog, marriage: marriageProjection, events: events, mileageShop: itemResources.CashShop.Mileage, promotionCatalog: promotionPageService is null ? null : promotions, promotionPages: promotionPageService, items: itemResources.Items, knightShields: knightShields, epicRoadAvailable: epicRoad2019Enabled, cashShop: itemResources.CashShop);
+        var commonBalanceMaterials = itemResources.CommonExchangeMaterials;
+        if (!serverItemRules.AccountRefills.IsEmpty)
+            commonBalanceMaterials = commonBalanceMaterials.Union(serverItemRules.AccountRefills.Select(row => row.ItemId)
+                .Where(id => itemResources.Items.TryGet(id, out var template) && template.AccountMaterial is { CommonInventory: true }))
+                .ToFrozenSet();
+        var projection = new TownProjection(towns, stats, presence, itemResources.EpicPieces, mailboxProjection, settingsProjection, questProjection, learning, titleProjection, adventureProjection, clock, guildPermitDelivery, devil, collectBoxProjection, weaponSkinProjection, parties: parties, epicProduction: epicProductionProjection, dungeons: dungeonCatalog, marriage: marriageProjection, events: events, mileageShop: itemResources.CashShop.Mileage, promotionCatalog: promotionPageService is null ? null : promotions, promotionPages: promotionPageService, items: itemResources.Items, knightShields: knightShields, epicRoadAvailable: epicRoad2019Enabled, cashShop: itemResources.CashShop,
+            commonBalanceMaterials: commonBalanceMaterials);
         var creatures = new Game.Creatures.CreatureService(itemResources.Creatures, clock, towns, itemResources.Items);
         var creatureProjection = new CreatureProjection(creatures, presence, questProjection);
         var inventoryProjection = new InventoryProjection(stats, projection, itemResources.EpicPieces, creatureProjection, weaponSkinProjection);
@@ -761,6 +768,15 @@ internal static class ServerRuntime
                     new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true })
                     ?? throw new InvalidDataException("DFO_TAYBERRS_DROP_RULES 不能为空对象");
             var tayberrsDrops = new TayberrsDropPolicy(tayberrsDropRules, itemResources.Items.Get);
+            string? configuredLostLandCrystals = Environment.GetEnvironmentVariable("DFO_LOST_LAND_CRYSTAL_RULES");
+            if (configuredLostLandCrystals is null)
+            {
+                string lostLandConfigPath = Path.Combine(options.DataDirectory, "lost-land-crystal-drops.json");
+                if (File.Exists(lostLandConfigPath))
+                    configuredLostLandCrystals = File.ReadAllText(lostLandConfigPath);
+            }
+            var lostLandCrystalRules = Game.Dungeons.LostLandCrystalDropRules.Parse(configuredLostLandCrystals ?? "{}");
+            var lostLandCrystals = new Game.Dungeons.LostLandCrystalDropPolicy(lostLandCrystalRules, itemResources.Items.Get);
             var resourceDrops = new DungeonResourceDropPolicy(dropRules, dropCandidates, drops.Get, itemResources.Items.Get,
                 specialDrops, amplificationDrops, materialDrops, harlemEpics, abyssBonuses,
                 new SleepyHollowMaterialDropPolicy(SleepyHollowRewardCatalog.Load(dungeonCatalog, rooms), itemResources.Items.Get),hopeRewards,dimensionRewards,dropControl.Settings,legacyHell,riftEpics,
@@ -769,7 +785,8 @@ internal static class ServerRuntime
                 epicRoadHiddenBoss: epicRoad2019Enabled
                     ? new EpicRoad2019HiddenBossDropPolicy(harlemEpics.Super
                         ?? throw new InvalidDataException("超星河隐藏领主缺少 area54/list5 超界史诗池")) : null,
-                tayberrs: tayberrsDrops, carbonCrystal: new CarbonCrystalDropPolicy(itemResources.Items.Get));
+                tayberrs: tayberrsDrops, carbonCrystal: new CarbonCrystalDropPolicy(itemResources.Items.Get),
+                lostLandCrystals: lostLandCrystals);
             dropControl.Inspect = new DungeonDropInspection(dungeonCatalog, rooms, resourceDrops, dropControl.Settings).Query;
             passiveDrops = new(dungeonCatalog.Get, itemResources.Items.Get, DungeonDropRuleCatalog.LoadObjects(pvf), dropCandidates, amplificationDrops,
                 dropControl.Settings);
@@ -807,6 +824,9 @@ internal static class ServerRuntime
                 CarbonCrystalRule = CarbonCrystalDropPolicy.Rule,
                 CarbonCrystalPermille = CarbonCrystalDropPolicy.DefaultPermille,
                 CarbonCrystalCount = CarbonCrystalDropPolicy.DefaultCount,
+                LostLandCrystalRule = Game.Dungeons.LostLandCrystalDropPolicy.Rule,
+                LostLandCrystalRules = lostLandCrystalRules,
+                LostLandCrystalConfigured = configuredLostLandCrystals is not null,
                 FifthProbabilityRows = dropRules.ProbabilityRows.Count(row => row.Values[4] != 0),
                 HellEpicRule = HarlemHellEpicDropPolicy.Rule, HellEpicSource = DungeonHellEpicCatalog.Path,
                 HellEpicArea = HarlemHellEpicDropPolicy.Area, NormalEpicList = HarlemHellEpicDropPolicy.NormalList,
@@ -859,7 +879,7 @@ internal static class ServerRuntime
                 rooms, drops, itemResources.Items, levelProjection, itemResources.EpicPieces,
                 new Game.Dungeons.DungeonCardRewardPolicy(dropRules, dropCandidates, itemResources.Items, itemResources.GoldLimits, itemResources.EpicPieces,
                 prices: cardPrices,hopeRewards:hopeRewards,dimensionRewards:dimensionRewards,tayberrsRewards:tayberrsRewards), inventoryProjection, itemResources.Rental, events, adventureCatalog, partyDungeons, guildEconomyService, guildContributionService, goldLimits: itemResources.GoldLimits,
-                imperialArena: imperialArenaProjection, parties: parties, lukeRaid: lukeRun, antonRaid: antonRun, preyRaid: preyRun, hopeCompletion: questCompletion, cardProjectionBusy: SqliteBusyRetry.IsBusy);
+                imperialArena: imperialArenaProjection, parties: parties, lukeRaid: lukeRun, antonRaid: antonRun, preyRaid: preyRun, hopeCompletion: questCompletion, cardProjectionBusy: SqliteBusyRetry.IsBusy, clock: clock, cardSelectionWindow: options.EffectiveCardSelectionWindow);
             questReplay = new QuestReplayHandler(questConnections,dungeonCatalog,rooms,log,drops,itemResources.Items,itemResources.EpicPieces,PrepareDrops,crackRewards);
         }
         else

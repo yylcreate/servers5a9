@@ -58,7 +58,11 @@ internal static class RechargeWebTcpTests
             That(paid.GetProperty("result").GetProperty("cera").GetInt32() == 1000 &&
                 fixture.Query("SELECT account,balance FROM account_currency_balances WHERE currency_kind=15") is [["pay-native", 1000L]],
                 "真实HTTP经本机GM提交后才成功，点券归本次票据账号");
+            peer.Barrier();
             var black = await Post("recharge", new { ticket = ticket.Token, ticketKey = ticket.Key, kind = "black-diamond", amount = 30 });
+            byte[] fatigue = peer.Expect(0, 36).Body;
+            That(fatigue.Length == 10 && U16(fatigue, 2) == DfoServer.Game.Characters.CharacterFatigueState.BlackDiamondMaximum,
+                "黑钻提交后立即刷新当前角色疲劳上限，无需重新选角");
             That(black.GetProperty("result").GetProperty("blackDiamondExpiresAt").GetInt64() > DateTimeOffset.UtcNow.AddDays(29).ToUnixTimeSeconds(),
                 "真实HTTP开通统一黑钻契约并返回实际期限");
             string before = fixture.Snapshot("SELECT * FROM account_wallets ORDER BY account") +
@@ -76,7 +80,6 @@ internal static class RechargeWebTcpTests
             }
             await Post("recharge", new { ticket = ticket.Token, ticketKey = ticket.Key, account = "10000", kind = "cera", amount = 1000 }, 400);
             await Post("recharge", new { ticket = ticket.Token, ticketKey = ticket.Key % 65535 + 1, kind = "cera", amount = 1000 }, 409);
-            var next = Ticket();
             var premium = peer.Expect(0, 1760).Body;
             That(Enumerable.Range(0, premium[0]).Any(i => premium[1 + i * 9] == 56 &&
                 System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(premium.AsSpan(2 + i * 9)) > 0),
@@ -87,6 +90,7 @@ internal static class RechargeWebTcpTests
                 "黑钻资格变更在1760后发送56的66横幅刷新通知");
             foreach (byte kind in new byte[] { 0, 1 })
                 That(peer.Expect(0, 2).Body[0] == kind, "黑钻刷新沿当前Actor到Player包序，不用旧版窗口刷新替代");
+            var next = Ticket();
             await Post("status", new { ticket = ticket.Token, ticketKey = ticket.Key }, 409);
             That(fixture.Snapshot("SELECT * FROM account_wallets ORDER BY account") +
                 fixture.Snapshot("SELECT * FROM account_currency_balances ORDER BY account,currency_kind") == before,

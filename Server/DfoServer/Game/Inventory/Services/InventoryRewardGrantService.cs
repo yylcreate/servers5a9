@@ -404,8 +404,9 @@ internal static class InventoryRewardGrantService
                 new(InventoryListType.Main, ItemSlotBoundService.QuickSlotStart), template.Kind);
             if (prototype.IsStackable)
             {
-                // 默认发放只向首个兼容堆完整入库，不能靠拆到后续堆或新格绕过该次上限。
-                // 溢出邮件与旧符文拆堆则按槽号跳过已满堆，把余量补进所有仍有容量的兼容堆，再占新格。
+                // 默认发放单次不能超过堆叠上限，防止拆成多堆绕过该次上限。
+                // 当 StackLimit > 1（或处于溢出邮件/旧符文拆堆模式）时，按槽号跳过已满堆，把余量依次补进所有仍有容量的兼容堆，再占新格；
+                // StackLimit == 1 的非溢出路径仍保持首兼容堆独占校验，检测到已有兼容堆即整笔拒绝。
                 bool spill = allowOverflowMail || splitLegacyRune;
                 if (!spill && remaining > template.StackLimit)
                     return false;
@@ -427,7 +428,7 @@ internal static class InventoryRewardGrantService
                         slots.Sort();
                 }
                 int stackLists = pickupQuickSlots && list != InventoryListType.Main ? 2 : 1;
-                if (spill)
+                if (spill || template.StackLimit > 1)
                 {
                     for (int pass = 0; remaining > 0 && pass < stackLists; pass++)
                     {

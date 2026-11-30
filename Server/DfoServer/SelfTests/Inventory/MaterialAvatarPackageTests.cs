@@ -441,7 +441,7 @@ internal static class MaterialAvatarPackageTests
             var actor = role with { Inventory = before with { Items = [source, sentinel, .. Filled(kind, 0)] } };
             Rejected(actor, request, 4, "#976单独填满" + kind + "页必须整拒，源消耗品腾格不能代替目标分页");
         }
-        // 材料旧堆要与永久新奖不兼容，否则首个兼容满堆会先整拒，不能因空格而另起一堆。
+        // 材料旧堆要与永久新奖不兼容，验证唯一空材料格接收永久100且不改变不兼容旧堆。
         int fillerDeadline = checked((int)now.AddDays(1).ToUnixTimeSeconds());
         var exactMaterials = Filled(ItemKind.Material, 1).Select(item => item with
             { Core = item.Core with { ExpireTime = fillerDeadline } }).ToArray();
@@ -454,10 +454,10 @@ internal static class MaterialAvatarPackageTests
         var exactMaterialSlot = new InventorySlot(InventoryListType.Main, ItemSlotBoundService.Range(ItemKind.Material, before).End);
         That(exactResult.Plan!.After.Find(exactMaterialSlot) is { Core.ItemId: MaterialId, Core.Count: 100, Core.ExpireTime: 0 } &&
             exactMaterials.All(item => exactResult.Plan.After.Find(item.Position) == item),
-            "#976唯一空材料格接收永久100，所有不同期限旧堆完整保留，不改变首兼容堆规则");
+            "#976唯一空材料格接收永久100，所有不同期限旧堆完整保留");
 
         var filledMaterials = Filled(ItemKind.Material, 0);
-        // 沿现有RewardPlacement：一次原型只尝试首个兼容堆，不能跨多个余量不足堆分摊。
+        // 沿现有RewardPlacement（StackLimit>1）：按槽号依次填满兼容堆，满页且兼容总余量不足才整拒。
         That(materialTemplate.StackLimit > 100, "#976实际材料堆上限足以构造非零已有堆恰余100");
         var first = filledMaterials[0] with { Core = filledMaterials[0].Core with { Value = materialTemplate.StackLimit - 100 } };
         var stackActor = role with { Inventory = before with { Items = [source, sentinel, first, .. filledMaterials.Skip(1)] } };
@@ -465,17 +465,31 @@ internal static class MaterialAvatarPackageTests
         That(stacked.Plan!.After.Items.Count(item => item.Core.ItemId == MaterialId) == filledMaterials.Length &&
             stacked.Plan.After.Find(first.Position)!.Core.Count == materialTemplate.StackLimit &&
             stacked.Plan.After.Find(first.Position)!.Uid == first.Uid,
-            "#976完整100份合入首兼容堆保原UID/槽，不新增一格或改placer规则");
+            "#976完整100份合入首兼容堆保原UID/槽，不新增一格");
         var half0 = filledMaterials[0] with { Core = filledMaterials[0].Core with { Value = materialTemplate.StackLimit - 50 } };
         var half1 = filledMaterials[1] with { Core = filledMaterials[1].Core with { Value = materialTemplate.StackLimit - 50 } };
-        Rejected(role with { Inventory = before with { Items = [source, sentinel,
-            half0, half1, .. filledMaterials.Skip(2)] } }, request, 4,
-            "#976材料页满即使两兼容堆各余50也不跨堆分摊，首堆不能全合则整拒");
+        var halfSpilled = Accepted(role with { Inventory = before with { Items = [source, sentinel,
+            half0, half1, .. filledMaterials.Skip(2)] } }, request, 1,
+            "#976材料页满且两兼容堆各余50时顺延补满两堆，共吸收100");
+        That(halfSpilled.Plan!.After.Find(half0.Position) is { Uid: var half0Uid, Core.Count: var half0Count } &&
+            half0Uid == half0.Uid && half0Count == materialTemplate.StackLimit &&
+            halfSpilled.Plan.After.Find(half1.Position) is { Uid: var half1Uid, Core.Count: var half1Count } &&
+            half1Uid == half1.Uid && half1Count == materialTemplate.StackLimit,
+            "#976顺延分摊保留两兼容堆原UID并均达上限");
         var first99 = first with { Core = first.Core with { Value = materialTemplate.StackLimit - 99 } };
         var later100 = filledMaterials[1] with { Core = filledMaterials[1].Core with { Value = materialTemplate.StackLimit - 100 } };
+        var tailSpilled = Accepted(role with { Inventory = before with { Items = [source, sentinel,
+            first99, later100, .. filledMaterials.Skip(2)] } }, request, 1,
+            "#976材料页满首兼容堆余99时先补满首堆，余量1顺延入后堆");
+        That(tailSpilled.Plan!.After.Find(first99.Position) is { Uid: var f99Uid, Core.Count: var f99Count } &&
+            f99Uid == first99.Uid && f99Count == materialTemplate.StackLimit &&
+            tailSpilled.Plan.After.Find(later100.Position) is { Uid: var l100Uid, Core.Count: var l100Count } &&
+            l100Uid == later100.Uid && l100Count == materialTemplate.StackLimit - 99,
+            "#976先填满首堆再将余1合入后堆并保留双方UID");
+        var shortSecond = filledMaterials[1] with { Core = filledMaterials[1].Core with { Value = materialTemplate.StackLimit - 49 } };
         Rejected(role with { Inventory = before with { Items = [source, sentinel,
-            first99, later100, .. filledMaterials.Skip(2)] } }, request, 4,
-            "#976材料页满首兼容堆余99即使后堆可容100仍整拒，不迁就测试改变首堆规则");
+            half0, shortSecond, .. filledMaterials.Skip(2)] } }, request, 4,
+            "#976材料页满且两兼容堆剩余总容量99不足100时整拒，不部分扣源或填堆");
         That(materialTemplate.StackLimit == int.MaxValue,
             "#976真实3330未声明stack limit，当前模板默认为int.MaxValue；不冒有限上限资源事实");
         // 多开仅在独立合成源StackLimit3中测试；真实源始终StackLimit1，不给真实模板放宽。

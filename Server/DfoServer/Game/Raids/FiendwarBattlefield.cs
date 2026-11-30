@@ -4,7 +4,7 @@ using DfoServer.GameWorld.Raids;
 namespace DfoServer.Game.Raids;
 
 // 同一政策用于全部人数；总时限与罗什输出窗口不在放缓倍率中。
-internal sealed record FiendwarPacing(int EnemySpawn = 2, int EnemyMove = 2, int FacilityRestore = 2,
+internal sealed record FiendwarPacing(int EnemySpawn = 2, int EnemyMove = 2, int FacilityRestore = 1,
     int DungeonLimit = 2, int MerchantStay = 2)
 {
     public int TimerSeconds(string key, int seconds) => checked(seconds * (key switch
@@ -401,12 +401,8 @@ internal sealed class FiendwarBattlefield(FiendwarScript script, FiendwarPacing 
             MovieEvent(key);
             if (value == 1 && key is "[radar state]" or "[battery state]")
                 state = state with { FacilitiesDestroyed = true };
-            if (state.Symbols.GetValueOrDefault("[movie command center on]") == 1 && value == 1 &&
-                key is "[top command center state]" or "[mid command center state]" or "[bot command center state]") return;
             if (state.Symbols.GetValueOrDefault(key) == value) return;
             state = state with { Symbols = state.Symbols.SetItem(key, value) };
-            if (key == "[movie command center on]" && value == 1)
-                state = state with { Timers = state.Timers.RemoveRange(state.Timers.Keys.Where(k => k.Kind.EndsWith("_restore_center", StringComparison.Ordinal))) };
             pending.Enqueue(new(FiendwarOp.SymbolChanged, Key: key));
         }
         void MovieEvent(string key)
@@ -436,8 +432,6 @@ internal sealed class FiendwarBattlefield(FiendwarScript script, FiendwarPacing 
             {
                 case FiendwarOp.SetSymbol: Symbol(a.Key!, a.A); break;
                 case FiendwarOp.SetTimer:
-                    if (state.Symbols.GetValueOrDefault("[movie command center on]") == 1 &&
-                        a.Key!.EndsWith("_restore_center", StringComparison.Ordinal)) break;
                     if (!script.Guide && Enumerable.Range(0, 3).Any(lane => state.PendingProduction.ContainsKey(lane) &&
                         (a.Key == LaneName(lane) + "_create_enemy" || a.Key == "warning_enemy" &&
                             (a.A == 19 + lane * 2 || a.A == 27 + lane)))) break;

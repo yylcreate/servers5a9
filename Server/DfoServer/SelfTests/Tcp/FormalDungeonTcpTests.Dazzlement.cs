@@ -132,8 +132,16 @@ internal static partial class FormalDungeonTcpTests
             That(peer.DazzlementBindings is [0], "周四边界的选图不回放旧周名单");
             Reject(peer);
 
-            // 4) 验证 CMD 1592 畸形包拒绝与合法领奖闭环。
+            // 4) 验证 CMD 1592 畸形包拒绝、单领0号基础奖励拒绝，以及合法领奖闭环。
             peer.Send(1592, [4, 0, 0, 0]);
+            peer.Expect(1, 1592, [0, 19, 0]);
+            byte[] basicOnlyReq = new byte[33];
+            basicOnlyReq[0] = 4;
+            BinaryPrimitives.WriteInt32LittleEndian(basicOnlyReq.AsSpan(1, 4), -1);
+            BinaryPrimitives.WriteUInt32LittleEndian(basicOnlyReq.AsSpan(5, 4), (uint)dazzlementCatalog.BasicRewardItemId);
+            for (int slot = 1; slot <= 3; slot++)
+                BinaryPrimitives.WriteInt32LittleEndian(basicOnlyReq.AsSpan(1 + slot * 8, 4), -1);
+            peer.Send(1592, basicOnlyReq);
             peer.Expect(1, 1592, [0, 19, 0]);
             peer.Barrier();
 
@@ -189,6 +197,58 @@ internal static partial class FormalDungeonTcpTests
                 "重登初始化 1605 从持久进度与日账本精确恢复");
             SelectTowerMap(peer); Reject(peer);
             That(Attempts() == 8 && Bindings() == 1, "重连仍拒绝当天重入，未另开实例或重复绑定");
+        }
+        // 6) 验证 6402(3/5/7层钥匙)与 6403(贮藏箱领奖)任务自动完成并下发 CMD 33。
+        using (var owner = new AccountOwners().Acquire(fixture.Options.DevelopmentAccount, () => { }))
+        {
+            var repo = new CharacterRepository(fixture.Database);
+            var target = repo.LoadCharacter(owner, created.Slot);
+            fixture.Sql("UPDATE character_dazzlement_tower_progress SET week=$p1,cleared_floors=2,basic_reward_count=10,basic_reward_claimed=0," +
+                "slots_json=$p2,stash_json=$p3 WHERE character_id=$p0",
+                created.Id, 20261029,
+                "[{\"Unlocked\":false,\"Claimed\":false,\"ItemId\":0,\"ItemCount\":0},{\"Unlocked\":false,\"Claimed\":false,\"ItemId\":0,\"ItemCount\":0},{\"Unlocked\":false,\"Claimed\":false,\"ItemId\":0,\"ItemCount\":0}]",
+                "[]");
+            fixture.Sql("INSERT INTO character_active_main_quests(character_id,slot,quest_id,acceptance_id,condition_state) " +
+                "VALUES($p0,COALESCE((SELECT MAX(slot)+1 FROM character_active_main_quests WHERE character_id=$p0),0),6402,$p1,1)",
+                created.Id, Guid.NewGuid().ToString("N"));
+            fixture.Sql("UPDATE character_dungeon_state SET last_attempt=last_attempt WHERE character_id=$p0", created.Id);
+            var nextDay = DateTimeOffset.Parse("2026-10-30T06:00:00+08:00");
+            clock.Advance(nextDay - clock.GetUtcNow());
+        }
+        using (var peer = Open(fixture))
+        {
+            peer.Select(created.Slot, prepared: true, resumeTown: true, room: false);
+            SelectTowerMap(peer);
+            var (floor3Id, map3) = Enter(peer);
+            var def3 = resources.Dungeons.Get(floor3Id);
+            DfoServer.Game.Dungeons.DungeonEntryPlan.TryCreate(resources.Dungeons, created, checked((uint)floor3Id), 0, 0, out var plan3, out _);
+            bool single3 = plan3!.StartMap.Position == plan3.BossMap.Position;
+            for (int room = 0; room < (single3 ? 1 : 2); room++)
+            {
+                Load(peer);
+                foreach (int actor in Enumerable.Range(0, map3[18]).OrderBy(index => map3[19 + index * 22 + 13] == 3))
+                {
+                    int at = 19 + actor * 22;
+                    if (map3[at + 21] != 0) continue;
+                    peer.Send(39, Death(U16(map3, at + 6), peer.Id, map3[at + 12]));
+                    Drain(peer);
+                }
+                if (room == 0 && !single3)
+                {
+                    byte[] move = new byte[100]; move[0] = 1;
+                    peer.Send(45, move); peer.Expect(1, 45, [1]);
+                    map3 = peer.Expect(0, 29).Body; Drain(peer);
+                }
+            }
+            peer.Send(46, DungeonSettlementProtocolTests.Report(peer.Id, 90));
+            Bytes(peer.Expect(1, 33).Body, DfoServer.Network.Builders.QuestPackets.ClearTrigger(6402, 0),
+                "通关第3层解锁死神之钥时在1607前下发 CMD 33(6402,0)");
+            ExpectAdventureProgress(fixture, resources, peer);
+            peer.Expect(0, 1607);
+            peer.ExpectDazzlementBindings();
+            Drain(peer);
+            That(fixture.Query("SELECT condition_state FROM character_active_main_quests WHERE character_id=$p0 AND quest_id=6402",
+                created.Id) is [[0L]], "6402 条件状态已落库归零");
         }
         await clock.WaitForOneShotTimersAsync(0);
 

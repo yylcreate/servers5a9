@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Text;
 using DfoServer.Game.Characters;
+using DfoServer.GameWorld.Items;
 
 namespace DfoServer.Game.Inventory.Models;
 
@@ -31,6 +32,37 @@ internal sealed record AvatarPresetState(byte Capacity = AvatarPresetState.Defau
     {
         Presets = (Presets.IsDefault ? [] : Presets).Where(row => row.Slot != slot).ToImmutableArray()
     };
+
+    // 从全部橱窗中清理已被分解、合成、丢弃或转移的失效时装引用，避免预设行永久报错 19 无法使用。
+    public AvatarPresetState PruneMissing(InventorySnapshot inventory)
+    {
+        if (Presets.IsDefault || Presets.IsEmpty) return this;
+        var nextPresets = ImmutableArray.CreateBuilder<AvatarPreset>(Presets.Length);
+        bool changed = false;
+        foreach (var preset in Presets)
+        {
+            var kept = preset.Parts.Where(part =>
+            {
+                int matches = 0;
+                foreach (var item in inventory.Items)
+                {
+                    if (item.Uid == part.ItemUid && item.Core.Kind == ItemKind.Avatar &&
+                        item.Core.ItemId == part.ItemId &&
+                        item.Position.List is InventoryListType.Equipment or InventoryListType.Avatar)
+                        matches++;
+                }
+                return matches == 1;
+            }).ToImmutableArray();
+            if (kept.Length != preset.Parts.Length)
+            {
+                changed = true;
+                nextPresets.Add(preset with { Parts = kept });
+            }
+            else
+                nextPresets.Add(preset);
+        }
+        return changed ? this with { Presets = nextPresets.MoveToImmutable() } : this;
+    }
 
     public bool Same(AvatarPresetState other) => ReferenceEquals(this, other) ||
         Capacity == other.Capacity && ActiveSlot == other.ActiveSlot &&

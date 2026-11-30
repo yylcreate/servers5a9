@@ -53,6 +53,10 @@ internal static partial class DungeonSpecificCardRewardsTests
                 "安徒恩故事副本按普通翻牌结算，不因缺专表断开：" + storyId);
         }
         int offset = 0;
+        var doubleGoldEvent = new DfoServer.Game.Events.ServerEventState(
+            new(DfoServer.Game.Events.ServerEventService.DoubleGoldCardId, 1, OverrideActive: true), true);
+        var clearReward = DfoServer.Testing.SelfTestCatalogs.ClearExperience(pvf).Calculate(dungeons.Get(530), 3, 100);
+        var membership = new CardMembership();
         foreach (var row in rows)
         {
             foreach (int roll in new[] { offset, offset + row.Weight - 1 })
@@ -61,6 +65,18 @@ internal static partial class DungeonSpecificCardRewardsTests
                 That(reward.Item is { } core && core.ItemId == row.ItemId && core.Value == row.Count,
                     "专用翻牌按真实权重边界生成声明物品及数量");
             }
+            var doubledPolicy = new DungeonCardRewardPolicy(DfoServer.Testing.SelfTestCatalogs.DropRules(pvf), items.DungeonDropItems,
+                items.Items, items.GoldLimits, items.EpicPieces, random: bound => bound == 10000 ? offset : 0, prices: prices);
+            var doubledOptions = doubledPolicy.PrepareOptions(dungeons.Get(530), 3, 1, membership, DateTimeOffset.UtcNow, doubleGoldEvent)!;
+            byte[] card35 = DfoServer.Network.Builders.DungeonSettlementPackets.CardReward(clearReward, 0, doubledOptions.Paid, doubledOptions);
+            byte[] ack71 = DfoServer.Network.Builders.DungeonSettlementPackets.CardSelected(new(doubledOptions, false, doubledOptions.Paid));
+            var ackItems = DungeonSettlementProtocolTests.CardMembers(ack71)[0].Items;
+            That(doubledOptions.DoublePaidItems && doubledOptions.Paid.Gold == 0 &&
+                doubledOptions.Paid.Item is { ItemId: var doubledId, Count: var doubledCount } &&
+                doubledId == row.ItemId && doubledCount == row.Count * 2 &&
+                card35[^26] == 1 &&
+                ackItems.SequenceEqual([(0u, 0u), (checked((uint)row.ItemId), checked((uint)row.Count))]),
+                "黎明裂缝530开启活动64后付费牌实际冻结2N、NOTI35双倍位为1且ACK71展示单份基准数量");
             offset += row.Weight;
         }
         var area = towns.Areas.Values.First(row => row.DungeonWorldMap is { } world &&

@@ -23,6 +23,10 @@ internal static class DungeonMonsterPlanTests
             picked.Monsters.Take(5).SequenceEqual(plan.Monsters.Take(5)) && plan.Monsters[5].SpawnType == 0 &&
             picked.Monsters[5] == plan.Monsters[5] with { SpawnType = 1 },
             "每房一次出现骰与完整候选均匀选取，只提升一只并保留来源、key、等级和原计划");
+        That(picked.Monsters.Where(monster => monster.IsRandomChampion).SequenceEqual([picked.Monsters[5]]) &&
+            !plan.Monsters[2].IsRandomChampion &&
+            !(picked.Monsters[5] with { Source = source with { IsNamed = true } }).IsRandomChampion,
+            "随机精英经验分类只识别从普通行提升的非Named怪，固定精英和领主保持原分类");
         foreach (var (rates, difficulty, roll, hit) in new (DungeonChampionRates Rates, byte Difficulty, int Roll, bool Hit)[]
         {
             (new(33,50,70,80), 0, 33, false), (new(33,50,70,80), 1, 49, true),

@@ -148,17 +148,35 @@ internal static class InventoryBatchTests
             var list = ItemSlotBoundService.List(template.Kind);
             if (prototype.IsStackable)
             {
-                // 自动发放只向首个兼容堆叠完整入库，不能靠拆成新格绕过该次入库上限。
+                // 单次发放不能超过堆叠上限，防止靠拆成多堆绕过该次入库上限。
                 if (remaining > template.StackLimit)
                     return InventoryResult.Reject(17);
-                var item = planned.Values.Where(item => item.Position.List == list &&
-                    InventoryStackRuleService.CanShareStack(prototype, item.Core)).MinBy(item => item.Position.Index);
-                if (item is not null)
+                if (template.StackLimit > 1)
                 {
-                    if (!InventoryStackRuleService.CanMerge(prototype, item.Core, remaining, template.StackLimit))
-                        return InventoryResult.Reject(17);
-                    planned[item.Position] = item with { Core = item.Core with { Value = checked(item.Core.Value + remaining) } };
-                    remaining = 0;
+                    foreach (var item in planned.Values.Where(item => item.Position.List == list &&
+                        InventoryStackRuleService.CanShareStack(prototype, item.Core)).OrderBy(item => item.Position.Index).ToArray())
+                    {
+                        if (remaining == 0)
+                            break;
+                        int space = template.StackLimit - item.Core.Count;
+                        if (space <= 0)
+                            continue;
+                        int moved = Math.Min(space, remaining);
+                        planned[item.Position] = item with { Core = item.Core with { Value = checked(item.Core.Value + moved) } };
+                        remaining -= moved;
+                    }
+                }
+                else
+                {
+                    var item = planned.Values.Where(item => item.Position.List == list &&
+                        InventoryStackRuleService.CanShareStack(prototype, item.Core)).MinBy(item => item.Position.Index);
+                    if (item is not null)
+                    {
+                        if (!InventoryStackRuleService.CanMerge(prototype, item.Core, remaining, template.StackLimit))
+                            return InventoryResult.Reject(17);
+                        planned[item.Position] = item with { Core = item.Core with { Value = checked(item.Core.Value + remaining) } };
+                        remaining = 0;
+                    }
                 }
             }
 

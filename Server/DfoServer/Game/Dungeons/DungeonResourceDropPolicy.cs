@@ -13,7 +13,7 @@ internal sealed class DungeonResourceDropPolicy(DungeonDropRuleCatalog rules, Du
     DungeonDropControlSettings? dropControl = null, LegacyHellDropPolicy? legacyHell = null,
     DungeonRiftEpicDropPolicy? riftEpics = null, PandemoniumRegionalDropPolicy? regional = null, AssaultMaterialDropPolicy? assaultMaterials = null,
     EpicRoad2019HiddenBossDropPolicy? epicRoadHiddenBoss = null, TayberrsDropPolicy? tayberrs = null,
-    CarbonCrystalDropPolicy? carbonCrystal = null)
+    CarbonCrystalDropPolicy? carbonCrystal = null, LostLandCrystalDropPolicy? lostLandCrystals = null)
 {
     public const string Rule = "pvf-monster-reference-v2";
     public static ImmutableArray<string> RetainedFields { get; } = ["drop prob[4]", "rarity row[3]",
@@ -34,7 +34,7 @@ internal sealed class DungeonResourceDropPolicy(DungeonDropRuleCatalog rules, Du
         bool ordinaryLuke = entry.IsOrdinaryLuke && entry.DungeonId is >= 5101 and <= 5106 && entry.IsOrdinary && !entry.IsPractice;
         if (ordinaryLuke && special?.OrdinaryLukeCards.Count != 24)
             throw new NotSupportedException("普通卢克缺少已批准的24张专属卡片资源合同");
-        var plans = new Dictionary<(int MonsterId, int Level, byte Type, byte SpawnType, int HellRolls, bool Boss, bool Wave, bool CanReward, bool CosmoBoss, bool LegendRare, bool SleepyHollowBoss, bool DimensionTerminal, bool RiftRewards, bool RegionalReward, bool AssaultMaterial, bool EpicRoadHiddenBoss, bool CarbonCrystal, bool WeekDungeonReward), DungeonDropGenerationPlan>();
+        var plans = new Dictionary<(int MonsterId, int Level, byte Type, byte SpawnType, int HellRolls, bool Boss, bool Wave, bool CanReward, bool CosmoBoss, bool LegendRare, bool SleepyHollowBoss, bool DimensionTerminal, bool RiftRewards, bool RegionalReward, bool AssaultMaterial, bool EpicRoadHiddenBoss, bool CarbonCrystal, bool WeekDungeonReward, string? LostLandRegion), DungeonDropGenerationPlan>();
         var epicEquipment = harlemEpics?.Pool(entry);
         var dropMultipliers = entry.DropControlCaptured ? entry.DropMultipliers : dropControl?.Current.Resolve(entry);
         bool regionalDrops = regional?.Applies(entry) == true;
@@ -48,7 +48,8 @@ internal sealed class DungeonResourceDropPolicy(DungeonDropRuleCatalog rules, Du
                 riftEpics?.Matches(entry, monster) == true,
                 regionalDrops && PandemoniumRegionalDropPolicy.CanReward(monster), assaultMaterials?.Matches(entry, monster) == true,
                 epicRoadHiddenBoss?.Matches(entry, monster) == true,
-                carbonCrystal is not null && CarbonCrystalDropPolicy.CanReward(entry, monster), WeekDungeonRewardPolicy.Matches(entry, monster));
+                carbonCrystal is not null && CarbonCrystalDropPolicy.CanReward(entry, monster), WeekDungeonRewardPolicy.Matches(entry, monster),
+                lostLandCrystals?.ResolveRegionKey(entry, monster));
             if (plans.TryGetValue(key, out var existing)) return existing;
             // APC 不套普通怪概率；深渊奖励与不带奖励的普通计划分别保存。
             var plan = WeekDungeonRewardPolicy.Prepare(entry, monster, (id, type) =>
@@ -90,6 +91,7 @@ internal sealed class DungeonResourceDropPolicy(DungeonDropRuleCatalog rules, Du
                     plan.ReferenceQuality, plan.Amplification) { OrdinaryLukeDailySource = monster.MonsterId };
             }
             if (carbonCrystal is not null) plan = carbonCrystal.Extend(plan, entry, monster);
+            if (lostLandCrystals is not null) plan = lostLandCrystals.Extend(plan, entry, monster);
             plan = DungeonDropControlSnapshot.Apply(plan, dropMultipliers);
             if (epicRoadHiddenBoss is not null) plan = epicRoadHiddenBoss.Extend(plan, entry, monster);
             plan = plan.WithDisjointRestrictions(entry.DisjointForbiddenDropRarities);

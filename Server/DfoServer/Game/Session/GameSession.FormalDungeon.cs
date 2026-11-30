@@ -69,9 +69,10 @@ internal sealed partial class GameSession
         public uint KillGuildExperience { get; set; }
         public uint KillFatigueBuffExperience { get; set; }
         public uint KillPartyExperience { get; set; }
+        public uint KillRandomChampionExperience { get; set; }
         // 结果页“领主”行只读评分quartet的147槽；按本实例实际到账的领主基础经验累计（不含加成）。
         public uint KillBossExperience { get; set; }
-        // 结果页特殊怪物明细：每只实际到账的怪一条（对象键、基础经验），客户端按类型归并。
+        // 结果页对象明细：每只已确认击杀一条（对象键、基础经验），保留Named等逐对象展示。
         public List<DungeonObjectExperience> KillObjectExperience { get; } = [];
         public uint ClearTimeMilliseconds { get; set; }
         public bool SettlementEnabled { get; set; }
@@ -1902,6 +1903,8 @@ internal sealed partial class GameSession
         dungeon.KillPartyExperience = checked(dungeon.KillPartyExperience +
             (appliedBonuses?.Amount(ExperienceBonusSource.Party) ?? 0));
         dungeon.KillObjectExperience.Add(new(pending.Death.MonsterKey, reward.BaseAmount));
+        if (pending.Monster.IsRandomChampion)
+            dungeon.KillRandomChampionExperience = checked(dungeon.KillRandomChampionExperience + reward.BaseAmount);
         // 领主行独立于明细列表：客户端用评分段147槽显示，不取该对象在151/155里的条目。
         if (pending.Monster.IsBoss)
             dungeon.KillBossExperience = checked(dungeon.KillBossExperience + reward.BaseAmount);

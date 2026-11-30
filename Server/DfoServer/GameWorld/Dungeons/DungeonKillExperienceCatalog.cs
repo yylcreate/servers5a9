@@ -5,7 +5,7 @@ namespace DfoServer.GameWorld.Dungeons;
 // 基础表与倍率来自匹配PVF，组合和等级差规则由Game按external参考实现。
 internal sealed class DungeonKillExperienceCatalog
 {
-    public const string RuleId = "monster-level-modifiers-v2";
+    public const string RuleId = "monster-level-modifiers-v4";
     public const string ResourcePath = "monster/monsterexp.tbl";
     public const string ServerParameterPath = "etc/(r)serverparameter.etc";
     private readonly IReadOnlyDictionary<int, uint> values;
@@ -23,14 +23,15 @@ internal sealed class DungeonKillExperienceCatalog
     // 可选声明缺失时不虚构组队分量，也不阻断原有单人及组队经验。
     public float GetPartyRate(int members) => members >= 1 && members <= partyRates.Length ? partyRates[members - 1] : 1;
     public float GetMonsterRate(byte type, bool named) =>
-        monsterRates[type < monsterRates.Length ? type : 0] * (named && type != 3 ? 3 : 1);
+        (type < monsterRates.Length ? monsterRates[type] : 1f) * (named && type != 3 ? 3 : 1);
 
     internal static DungeonKillExperienceCatalog Parse(ReadOnlySpan<PvfToken> table,
         IReadOnlyList<PvfToken> server, Func<int, string> resolve) => new(Parse(table),
-        ReadRates(server, resolve, "dungeon difficulty exp bonusrate", 5), ReadRates(server, resolve, "monster exp bonusrate", null),
+        ReadRates(server, resolve, "dungeon difficulty exp bonusrate", 5),
+        ReadRates(server, resolve, "drop bonusrate of monster kind", 4, required: false),
         ReadRates(server, resolve, "party user number exp bonusrate", 4, required: false));
 
-    private static float[] ReadRates(IReadOnlyList<PvfToken> server, Func<int, string> resolve, string tag, int? count, bool required = true)
+    private static float[] ReadRates(IReadOnlyList<PvfToken> server, Func<int, string> resolve, string tag, int count, bool required = true)
     {
         float[]? result = null;
         for (int i = 0; i < server.Count; i++)
@@ -47,7 +48,7 @@ internal sealed class DungeonKillExperienceCatalog
                 rates.Add(rate);
             }
             i--;
-            if (rates.Count == 0 || count is int expected && rates.Count != expected)
+            if (rates.Count != count)
                 throw new InvalidDataException("击杀经验倍率数量无效: " + tag);
             result = rates.ToArray();
         }

@@ -327,7 +327,17 @@ internal static class ImperialArenaTcpTests
     static void ClearRoom(TcpPeer peer, byte[] map, int opponent, DailyBoosterTestClock clock, bool reward, bool mail, Action? afterLoad = null,
         bool final = false, uint elapsedMilliseconds = 0)
     {
-        FormalDungeonTcpTests.Load(peer); peer.Barrier(); afterLoad?.Invoke(); clock.Advance(TimeSpan.FromSeconds(10));
+        FormalDungeonTcpTests.Load(peer, fatigue: false);
+        // 加载处理在回屏障之前完成。发现可选疲劳通知时按原正文合同校验并限制只发一次。
+        bool fatigueReceived = false;
+        peer.Barrier(packet =>
+        {
+            That(packet is { Kind: 0, Opcode: 36 } && !fatigueReceived, "帝国加载屏障前仅允许一份疲劳通知");
+            peer.ValidateFatigue(packet);
+            fatigueReceived = true;
+        });
+        afterLoad?.Invoke();
+        clock.Advance(TimeSpan.FromSeconds(10));
         var actors = Enumerable.Range(0, map[18]).Select(i => 19 + 22 * i)
             .Where(at => map[at + 13] != 9 && map[at + 21] == 0).OrderBy(at => U32(map, at + 8) == opponent).ToArray();
         if (opponent != 0) That(actors.Any(at => U32(map, at + 8) == opponent), "每日公布的对手确实出现在实际房间");

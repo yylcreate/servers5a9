@@ -36,6 +36,16 @@ internal sealed class GameConnectionContext(ConnectionContext connection, Accoun
     internal DfoServer.Network.Projection.MonsterMockBattleProjection? MonsterMockBattle { get; set; }
     internal DfoServer.Network.Projection.Strongway2019Projection? Strongway2019 { get; set; }
     public DfoServer.Network.Projection.PartyDirectoryProjection? PartyDirectory { get; set; }
+    // 本连接已写出的入队名册回执；不拥有队伍状态。
+    long writtenPartyJoinVersion;
+    internal bool PartyJoinRosterPending(long membership) => membership != 0 && membership == Session.PartyMembershipVersion &&
+        membership != Volatile.Read(ref writtenPartyJoinVersion);
+    internal void PartyJoinRosterWritten(long membership)
+    {
+        if (!PartyJoinRosterPending(membership)) return;
+        Volatile.Write(ref writtenPartyJoinVersion, membership);
+        PartyDirectory?.OwnRosterWritten(membership);
+    }
     // 仅记录本连接实际写出的攻坚展示，不拥有玩法状态；断线/新连接自然失效。
     internal DfoServer.Network.Projection.RaidCombatDisplayIdentity? RaidDisplay { get; set; }
     // 仅记录本连接已写出的开局飞鸟及登船场景，不改变原Battle准备时钟或准入。
